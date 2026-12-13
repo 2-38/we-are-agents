@@ -31,6 +31,27 @@ def _network_state() -> Path:
     return ROOT / ".local" / "network"
 
 
+def _read_invite_file(path: Path) -> str:
+    limit = 16384
+    # Allow a UTF-8 BOM and a final CRLF, then read one byte to detect overflow.
+    max_bytes = limit + 3 + 2
+    with path.open("rb") as file:
+        data = file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Invite file is too large.")
+    try:
+        invite = data.decode("utf-8-sig").strip()
+    except UnicodeDecodeError:
+        raise ValueError("Invite file must be UTF-8.") from None
+    if len(invite) > limit:
+        raise ValueError("Invite file is too large.")
+    if not invite:
+        raise ValueError("Invite file is empty.")
+    if len(invite.splitlines()) != 1:
+        raise ValueError("Put the invite on a single line.")
+    return invite
+
+
 def main() -> None:
     if sys.argv[1:2] == ["update"]:
         from .distribution import main as update_main
@@ -109,9 +130,7 @@ def main() -> None:
             if args.command == "network" and args.invite_file is not None:
                 if forwarded[0] != "join":
                     raise ValueError("--invite-file is only supported with join.")
-                invite = args.invite_file.read_text().strip()
-                if len(invite) > 16384:
-                    raise ValueError("Invite file is too large.")
+                invite = _read_invite_file(args.invite_file)
                 forwarded = ["join", invite, *forwarded[1:]]
             tool = ensure_tools()["reason-network" if args.command == "network" else "iroh-relay"]
             if args.command == "network":
