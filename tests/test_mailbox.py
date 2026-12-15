@@ -82,6 +82,16 @@ class MailboxTests(unittest.TestCase):
             serve_bridge(mailbox)
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
+    def test_invalid_binding_paths_use_adapter_errors(self):
+        for field in ("workspace", "reason_state", "identity"):
+            with self.subTest(field=field):
+                data = {"workspace": ".", "reason_state": "reason", field: "invalid\x00path"}
+                self.path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(MailboxError, "Agent binding paths"):
+                    MailboxBinding.load(self.path)
+                with self.assertRaisesRegex(PiError, "Pi binding paths"):
+                    PiBinding.load(self.path)
+
     def test_relative_binding_and_pi_load_errors_remain_compatible(self):
         self.assertEqual(self.binding.reason_state, self.directory / "reason")
         self.assertEqual(self.binding.workspace, self.directory)
