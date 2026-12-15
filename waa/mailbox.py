@@ -44,8 +44,11 @@ class MailboxBinding:
             value = data[name]
             if not isinstance(value, str) or not value:
                 raise error_type(f"{label} binding paths must be nonempty strings")
-            target = Path(value).expanduser()
-            return (path.parent / target).resolve() if not target.is_absolute() else target.resolve()
+            try:
+                target = Path(value).expanduser()
+                return (path.parent / target).resolve()
+            except (OSError, RuntimeError, ValueError):
+                raise error_type(f"{label} binding paths must be valid local paths") from None
 
         workspace = local("workspace")
         if not workspace.is_dir():
