@@ -1,0 +1,27 @@
+[package]
+name = "waa-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "waa"
+path = "src/main.rs"
+
+[dependencies]
+waa-core.workspace = true
+waa-identity.workspace = true
+waa-policy.workspace = true
+waa-mailbox.workspace = true
+waa-adapters.workspace = true
+waa-smoke.workspace = true
+waa-update.workspace = true
+
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+tempfile.workspace = true

@@ -17,12 +17,16 @@ concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       tag: ${{ steps.source.outputs.tag }}
+      version: ${{ steps.source.outputs.version }}
       commit: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,52 +39,107 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          import re
-          import subprocess
-          import tomllib
-
-          tag = os.environ['RELEASE_TAG']
-          if not re.fullmatch(r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)', tag):
-              raise SystemExit('A stable vX.Y.Z tag is required')
-          commit = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True).strip()
-          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-          if head != commit:
-              raise SystemExit('The checkout does not match the requested tag')
-          subprocess.run(['git', 'merge-base', '--is-ancestor', commit, 'origin/main'], check=True)
-          version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
-          if tag != f'v{version}':
-              raise SystemExit('The tag does not match the project version')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'tag={tag}\ncommit={commit}\n')
-          PY
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "A stable vX.Y.Z tag is required" >&2
+            exit 1
+          fi
+          VERSION="${RELEASE_TAG#v}"
+          COMMIT="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          HEAD="$(git rev-parse HEAD)"
+          if [ "$HEAD" != "$COMMIT" ]; then
+            echo "Checkout does not match requested tag" >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          WORKSPACE_VER="$(awk '/^\[workspace\.package\]/{flag=1;next}/^\[/{flag=0}flag && /^version =/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
+          if [ "$VERSION" != "$WORKSPACE_VER" ]; then
+            echo "Tag version $VERSION does not match Cargo.toml workspace version $WORKSPACE_VER" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "version=$VERSION"
+            echo "commit=$COMMIT"
+          } >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "26"
-      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
-        with:
-          version: "0.10.12"
-          python-version: "3.13"
-          enable-cache: true
-      - run: uv sync --locked
-      - name: Install isolated agent test runtimes
-        run: |
-          npm install --prefix .tools/pi --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@0.87.1
-          npm install --prefix .tools/openclaw --no-save --ignore-scripts --no-audit --no-fund openclaw@2026.11.4
-          printf '%s\n' "$PWD/.tools/pi/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: uv run python -m unittest discover -v
-      - run: uv run waa smoke
-      - name: Build the exact tested source
+          node-version: "22"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo build --release --bin waa
+      - run: ./target/release/waa bootstrap
         env:
-          RELEASE_TAG: ${{ steps.source.outputs.tag }}
-        run: python3 scripts/build_release.py --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/release-verified"
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: cargo test --workspace
+      - run: ./target/release/waa smoke
+      - run: node --test tests/pi_adapter.test.mjs
+
+  build-targets:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install Linux musl cross tools
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+      - name: Build single-binary release archive
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+          TARGET: ${{ matrix.target }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin waa --target "$TARGET"
+          # Build host waa for descriptor generation if cross-compiling.
+          cargo build --release --locked --bin waa
+          STAGE="$RUNNER_TEMP/stage/waa-v${RELEASE_VERSION}"
+          OUT="$RUNNER_TEMP/assets"
+          mkdir -p "$STAGE" "$OUT"
+          cp "target/${TARGET}/release/waa" "$STAGE/waa"
+          chmod 0755 "$STAGE/waa"
+          cp upstream.lock.json "$STAGE/upstream.lock.json"
+          ./target/release/waa update descriptor --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --output "$STAGE/release.json"
+          COPYFILE_DISABLE=1 tar -czf "$OUT/waa-v${RELEASE_VERSION}-${TARGET}.tar.gz" -C "$RUNNER_TEMP/stage" "waa-v${RELEASE_VERSION}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: waa-${{ matrix.target }}
+          path: ${{ runner.temp }}/assets/*.tar.gz
 
   draft:
-    needs: verify
+    needs: [verify, build-targets]
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -89,35 +148,38 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Build the verified commit
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/release-all
+          merge-multiple: true
+      - name: Generate schema-2 release-manifest.json
         env:
-          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
-        run: python3 scripts/build_release.py --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/release"
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          cargo build --release --locked --bin waa
+          ./target/release/waa update manifest \
+            --version "$RELEASE_VERSION" \
+            --commit "$RELEASE_COMMIT" \
+            --assets-dir "$RUNNER_TEMP/release-all" \
+            --output "$RUNNER_TEMP/release-all/release-manifest.json"
       - name: Check immutable release setting
         env:
           GH_TOKEN: ${{ secrets.RELEASE_SETTINGS_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-
-          if not os.environ.get('GH_TOKEN'):
-              raise SystemExit('Configure RELEASE_SETTINGS_TOKEN with Administration: read for this repository')
-          repository = os.environ['GH_REPO']
-          result = subprocess.run(['gh', 'api', f'repos/{repository}/immutable-releases'], capture_output=True, text=True)
-          if result.returncode:
-              raise SystemExit('Cannot verify immutable releases. Check API access and RELEASE_SETTINGS_TOKEN with Administration: read for this repository')
-          try:
-              settings = json.loads(result.stdout)
-          except json.JSONDecodeError:
-              raise SystemExit('Invalid immutable release settings response')
-          if not isinstance(settings, dict) or not isinstance(settings.get('enabled'), bool):
-              raise SystemExit('Invalid immutable release settings response')
-          if not settings['enabled']:
-              raise SystemExit('Enable immutable releases in repository settings before preparing a release')
-          PY
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "Configure RELEASE_SETTINGS_TOKEN with Administration: read for this repository" >&2
+            exit 1
+          fi
+          ENABLED="$(gh api "repos/${GH_REPO}/immutable-releases" --jq '.enabled')"
+          if [ "$ENABLED" != "true" ]; then
+            echo "Enable immutable releases in repository settings before preparing a release" >&2
+            exit 1
+          fi
       - name: Prepare assets on a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,31 +187,26 @@ jobs:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-
-          repository = os.environ['GH_REPO']
-          tag = os.environ['RELEASE_TAG']
-          commit = os.environ['RELEASE_COMMIT']
-          resolved = subprocess.check_output(['git', 'ls-remote', '--tags', 'origin', f'refs/tags/{tag}', f'refs/tags/{tag}^{{}}'], text=True)
-          lines = dict(line.split('\t')[::-1] for line in resolved.splitlines())
-          tag_commit = lines.get(f'refs/tags/{tag}^{{}}', lines.get(f'refs/tags/{tag}'))
-          if tag_commit != commit:
-              raise SystemExit('The remote release tag moved after verification')
-          assets = sorted(str(path) for path in (Path(os.environ['RUNNER_TEMP']) / 'release').iterdir())
-          existing = subprocess.run(['gh', 'release', 'view', tag, '--repo', repository, '--json', 'isDraft,targetCommitish'], capture_output=True, text=True)
-          if existing.returncode == 0:
-              release = json.loads(existing.stdout)
-              if release.get('isDraft') is not True or release.get('targetCommitish') != commit:
-                  raise SystemExit('Refusing to replace a published release or a draft for another source commit')
-              subprocess.run(['gh', 'release', 'upload', tag, *assets, '--repo', repository, '--clobber'], check=True)
-          else:
-              # --verify-tag prevents gh from creating a tag. --draft prevents publication.
-              subprocess.run(['gh', 'release', 'create', tag, *assets, '--repo', repository,
-                              '--verify-tag', '--target', commit, '--draft', '--title', tag,
-                              '--generate-notes'], check=True)
-          print('Draft assets prepared. Review them, then publish the immutable release manually.')
-          PY
+          set -euo pipefail
+          TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}^{}" | awk '{print $1}')"
+          if [ -z "$TAG_COMMIT" ]; then
+            TAG_COMMIT="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" | awk '{print $1}')"
+          fi
+          if [ "$TAG_COMMIT" != "$RELEASE_COMMIT" ]; then
+            echo "The remote release tag moved after verification" >&2
+            exit 1
+          fi
+          ASSETS=("$RUNNER_TEMP"/release-all/*)
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft,targetCommitish > /tmp/existing.json 2>/dev/null; then
+            IS_DRAFT="$(jq -r '.isDraft' /tmp/existing.json)"
+            TARGET_SHA="$(jq -r '.targetCommitish' /tmp/existing.json)"
+            if [ "$IS_DRAFT" != "true" ] || [ "$TARGET_SHA" != "$RELEASE_COMMIT" ]; then
+              echo "Refusing to replace a published release or a draft for another source commit" >&2
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --repo "$GH_REPO" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" --repo "$GH_REPO" \
+              --verify-tag --target "$RELEASE_COMMIT" --draft --title "$RELEASE_TAG" --generate-notes
+          fi
+          echo "Draft assets prepared. Review them, then publish the immutable release manually."

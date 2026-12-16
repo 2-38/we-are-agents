@@ -1,0 +1,116 @@
+{
+  "description": "Frozen Python v0.2.0 golden compatibility vectors (synthetic test-only keys and messages)",
+  "python_version_tag": "0.2.0",
+  "network_id": "1bf02055-766f-4068-ac7a-3fe66dd619fa",
+  "alice": {
+    "synthetic_test_seed_hex": "eec3ac60fe4376408fb0ff0d197d67653381ec3510f6711671c6dc8f72129c41",
+    "public_key": "dcabeed6c73b931074cd0056f6afc740139134f7127bbfe322e99a4fd8f6afd4",
+    "owner_id": "alice",
+    "owner_name": "Alice 太郎",
+    "agent_name": "Alice / Pi"
+  },
+  "bob": {
+    "synthetic_test_seed_hex": "56f662520981e84b0908e2e919a026734164acb8b5e646e3b641a810c9aad839",
+    "public_key": "bde35720a3754786dc4bfa97ec76e2fb55b565d671bb158d97d5be0cc5c129dc",
+    "owner_id": "bob",
+    "owner_name": "Bob 花子",
+    "agent_name": "Bob / MCP"
+  },
+  "envelopes": [
+    {
+      "name": "ascii_basic",
+      "id": "v02-msg-1",
+      "sender": "alice/pi",
+      "recipient": "bob/mcp",
+      "reply_to": null,
+      "wake": true,
+      "idempotency_key": "v02-key-1",
+      "body": "Hello from Python v0.2.0!",
+      "envelope": "waa-signed-v1:{\"payload\":{\"body\":\"Hello from Python v0.2.0!\",\"network_id\":\"1bf02055-766f-4068-ac7a-3fe66dd619fa\",\"nonce\":\"4495e936f6bc7479b640ac3545c55e605889e6ec789ca72efea14c02307ecc70\",\"public_key\":\"dcabeed6c73b931074cd0056f6afc740139134f7127bbfe322e99a4fd8f6afd4\",\"recipient\":\"bob/mcp\",\"reply_to\":null,\"sender\":\"alice/pi\",\"version\":1,\"wake\":true},\"signature\":\"yMwQMYloS33Ir0h8CWVcOph7704g4-MBWG1Hyg3xsaPuZh7BKH0gMhMx-aUp0wVsC_5rLaCOvqteVERjX6ASDQ\"}"
+    },
+    {
+      "name": "japanese_emoji_quotes",
+      "id": "v02-msg-2",
+      "sender": "alice/pi",
+      "recipient": "bob/mcp",
+      "reply_to": null,
+      "wake": true,
+      "idempotency_key": "v02-key-2",
+      "body": "日本語テスト 🚀🔐✨\nLine 2\t\"quoted\"\\slash",
+      "envelope": "waa-signed-v1:{\"payload\":{\"body\":\"日本語テスト 🚀🔐✨\\nLine 2\\t\\\"quoted\\\"\\\\slash\",\"network_id\":\"1bf02055-766f-4068-ac7a-3fe66dd619fa\",\"nonce\":\"ddab98babf517d6c0c84b8ebe0b13e3a3675af51bfdc7798133976f2911ca42f\",\"public_key\":\"dcabeed6c73b931074cd0056f6afc740139134f7127bbfe322e99a4fd8f6afd4\",\"recipient\":\"bob/mcp\",\"reply_to\":null,\"sender\":\"alice/pi\",\"version\":1,\"wake\":true},\"signature\":\"YUcDfQ7VpQc-RwfSutw3q4hYgw_mHTG1dlzEmABA1HuOso1NnazLwk_cxGA9LKphxEqbXSAWUsjo9Yvxh3UqAg\"}"
+    },
+    {
+      "name": "control_chars_fyi_reply",
+      "id": "v02-msg-3",
+      "sender": "alice/pi",
+      "recipient": "bob/mcp",
+      "reply_to": "v02-msg-1",
+      "wake": false,
+      "idempotency_key": "v02-key-3",
+      "body": "ctrl:\u0000\u0001\u0007\b\f\r\n\u001f end",
+      "envelope": "waa-signed-v1:{\"payload\":{\"body\":\"ctrl:\\u0000\\u0001\\u0007\\b\\f\\r\\n\\u001f end\",\"network_id\":\"1bf02055-766f-4068-ac7a-3fe66dd619fa\",\"nonce\":\"c54a73d6d7aa31d21f7cfd61ac45d8578233917aea0a60b39c258791b19918e2\",\"public_key\":\"dcabeed6c73b931074cd0056f6afc740139134f7127bbfe322e99a4fd8f6afd4\",\"recipient\":\"bob/mcp\",\"reply_to\":\"v02-msg-1\",\"sender\":\"alice/pi\",\"version\":1,\"wake\":false},\"signature\":\"ZHJ6QEEOisD1x-hzJgOHvE6oBc0BWi8ZNG5JPWopIZVwSztjUCSbDUEPJ8bncUlanJ4aBlxjCIyCLVW19B9CAw\"}"
+    },
+    {
+      "name": "machine_qualified_recipient",
+      "id": "v02-msg-4",
+      "sender": "alice/pi",
+      "recipient": "bob/mcp@workstation",
+      "reply_to": "v02-msg-2",
+      "wake": true,
+      "idempotency_key": "v02-key-4",
+      "body": "Machine-qualified delivery check",
+      "envelope": "waa-signed-v1:{\"payload\":{\"body\":\"Machine-qualified delivery check\",\"network_id\":\"1bf02055-766f-4068-ac7a-3fe66dd619fa\",\"nonce\":\"9dfd40876024582abd0637d5575dcef58f97b4870a8aeeeda6a594173d38988c\",\"public_key\":\"dcabeed6c73b931074cd0056f6afc740139134f7127bbfe322e99a4fd8f6afd4\",\"recipient\":\"bob/mcp@workstation\",\"reply_to\":\"v02-msg-2\",\"sender\":\"alice/pi\",\"version\":1,\"wake\":true},\"signature\":\"itX3u_cqePP_EsMIkYF9OmQbdWsUjT6x8iIyzUUfH3kYbR_G50thxyUNIRA_lThm-G9cm1vRbzxEdJch5qLsCw\"}"
+    }
+  ],
+  "session_keys": {
+    "pi_ascii": {
+      "state": "/tmp/waa-compat-state",
+      "workspace": "/tmp/waa-compat-workspace",
+      "session": "conversation-1",
+      "key": "pi:d257912fed81296ee8a79018e04f2d25b6a5ab6580dbbfd1d0a24900f2dce10a"
+    },
+    "openclaw_ascii": {
+      "state": "/tmp/waa-compat-state",
+      "workspace": "/tmp/waa-compat-workspace",
+      "session": "agent:waa-compat:main",
+      "key": "openclaw:e4d83e7e9173d475d5f96f5daece753768cdec0d2a46c7d2d0a007ce842af6cc"
+    },
+    "pi_ja": {
+      "state": "/tmp/waa-状態",
+      "workspace": "/tmp/waa-作業ディレクトリ",
+      "session": "sess-1",
+      "key": "pi:40b4e49fdb216b8e8b42edcb5fedb92214648ec2eaa7146f3dd2684333c78cf9"
+    },
+    "openclaw_ja": {
+      "state": "/tmp/waa-状態",
+      "workspace": "/tmp/waa-作業ディレクトリ",
+      "session": "agent:waa-compat:main",
+      "key": "openclaw:7b8bc32596b58b5e2fcb79c03f5ea254791ece94b143673e1fdebdd8925e61a3"
+    },
+    "t3_ja": {
+      "state": "/tmp/waa-状態",
+      "workspace": "/tmp/waa-作業ディレクトリ",
+      "identity": "/tmp/waa-compat-identity/profile.json",
+      "environment_id": "env-compat",
+      "project_id": "proj-compat",
+      "thread_id": "thread-compat",
+      "mcp_url": "http://127.0.0.1:3773/mcp",
+      "key": "t3:c3c32acf8c85d4d0a97889aa8fe62c852d80645d92862b79e629da9ddd6ea17b",
+      "unsigned_digest": "f3fad8aa444adf959508534922164f2a9949c5c15dd29565919f11e6a375d5e3",
+      "signed_digest": "3a29e2a4a347abf43f8097b5bcb81dc0fdffed3ab2f2310932808554848610b3",
+      "claimed_id": "py-t3-1",
+      "operation_id": "waa-t3-2048745e94686ed3567cc63bf8394eee15e1dbf7748ce68e9ffe6ed063ebd711"
+    },
+    "openclaw_journal_ja": {
+      "state": "/tmp/waa-状態",
+      "workspace": "/tmp/waa-作業ディレクトリ",
+      "identity": "/tmp/waa-compat-identity/profile.json",
+      "session": "agent:waa-compat:main",
+      "gateway_url": "http://127.0.0.1:19789/hooks/wake",
+      "agent_id": "waa-compat",
+      "digest": "f84ac89ce0508479c77a85c01508deca3723a65392dddf690fa3a7dc08db7f05",
+      "claimed_id": "py-oc-1",
+      "operation_id": "waa-openclaw-125f156cceac48f79cdf45c5c30876faca248b580a69a9ed8011673291eacd95"
+    }
+  }
+}

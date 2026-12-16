@@ -1,0 +1,345 @@
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::audit::utc_now_iso8601;
+use crate::error::PolicyError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutboxStatus {
+    PendingApproval,
+    ApprovedSent,
+    Rejected,
+    Expired,
+}
+
+impl OutboxStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PendingApproval => "pending_approval",
+            Self::ApprovedSent => "approved_sent",
+            Self::Rejected => "rejected",
+            Self::Expired => "expired",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "pending_approval" => Self::PendingApproval,
+            "approved_sent" => Self::ApprovedSent,
+            "rejected" => Self::Rejected,
+            _ => Self::Expired,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxRecord {
+    pub approval_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub status: OutboxStatus,
+    pub peer_pubkey: String,
+    pub peer_label: String,
+    pub tier: String,
+    pub recipient: String,
+    pub reply_to: Option<String>,
+    pub wake: bool,
+    pub idempotency_key: String,
+    pub safe_summary: String,
+    pub draft_body: Option<String>,
+    pub judge_verdict: String,
+    pub judge_confidence: String,
+    pub judge_reason_ja: String,
+    pub violated_rules: Vec<String>,
+    pub rejection_reason: Option<String>,
+    pub sent_message_ids: Vec<String>,
+}
+
+pub struct NewOutboxDraft {
+    pub peer_pubkey: String,
+    pub peer_label: String,
+    pub tier: String,
+    pub recipient: String,
+    pub reply_to: Option<String>,
+    pub wake: bool,
+    pub idempotency_key: String,
+    pub safe_summary: String,
+    pub draft_body: Option<String>,
+    pub judge_verdict: String,
+    pub judge_confidence: String,
+    pub judge_reason_ja: String,
+    pub violated_rules: Vec<String>,
+}
+
+/// Two-Stage Outbox SQLite store (`outbox.sqlite3`, mode `0600`).
+///
+/// Prevents bot self-approval: MCP/daemon can create `pending_approval` drafts,
+/// while only explicit owner TTY approval transitions `pending_approval` -> `approved_sent`.
+pub struct OutboxStore {
+    path: PathBuf,
+    db: Connection,
+}
+
+impl OutboxStore {
+    pub fn open(path: &Path) -> Result<Self, PolicyError> {
+        if let Some(parent) = path.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|_| PolicyError::storage("Cannot create outbox directory"))?;
+        }
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(PolicyError::storage("Cannot create outbox database")),
+        }
+
+        let db = Connection::open(path)
+            .map_err(|_| PolicyError::storage("Cannot open outbox database"))?;
+        db.busy_timeout(Duration::from_secs(15))
+            .map_err(|_| PolicyError::storage("Cannot configure outbox database"))?;
+        db.execute_batch(
+            "PRAGMA synchronous=FULL;
+             CREATE TABLE IF NOT EXISTS outbox (
+                 approval_id TEXT PRIMARY KEY,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 peer_pubkey TEXT NOT NULL,
+                 peer_label TEXT NOT NULL,
+                 tier TEXT NOT NULL,
+                 recipient TEXT NOT NULL,
+                 reply_to TEXT,
+                 wake INTEGER NOT NULL DEFAULT 1,
+                 idempotency_key TEXT NOT NULL,
+                 safe_summary TEXT NOT NULL,
+                 draft_body TEXT,
+                 judge_verdict TEXT NOT NULL,
+                 judge_confidence TEXT NOT NULL,
+                 judge_reason_ja TEXT NOT NULL,
+                 violated_rules TEXT NOT NULL,
+                 rejection_reason TEXT,
+                 sent_message_ids TEXT
+             );",
+        )
+        .map_err(|_| PolicyError::storage("Cannot initialize outbox schema"))?;
+
+        Ok(Self {
+            path: path.to_path_buf(),
+            db,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn create_pending(&mut self, draft: NewOutboxDraft) -> Result<OutboxRecord, PolicyError> {
+        let raw_uuid = Uuid::new_v4().simple().to_string();
+        let approval_id = format!("apr_{}", &raw_uuid[..16]);
+        let now = utc_now_iso8601();
+        let rules_json = serde_json::to_string(&draft.violated_rules)
+            .map_err(|_| PolicyError::storage("Cannot serialize violated rules"))?;
+
+        self.db
+            .execute(
+                "INSERT INTO outbox (
+                    approval_id, created_at, updated_at, status, peer_pubkey, peer_label, tier,
+                    recipient, reply_to, wake, idempotency_key, safe_summary, draft_body,
+                    judge_verdict, judge_confidence, judge_reason_ja, violated_rules,
+                    rejection_reason, sent_message_ids
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,NULL,NULL)",
+                params![
+                    approval_id,
+                    now,
+                    now,
+                    OutboxStatus::PendingApproval.as_str(),
+                    draft.peer_pubkey,
+                    draft.peer_label,
+                    draft.tier,
+                    draft.recipient,
+                    draft.reply_to,
+                    if draft.wake { 1 } else { 0 },
+                    draft.idempotency_key,
+                    draft.safe_summary,
+                    draft.draft_body,
+                    draft.judge_verdict,
+                    draft.judge_confidence,
+                    draft.judge_reason_ja,
+                    rules_json,
+                ],
+            )
+            .map_err(|_| PolicyError::storage("Cannot insert outbox draft"))?;
+
+        self.get(&approval_id)?
+            .ok_or_else(|| PolicyError::storage("Inserted outbox record missing"))
+    }
+
+    pub fn get(&self, approval_id: &str) -> Result<Option<OutboxRecord>, PolicyError> {
+        self.db
+            .query_row(
+                "SELECT approval_id, created_at, updated_at, status, peer_pubkey, peer_label, tier,
+                        recipient, reply_to, wake, idempotency_key, safe_summary, draft_body,
+                        judge_verdict, judge_confidence, judge_reason_ja, violated_rules,
+                        rejection_reason, sent_message_ids
+                 FROM outbox WHERE approval_id = ?1",
+                params![approval_id],
+                row_to_record,
+            )
+            .optional()
+            .map_err(|_| PolicyError::storage("Cannot query outbox record"))
+    }
+
+    pub fn list_pending(&self) -> Result<Vec<OutboxRecord>, PolicyError> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT approval_id, created_at, updated_at, status, peer_pubkey, peer_label, tier,
+                        recipient, reply_to, wake, idempotency_key, safe_summary, draft_body,
+                        judge_verdict, judge_confidence, judge_reason_ja, violated_rules,
+                        rejection_reason, sent_message_ids
+                 FROM outbox WHERE status = 'pending_approval' ORDER BY created_at ASC",
+            )
+            .map_err(|_| PolicyError::storage("Cannot prepare pending outbox query"))?;
+        let rows = stmt
+            .query_map([], row_to_record)
+            .map_err(|_| PolicyError::storage("Cannot read pending outbox records"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|_| PolicyError::storage("Cannot decode outbox record"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_approved_sent(
+        &mut self,
+        approval_id: &str,
+        sent_ids: &[String],
+    ) -> Result<(), PolicyError> {
+        let now = utc_now_iso8601();
+        let ids_json = serde_json::to_string(sent_ids)
+            .map_err(|_| PolicyError::storage("Cannot encode sent message IDs"))?;
+        self.db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| PolicyError::storage("Cannot start outbox approval transaction"))?;
+        let changed = self.db.execute(
+            "UPDATE outbox SET status = 'approved_sent', updated_at = ?1, sent_message_ids = ?2
+             WHERE approval_id = ?3 AND status = 'pending_approval'",
+            params![now, ids_json, approval_id],
+        );
+        match changed {
+            Ok(1) => {
+                self.db
+                    .execute_batch("COMMIT")
+                    .map_err(|_| PolicyError::storage("Cannot commit outbox approval"))?;
+                Ok(())
+            }
+            Ok(_) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(PolicyError::validation(
+                    "Approval ID is not pending (already handled or not found)",
+                ))
+            }
+            Err(_) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(PolicyError::storage("Cannot update outbox approval status"))
+            }
+        }
+    }
+
+    pub fn mark_rejected(
+        &mut self,
+        approval_id: &str,
+        reason: Option<&str>,
+    ) -> Result<(), PolicyError> {
+        let now = utc_now_iso8601();
+        self.db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| PolicyError::storage("Cannot start outbox reject transaction"))?;
+        let changed = self.db.execute(
+            "UPDATE outbox SET status = 'rejected', updated_at = ?1, rejection_reason = ?2
+             WHERE approval_id = ?3 AND status = 'pending_approval'",
+            params![now, reason, approval_id],
+        );
+        match changed {
+            Ok(1) => {
+                self.db
+                    .execute_batch("COMMIT")
+                    .map_err(|_| PolicyError::storage("Cannot commit outbox rejection"))?;
+                Ok(())
+            }
+            Ok(_) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(PolicyError::validation(
+                    "Approval ID is not pending (already handled or not found)",
+                ))
+            }
+            Err(_) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(PolicyError::storage(
+                    "Cannot update outbox rejection status",
+                ))
+            }
+        }
+    }
+
+    pub fn mark_expired(&mut self, approval_id: &str) -> Result<(), PolicyError> {
+        let now = utc_now_iso8601();
+        self.db
+            .execute(
+                "UPDATE outbox SET status = 'expired', updated_at = ?1
+                 WHERE approval_id = ?2 AND status = 'pending_approval'",
+                params![now, approval_id],
+            )
+            .map_err(|_| PolicyError::storage("Cannot mark outbox draft expired"))?;
+        Ok(())
+    }
+}
+
+fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRecord> {
+    let status_raw: String = row.get(3)?;
+    let wake_int: i64 = row.get(9)?;
+    let rules_raw: String = row.get(16)?;
+    let sent_raw: Option<String> = row.get(18)?;
+
+    let violated_rules = serde_json::from_str(&rules_raw).unwrap_or_default();
+    let sent_message_ids = sent_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+
+    Ok(OutboxRecord {
+        approval_id: row.get(0)?,
+        created_at: row.get(1)?,
+        updated_at: row.get(2)?,
+        status: OutboxStatus::parse(&status_raw),
+        peer_pubkey: row.get(4)?,
+        peer_label: row.get(5)?,
+        tier: row.get(6)?,
+        recipient: row.get(7)?,
+        reply_to: row.get(8)?,
+        wake: wake_int != 0,
+        idempotency_key: row.get(10)?,
+        safe_summary: row.get(11)?,
+        draft_body: row.get(12)?,
+        judge_verdict: row.get(13)?,
+        judge_confidence: row.get(14)?,
+        judge_reason_ja: row.get(15)?,
+        violated_rules,
+        rejection_reason: row.get(17)?,
+        sent_message_ids,
+    })
+}
