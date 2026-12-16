@@ -16,6 +16,7 @@ pub enum AdapterKind {
     Pi,
     OpenClaw,
     Mcp,
+    Orca,
 }
 
 impl AdapterKind {
@@ -24,6 +25,7 @@ impl AdapterKind {
             Self::Pi => "pi",
             Self::OpenClaw => "openclaw",
             Self::Mcp => "mcp",
+            Self::Orca => "orca",
         }
     }
 
@@ -32,16 +34,17 @@ impl AdapterKind {
             Self::Pi => "Pi",
             Self::OpenClaw => "OpenClaw",
             Self::Mcp => "MCP",
+            Self::Orca => "Orca",
         }
     }
 
     pub fn requires_signed_identity(&self) -> bool {
-        matches!(self, Self::OpenClaw | Self::Mcp)
+        matches!(self, Self::OpenClaw | Self::Mcp | Self::Orca)
     }
 
     /// Preserves Python's exact `json.dumps` spacing for existing adapters:
     /// - `pi` and `openclaw`: `", "` (Python default `json.dumps([state, workspace, session])`)
-    /// - `mcp`: `","` (compact canonical JSON)
+    /// - `mcp` and `orca`: `","` (compact canonical JSON)
     pub fn uses_python_default_spacing(&self) -> bool {
         matches!(self, Self::Pi | Self::OpenClaw)
     }

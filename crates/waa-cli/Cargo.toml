@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 waa-core.workspace = true
 waa-identity.workspace = true
+waa-policy.workspace = true
 waa-mailbox.workspace = true
 waa-adapters.workspace = true
 waa-smoke.workspace = true

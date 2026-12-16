@@ -4,7 +4,7 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
 
-use waa_adapters::{mcp, openclaw, pi, t3};
+use waa_adapters::{mcp, openclaw, orca, pi, t3};
 use waa_core::bootstrap::{default_network_state, ensure_tools, find_root};
 use waa_core::runtime::{PrivateNetworkEnv, prepare_network, read_invite_file};
 use waa_identity::{initialize_identity, public_identity};
@@ -84,6 +84,142 @@ enum Commands {
         /// Stable local session identifier (defaults to "default")
         #[arg(long, default_value = mcp::DEFAULT_MCP_SESSION)]
         session: String,
+    },
+
+    /// Orca Bot adapter (Plan 1: Knowledge Projections, tool-zero Orca-LLM, fail-closed Judge, Two-Stage Outbox)
+    Orca {
+        #[command(subcommand)]
+        command: OrcaCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum OrcaCommands {
+    /// Detect installed Orca agents and generate starter owner-only policy.toml + orca-binding.json
+    Init {
+        #[arg(long)]
+        directory: PathBuf,
+
+        #[arg(long)]
+        bot: Option<String>,
+    },
+
+    /// Inspect and validate policy.toml
+    Policy {
+        #[command(subcommand)]
+        command: OrcaPolicyCommands,
+    },
+
+    /// Manage one-way tier Knowledge Projections (projections/<tier>.json)
+    Projection {
+        #[command(subcommand)]
+        command: OrcaProjectionCommands,
+    },
+
+    /// Run the signed Orca daemon (inbound Layer 1/2 guardrails, Responder, Judge, escalation)
+    #[command(visible_aliases = ["run", "wake"])]
+    Daemon {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long, default_value = orca::DEFAULT_ORCA_SESSION)]
+        session: String,
+
+        #[arg(long)]
+        once: bool,
+    },
+
+    /// Run the scoped stdio MCP server for your existing Orca Bot (no approve or policy-edit tools)
+    Mcp {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long, default_value = orca::DEFAULT_ORCA_SESSION)]
+        session: String,
+    },
+
+    /// List pending Two-Stage Outbox approvals
+    Pending {
+        #[arg(long)]
+        policy: PathBuf,
+    },
+
+    /// Interactively approve and send a pending Outbox draft (requires TTY)
+    Approve {
+        approval_id: String,
+
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long, default_value = orca::DEFAULT_ORCA_SESSION)]
+        session: String,
+
+        /// Optional body override (required for NEEDS_OWNER items that have no draft)
+        #[arg(long)]
+        body: Option<String>,
+    },
+
+    /// Reject a pending Outbox draft
+    Reject {
+        approval_id: String,
+
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long)]
+        reason: Option<String>,
+    },
+
+    /// Show recent sanitized audit log entries
+    Audit {
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum OrcaPolicyCommands {
+    /// Validate policy.toml syntax, permissions, pubkeys, and installed LLM drivers
+    Check {
+        #[arg(long)]
+        policy: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum OrcaProjectionCommands {
+    /// Gate a tier projection JSON through static DLP + independent Judge and publish atomically
+    Write {
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long)]
+        tier: String,
+
+        /// Path to JSON file, or "-" to read from stdin
+        #[arg(long)]
+        input: String,
+    },
+
+    /// Show the current published projection JSON for a tier
+    Show {
+        #[arg(long)]
+        policy: PathBuf,
+
+        #[arg(long)]
+        tier: String,
     },
 }
 
@@ -339,6 +475,102 @@ fn run(cli: Cli) -> Result<i32, String> {
             mcp::run_mcp(&binding, &session).map_err(|e| e.to_string())?;
             Ok(0)
         }
+        Commands::Orca { command } => match command {
+            OrcaCommands::Init { directory, bot } => {
+                let res = orca::run_init(&directory, bot.as_deref()).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            OrcaCommands::Policy { command } => match command {
+                OrcaPolicyCommands::Check { policy } => {
+                    let res = orca::run_policy_check(&policy).map_err(|e| e.to_string())?;
+                    let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                    println!("{out}");
+                    Ok(0)
+                }
+            },
+            OrcaCommands::Projection { command } => match command {
+                OrcaProjectionCommands::Write {
+                    policy,
+                    tier,
+                    input,
+                } => {
+                    let rt = tokio::runtime::Runtime::new()
+                        .map_err(|_| "Failed starting async runtime".to_string())?;
+                    let res = rt
+                        .block_on(orca::run_projection_write(&policy, &tier, &input))
+                        .map_err(|e| e.to_string())?;
+                    let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                    println!("{out}");
+                    Ok(0)
+                }
+                OrcaProjectionCommands::Show { policy, tier } => {
+                    let res =
+                        orca::run_projection_show(&policy, &tier).map_err(|e| e.to_string())?;
+                    let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                    println!("{out}");
+                    Ok(0)
+                }
+            },
+            OrcaCommands::Daemon {
+                binding,
+                policy,
+                session,
+                once,
+            } => {
+                let rt = tokio::runtime::Runtime::new()
+                    .map_err(|_| "Failed starting async runtime".to_string())?;
+                rt.block_on(orca::run_daemon(&binding, &policy, &session, once))
+                    .map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+            OrcaCommands::Mcp {
+                binding,
+                policy,
+                session,
+            } => {
+                orca::run_mcp(&binding, &policy, &session).map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+            OrcaCommands::Pending { policy } => {
+                let res = orca::run_pending(&policy).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            OrcaCommands::Approve {
+                approval_id,
+                binding,
+                policy,
+                session,
+                body,
+            } => {
+                let res =
+                    orca::run_approve(&approval_id, &binding, &policy, &session, body.as_deref())
+                        .map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            OrcaCommands::Reject {
+                approval_id,
+                policy,
+                reason,
+            } => {
+                let res = orca::run_reject(&approval_id, &policy, reason.as_deref())
+                    .map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            OrcaCommands::Audit { policy, limit } => {
+                let res = orca::run_audit(&policy, limit).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+        },
     }
 }
 

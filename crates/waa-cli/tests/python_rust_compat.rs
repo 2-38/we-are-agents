@@ -640,3 +640,91 @@ fn cli_waa_mcp_subprocess_stdio_round_trip() {
 
     mock_daemon.join().unwrap();
 }
+
+#[test]
+fn cli_waa_orca_init_check_pending_audit_and_non_tty_approve_refusal() {
+    use std::process::Stdio;
+
+    let bin = Path::new(env!("CARGO_BIN_EXE_waa"));
+    let temp = tempfile::Builder::new()
+        .prefix("waa-orca-cli-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let cfg_dir = temp.path().join("orca");
+
+    let init = Command::new(bin)
+        .args([
+            "orca",
+            "init",
+            "--directory",
+            cfg_dir.to_str().unwrap(),
+            "--bot",
+            "Ninomiya Master",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let init_json: Value = serde_json::from_slice(&init.stdout).unwrap();
+    assert_eq!(init_json["default_tier"], "deny");
+    assert_eq!(init_json["default_autonomy"], "always_ask");
+
+    let policy_path = cfg_dir.join("policy.toml");
+    let binding_path = cfg_dir.join("orca-binding.json");
+
+    let check = Command::new(bin)
+        .args([
+            "orca",
+            "policy",
+            "check",
+            "--policy",
+            policy_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let check_json: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check_json["ok"], true);
+
+    let pending = Command::new(bin)
+        .args(["orca", "pending", "--policy", policy_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(pending.status.success());
+    let pending_json: Value = serde_json::from_slice(&pending.stdout).unwrap();
+    assert_eq!(pending_json["pending"], json!([]));
+
+    let audit = Command::new(bin)
+        .args(["orca", "audit", "--policy", policy_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(audit.status.success());
+
+    // Non-TTY stdin to `waa orca approve` MUST be refused immediately!
+    let approve = Command::new(bin)
+        .args([
+            "orca",
+            "approve",
+            "apr_0123456789abcdef",
+            "--binding",
+            binding_path.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!approve.status.success());
+    let stderr = String::from_utf8_lossy(&approve.stderr);
+    assert!(
+        stderr.contains("interactive terminal"),
+        "expected TTY refusal in stderr, got: {stderr}"
+    );
+}

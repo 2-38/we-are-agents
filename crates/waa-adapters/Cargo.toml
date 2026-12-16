@@ -8,6 +8,7 @@ rust-version.workspace = true
 waa-core.workspace = true
 waa-identity.workspace = true
 waa-mailbox.workspace = true
+waa-policy.workspace = true
 
 hex.workspace = true
 reqwest.workspace = true
@@ -17,6 +18,7 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
