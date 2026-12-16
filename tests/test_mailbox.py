@@ -213,6 +213,17 @@ class MailboxTests(unittest.TestCase):
             mailbox.call("ack_messages", {"ids": ["unknown"]})
         self.assertEqual(mailbox.call("ack_messages", {"ids": ["good"]})["acknowledged_ids"], ["good"])
 
+    def test_mixed_ack_batch_leaves_the_read_message_available_for_retry(self):
+        reason = FakeReason()
+        reason.messages = [self.message()]
+        mailbox = self.mailbox(reason=reason)
+        mailbox.call("check_inbox", {})
+        with self.assertRaises(MailboxError):
+            mailbox.call("ack_messages", {"ids": ["message-1", "unread"]})
+        self.assertFalse(any(op == "delivered" for op, _ in reason.calls))
+        retry = mailbox.call("ack_messages", {"ids": ["message-1"]})
+        self.assertEqual(retry["acknowledged_ids"], ["message-1"])
+
     def test_ack_requires_read_in_this_process_and_retry_survives_delivery_failure(self):
         reason = FakeReason()
         reason.messages = [self.message()]
