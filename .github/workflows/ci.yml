@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   verify:
     strategy:
@@ -15,28 +18,51 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "26"
-      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
-        with:
-          version: "0.10.12"
-          python-version: "3.13"
-          enable-cache: true
-      - run: uv sync --locked
-      - name: Install test-local Pi
+          node-version: "22"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Build single binary and bootstrap pinned upstream tools
         run: |
-          npm install --prefix .tools/pi --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@0.87.1
-          printf '%s\n' "$PWD/.tools/pi/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Install test-local OpenClaw
-        run: npm install --prefix .tools/openclaw --no-save --ignore-scripts --no-audit --no-fund openclaw@2026.11.4
-      - run: uv run python -m unittest discover -v
-      - run: uv run waa smoke
-      - name: Build a release without publishing
-        run: uv run python scripts/build_release.py --output "$RUNNER_TEMP/release-dry-run"
+          cargo build --release --bin waa
+          ./target/release/waa --version
+          ./target/release/waa bootstrap
+      - name: Run Rust workspace unit, integration, E2E, and v0.2.0 golden tests
+        run: cargo test --workspace
+      - name: Run isolated two-daemon transport smoke test
+        run: ./target/release/waa smoke
+      - name: Run Pi extension Node unit tests
+        run: node --test tests/pi_adapter.test.mjs
+      - name: Dry-run single-binary release archive and schema-2 manifest
+        run: |
+          VERSION="$(./target/release/waa --version | awk '{print $2}')"
+          COMMIT="$(git rev-parse HEAD)"
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-X64) TARGET="x86_64-unknown-linux-musl" ;;
+            Linux-ARM64) TARGET="aarch64-unknown-linux-musl" ;;
+            macOS-ARM64) TARGET="aarch64-apple-darwin" ;;
+            macOS-X64) TARGET="x86_64-apple-darwin" ;;
+            *) echo "Unsupported runner ${RUNNER_OS}-${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          STAGE="$RUNNER_TEMP/release-dry-run/waa-v${VERSION}"
+          OUT="$RUNNER_TEMP/release-dry-run-out"
+          mkdir -p "$STAGE" "$OUT"
+          cp ./target/release/waa "$STAGE/waa"
+          cp ./upstream.lock.json "$STAGE/upstream.lock.json"
+          ./target/release/waa update descriptor --version "$VERSION" --commit "$COMMIT" --output "$STAGE/release.json"
+          tar -czf "$OUT/waa-v${VERSION}-${TARGET}.tar.gz" -C "$RUNNER_TEMP/release-dry-run" "waa-v${VERSION}"
+          ./target/release/waa update manifest --version "$VERSION" --commit "$COMMIT" --assets-dir "$OUT" --output "$OUT/release-manifest.json"
+          cat "$OUT/release-manifest.json"
 
   relay-container:
     runs-on: ubuntu-24.04
@@ -46,6 +72,6 @@ jobs:
       - name: Build native relay and run isolated HTTP smoke
         run: |
           docker build -t waa-relay:test .
-          python3 scripts/test_relay_container.py waa-relay:test
+          bash scripts/test-relay-container.sh waa-relay:test
       - name: Build ARM64 relay without executing target binaries
         run: docker build --platform linux/arm64 -t waa-relay:arm64 .

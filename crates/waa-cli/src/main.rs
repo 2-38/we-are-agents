@@ -9,6 +9,7 @@ use waa_core::bootstrap::{default_network_state, ensure_tools, find_root};
 use waa_core::runtime::{PrivateNetworkEnv, prepare_network, read_invite_file};
 use waa_identity::{initialize_identity, public_identity};
 use waa_smoke::run_smoke;
+use waa_update::{UpdateManager, generate_manifest, generate_release_descriptor};
 
 #[derive(Debug, Parser)]
 #[command(name = "waa", version, about = "Private team agent networking")]
@@ -90,6 +91,81 @@ enum Commands {
     Orca {
         #[command(subcommand)]
         command: OrcaCommands,
+    },
+
+    /// Install, check, apply, or roll back verified GitHub single-binary releases
+    Update {
+        #[command(subcommand)]
+        command: UpdateCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommands {
+    /// Show current/previous installed release versions and stable data directories
+    Status {
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+
+    /// Check GitHub Releases for a newer compatible stable version (never applies automatically)
+    Check {
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+
+    /// Perform an explicit first installation of a verified release version
+    Install {
+        #[arg(long)]
+        version: String,
+
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+
+    /// Explicitly apply a verified newer release version (preserves config, state, keys, and journals)
+    Apply {
+        #[arg(long)]
+        version: String,
+
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+
+    /// Explicitly roll back code only to an already-installed compatible older version
+    Rollback {
+        #[arg(long)]
+        version: String,
+
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+
+    /// Generate release.json (schema 2 descriptor) for packaging a release archive
+    Descriptor {
+        #[arg(long)]
+        version: String,
+
+        #[arg(long)]
+        commit: String,
+
+        #[arg(long)]
+        output: PathBuf,
+    },
+
+    /// Generate release-manifest.json (schema 2) from packaged target tarballs
+    Manifest {
+        #[arg(long)]
+        version: String,
+
+        #[arg(long)]
+        commit: String,
+
+        #[arg(long)]
+        assets_dir: PathBuf,
+
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -566,6 +642,66 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             OrcaCommands::Audit { policy, limit } => {
                 let res = orca::run_audit(&policy, limit).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+        },
+        Commands::Update { command } => match command {
+            UpdateCommands::Status { home } => {
+                let mgr = UpdateManager::new(home.as_deref()).map_err(|e| e.to_string())?;
+                let res = mgr.status().map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            UpdateCommands::Check { home } => {
+                let mgr = UpdateManager::new(home.as_deref()).map_err(|e| e.to_string())?;
+                let res = mgr.check().map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            UpdateCommands::Install { version, home } => {
+                let mgr = UpdateManager::new(home.as_deref()).map_err(|e| e.to_string())?;
+                let res = mgr.install(&version).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            UpdateCommands::Apply { version, home } => {
+                let mgr = UpdateManager::new(home.as_deref()).map_err(|e| e.to_string())?;
+                let res = mgr.apply(&version).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            UpdateCommands::Rollback { version, home } => {
+                let mgr = UpdateManager::new(home.as_deref()).map_err(|e| e.to_string())?;
+                let res = mgr.rollback(&version).map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            UpdateCommands::Descriptor {
+                version,
+                commit,
+                output,
+            } => {
+                let res = generate_release_descriptor(&version, &commit, &output)
+                    .map_err(|e| e.to_string())?;
+                let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+                println!("{out}");
+                Ok(0)
+            }
+            UpdateCommands::Manifest {
+                version,
+                commit,
+                assets_dir,
+                output,
+            } => {
+                let res = generate_manifest(&version, &commit, &assets_dir, &output)
+                    .map_err(|e| e.to_string())?;
                 let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
                 println!("{out}");
                 Ok(0)

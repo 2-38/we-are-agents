@@ -2,7 +2,4 @@
 **
 !Dockerfile
 !upstream.lock.json
-!waa/__init__.py
-!waa/bootstrap.py
-!scripts/fetch_relay.py
 !examples/docker-relay.toml

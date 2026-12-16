@@ -1,4 +1,6 @@
-use std::fs;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -6,8 +8,8 @@ use serde_json::{Value, json};
 
 use waa_adapters::openclaw::OpenClawBinding;
 use waa_adapters::t3::T3Binding;
-use waa_identity::{IdentityGate, initialize_identity};
-use waa_mailbox::{AdapterKind, WakeJournal, session_key_for};
+use waa_identity::{DEFAULT_POLICY, IdentityGate, initialize_identity};
+use waa_mailbox::{AdapterKind, MailboxBinding, WakeJournal, session_key_for};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -18,156 +20,127 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn run_python(script: &str, args: &[&str]) -> Value {
-    let root = repo_root();
-    let output = Command::new("uv")
-        .arg("run")
-        .arg("python")
-        .arg("-c")
-        .arg(script)
-        .args(args)
-        .current_dir(&root)
-        .output()
-        .expect("uv must be installed to run Python <-> Rust golden compatibility tests");
-    assert!(
-        output.status.success(),
-        "python helper failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("python helper must output valid JSON")
+fn fixtures_dir() -> PathBuf {
+    repo_root().join("tests/fixtures/python_v0_2_compat")
 }
 
-/// Verifies byte-for-byte wire envelope compatibility in BOTH directions:
-/// - Python signs (Japanese, emoji, control chars, reply_to, wake=true/false) -> Rust verifies & matches exact bytes.
-/// - Rust signs -> Python verifies & matches exact bytes.
-/// - SQLite `admissions-*.sqlite3` replay ledger created by Python is read/enforced by Rust and vice versa.
+fn write_0600(path: &Path, bytes: &[u8]) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    file.write_all(bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Verifies permanent backward compatibility with frozen Python v0.2.0 wire envelopes
+/// (ASCII, Japanese, emoji, control chars, reply_to, wake, machine-qualified recipient)
+/// AND the frozen Python v0.2.0 `admissions_v0_2.sqlite3` replay ledger — with ZERO Python dependency.
 #[test]
-fn golden_python_rust_envelope_and_admissions_ledger_compat() {
+fn golden_v0_2_envelope_and_admissions_ledger_compat() {
+    let fixtures = fixtures_dir();
+    let vectors: Value =
+        serde_json::from_str(&fs::read_to_string(fixtures.join("golden_vectors.json")).unwrap())
+            .unwrap();
+
     let temp = tempfile::Builder::new()
-        .prefix("waa-golden-id-")
+        .prefix("waa-v02-compat-")
         .tempdir_in("/tmp")
         .unwrap();
     let root = fs::canonicalize(temp.path()).unwrap();
-    let alice_dir = root.join("alice-py");
-    let bob_dir = root.join("bob-rs");
 
-    // 1. Initialize Alice in Python; initialize Bob in Rust against Python's team.json!
-    let py_init = run_python(
-        r#"
-import json, sys
-from pathlib import Path
-from waa.identity import initialize_identity
-info = initialize_identity(Path(sys.argv[1]), owner_id="alice", owner_name="Alice 太郎", agent_name="Alice / Pi")
-print(json.dumps(info, ensure_ascii=False))
-"#,
-        &[alice_dir.to_str().unwrap()],
+    let network_id = vectors["network_id"].as_str().unwrap();
+    let registry_path = root.join("team.json");
+    let mut agents = serde_json::Map::new();
+    for name in ["alice", "bob"] {
+        let info = &vectors[name];
+        agents.insert(
+            info["public_key"].as_str().unwrap().to_string(),
+            json!({
+                "owner_id": info["owner_id"],
+                "owner_name": info["owner_name"],
+                "agent_name": info["agent_name"],
+            }),
+        );
+    }
+    write_0600(
+        &registry_path,
+        &serde_json::to_vec(&json!({
+            "version": 1,
+            "network_id": network_id,
+            "agents": agents,
+        }))
+        .unwrap(),
     );
-    let registry_path = alice_dir.join("team.json");
 
-    let bob_info = initialize_identity(
-        &bob_dir,
-        "bob",
-        "Bob 花子",
-        "Bob / Rust MCP",
-        Some(&registry_path),
-    )
-    .unwrap();
-    assert!(!bob_info.registered);
-    assert_eq!(bob_info.network_id, py_init["network_id"].as_str().unwrap());
+    let setup_identity = |name: &str| -> PathBuf {
+        let dir = root.join(name);
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let seed = hex::decode(vectors[name]["synthetic_test_seed_hex"].as_str().unwrap()).unwrap();
+        assert_eq!(seed.len(), 32);
+        write_0600(&dir.join("agent.key"), &seed);
+        write_0600(&dir.join("policy.md"), DEFAULT_POLICY.as_bytes());
+        let profile = dir.join("profile.json");
+        write_0600(
+            &profile,
+            &serde_json::to_vec(&json!({
+                "version": 1,
+                "key_file": "agent.key",
+                "policy_file": "policy.md",
+                "registry_file": "../team.json",
+            }))
+            .unwrap(),
+        );
+        profile
+    };
 
-    // Enroll Bob into Python-created team.json.
-    let mut reg: Value =
-        serde_json::from_str(&fs::read_to_string(&registry_path).unwrap()).unwrap();
-    reg["agents"][&bob_info.public_key] = json!({
-        "owner_id": bob_info.owner_id,
-        "owner_name": bob_info.owner_name,
-        "agent_name": bob_info.agent_name,
-    });
-    fs::write(&registry_path, serde_json::to_string(&reg).unwrap()).unwrap();
-
-    let alice_profile = alice_dir.join("profile.json");
-    let bob_profile = bob_dir.join("profile.json");
-
-    // 2. Test payloads: Japanese, emoji, control chars (\x00..\x1f, \x7f), quotes, backslashes, reply_to, wake.
-    let cases = [
-        (
-            "日本語テスト 🚀🔐✨\nLine 2\t\"quoted\"\\slash",
-            "msg-1",
-            "key-1",
-            true,
-            None,
-        ),
-        (
-            "ctrl:\x00\x01\x07\x08\x0c\r\n\x1f\x7f end",
-            "msg-2",
-            "key-2",
-            false,
-            Some("msg-1"),
-        ),
-    ];
+    let alice_profile = setup_identity("alice");
+    let bob_profile = setup_identity("bob");
 
     let rust_alice = IdentityGate::from_file(&alice_profile).unwrap();
     let rust_bob = IdentityGate::from_file(&bob_profile).unwrap();
 
-    // Check Python and Rust compute the EXACT same ledger filename!
-    let py_ledger = run_python(
-        r#"
-import json, sys
-from pathlib import Path
-from waa.identity import IdentityGate
-gate = IdentityGate.from_file(Path(sys.argv[1]))
-print(json.dumps({"ledger": str(gate.ledger_path)}))
-"#,
-        &[bob_profile.to_str().unwrap()],
-    );
-    assert_eq!(
-        py_ledger["ledger"].as_str().unwrap(),
-        rust_bob.ledger_path().to_str().unwrap()
-    );
+    // Seed Bob's ledger path with the exact SQLite database created by Python v0.2.0!
+    fs::copy(
+        fixtures.join("admissions_v0_2.sqlite3"),
+        rust_bob.ledger_path(),
+    )
+    .unwrap();
+    fs::set_permissions(rust_bob.ledger_path(), fs::Permissions::from_mode(0o600)).unwrap();
 
-    for (body, msg_id, idem_key, wake, reply_to) in cases {
-        let py_signed = run_python(
-            r#"
-import json, sys
-from pathlib import Path
-from waa.identity import IdentityGate
-gate = IdentityGate.from_file(Path(sys.argv[1]))
-spec = json.loads(sys.argv[2])
-env = gate.sign(
-    spec["body"],
-    sender="alice/pi",
-    recipient="bob/mcp",
-    reply_to=spec["reply_to"],
-    wake=spec["wake"],
-    idempotency_key=spec["key"],
-)
-print(json.dumps({"envelope": env}, ensure_ascii=False))
-"#,
-            &[
-                alice_profile.to_str().unwrap(),
-                &json!({
-                    "body": body,
-                    "reply_to": reply_to,
-                    "wake": wake,
-                    "key": idem_key,
-                })
-                .to_string(),
-            ],
-        );
-        let py_env = py_signed["envelope"].as_str().unwrap();
+    let envelopes = vectors["envelopes"].as_array().unwrap();
+    assert_eq!(envelopes.len(), 4);
 
-        // Rust signing with the SAME key must produce BYTE-FOR-BYTE IDENTICAL wire envelope!
+    for (idx, item) in envelopes.iter().enumerate() {
+        let msg_id = item["id"].as_str().unwrap();
+        let sender = item["sender"].as_str().unwrap();
+        let recipient = item["recipient"].as_str().unwrap();
+        let reply_to = item["reply_to"].as_str();
+        let wake = item["wake"].as_bool().unwrap();
+        let idem_key = item["idempotency_key"].as_str().unwrap();
+        let body = item["body"].as_str().unwrap();
+        let py_env = item["envelope"].as_str().unwrap();
+
+        // 1. Rust signing with the same seed MUST produce BYTE-FOR-BYTE identical wire envelope!
         let rust_env = rust_alice
-            .sign(body, "alice/pi", "bob/mcp", reply_to, wake, idem_key)
+            .sign(body, sender, recipient, reply_to, wake, idem_key)
             .unwrap();
         assert_eq!(
             rust_env, py_env,
-            "Rust and Python signed wire envelopes must be byte-for-byte identical"
+            "byte-for-byte mismatch vs frozen Python v0.2.0 envelope for case {}",
+            item["name"]
         );
 
-        // Rust verifies Python's envelope and writes to Bob's SQLite admissions ledger.
-        let rust_verified = rust_bob
+        // 2. Rust verifies Python v0.2.0's envelope cleanly (including against pre-populated v0.2.0 SQLite DB!).
+        let machine = if recipient.contains("@workstation") {
+            Some("workstation")
+        } else {
+            None
+        };
+        let verified = rust_bob
             .filter_inbox(
                 &json!({
                     "messages": [{
@@ -179,289 +152,169 @@ print(json.dumps({"envelope": env}, ensure_ascii=False))
                     "text": "raw",
                 }),
                 "bob/mcp",
-                None,
+                machine,
             )
             .unwrap();
-        assert_eq!(rust_verified["messages"][0]["body"], body);
+        assert_eq!(verified["messages"][0]["body"], body);
         assert_eq!(
-            rust_verified["messages"][0]["verified_identity"]["owner_id"],
+            verified["messages"][0]["verified_identity"]["owner_id"],
             "alice"
         );
-        assert_eq!(rust_verified["quarantined"], json!([]));
+        assert_eq!(verified["quarantined"], json!([]));
 
-        // Python opens the SAME SQLite admissions ledger written by Rust:
-        // - re-reading the same msg_id succeeds
-        // - replaying under a different msg_id is quarantined as `replayed_message`!
-        let py_check = run_python(
-            r#"
-import json, sys
-from pathlib import Path
-from waa.identity import IdentityGate
-gate = IdentityGate.from_file(Path(sys.argv[1]))
-spec = json.loads(sys.argv[2])
-same = gate.filter_inbox(
-    {"messages": [{"id": spec["id"], "body": spec["env"], "wake": spec["wake"], "reply_to": spec["reply_to"]}], "text": "raw"},
-    recipient="bob/mcp",
-)
-replay = gate.filter_inbox(
-    {"messages": [{"id": spec["id"] + "-copy", "body": spec["env"], "wake": spec["wake"], "reply_to": spec["reply_to"]}], "text": "raw"},
-    recipient="bob/mcp",
-)
-print(json.dumps({"same": same, "replay": replay}, ensure_ascii=False))
-"#,
-            &[
-                bob_profile.to_str().unwrap(),
+        // 3. Replaying Python v0.2.0's envelope under a different ID is quarantined as replayed_message!
+        //    For idx == 0 (`v02-msg-1`), the original admission came directly from `admissions_v0_2.sqlite3`!
+        let replay = rust_bob
+            .filter_inbox(
                 &json!({
-                    "id": msg_id,
-                    "env": rust_env,
-                    "wake": wake,
-                    "reply_to": reply_to,
-                })
-                .to_string(),
-            ],
-        );
-        assert_eq!(py_check["same"]["messages"][0]["body"], body);
+                    "messages": [{
+                        "id": format!("{msg_id}-replay-{idx}"),
+                        "body": py_env,
+                        "wake": wake,
+                        "reply_to": reply_to,
+                    }],
+                    "text": "raw",
+                }),
+                "bob/mcp",
+                machine,
+            )
+            .unwrap();
         assert_eq!(
-            py_check["replay"]["quarantined"],
-            json!([{"id": format!("{msg_id}-copy"), "reason": "replayed_message"}])
+            replay["quarantined"],
+            json!([{"id": format!("{msg_id}-replay-{idx}"), "reason": "replayed_message"}])
+        );
+    }
+}
+
+/// Verifies permanent byte-for-byte session key, binding digest, and SQLite Wake Journal
+/// compatibility with frozen Python v0.2.0 fixtures — with ZERO Python dependency.
+#[test]
+fn golden_v0_2_session_keys_and_wake_journal_compat() {
+    let fixtures = fixtures_dir();
+    let vectors: Value =
+        serde_json::from_str(&fs::read_to_string(fixtures.join("golden_vectors.json")).unwrap())
+            .unwrap();
+    let sk = &vectors["session_keys"];
+
+    // 1. Pi & OpenClaw session keys (preserving Python's `", "` default whitespace for ASCII & Japanese paths).
+    for (entry_key, adapter) in [
+        ("pi_ascii", AdapterKind::Pi),
+        ("openclaw_ascii", AdapterKind::OpenClaw),
+        ("pi_ja", AdapterKind::Pi),
+        ("openclaw_ja", AdapterKind::OpenClaw),
+    ] {
+        let row = &sk[entry_key];
+        let actual = session_key_for(
+            adapter,
+            row["state"].as_str().unwrap(),
+            row["workspace"].as_str().unwrap(),
+            row["session"].as_str().unwrap(),
+        );
+        assert_eq!(
+            actual,
+            row["key"].as_str().unwrap(),
+            "mismatch for {entry_key}"
         );
     }
 
-    // Also test reverse SQLite direction: Python creates Alice's ledger, Rust verifies & blocks replay.
-    let bob_reply_env = rust_bob
-        .sign(
-            "Rust reply back to Python 🇯🇵",
-            "bob/mcp",
-            "alice/pi",
-            Some("msg-1"),
-            true,
-            "bob-reply-1",
-        )
-        .unwrap();
-    let py_admit = run_python(
-        r#"
-import json, sys
-from pathlib import Path
-from waa.identity import IdentityGate
-gate = IdentityGate.from_file(Path(sys.argv[1]))
-res = gate.filter_inbox(
-    {"messages": [{"id": "reply-1", "body": sys.argv[2], "wake": True, "reply_to": "msg-1"}], "text": "raw"},
-    recipient="alice/pi",
-)
-print(json.dumps(res, ensure_ascii=False))
-"#,
-        &[alice_profile.to_str().unwrap(), &bob_reply_env],
-    );
-    assert_eq!(
-        py_admit["messages"][0]["body"],
-        "Rust reply back to Python 🇯🇵"
-    );
-    assert_eq!(
-        py_admit["messages"][0]["verified_identity"]["owner_id"],
-        "bob"
-    );
-
-    let rust_replay = rust_alice
-        .filter_inbox(
-            &json!({
-                "messages": [{"id": "reply-1-replayed", "body": bob_reply_env, "wake": true, "reply_to": "msg-1"}],
-                "text": "raw",
-            }),
-            "alice/pi",
-            None,
-        )
-        .unwrap();
-    assert_eq!(
-        rust_replay["quarantined"],
-        json!([{"id": "reply-1-replayed", "reason": "replayed_message"}])
-    );
-}
-
-/// Verifies byte-for-byte session key & binding digest parity between Python and Rust
-/// for Pi, OpenClaw, and T3 (including non-ASCII workspace paths), plus shared SQLite Wake Journal!
-#[test]
-fn golden_python_rust_session_keys_and_wake_journal_compat() {
+    // 2. T3 session key, unsigned & signed binding digests, and frozen Python v0.2.0 T3 Wake Journal!
     let temp = tempfile::Builder::new()
-        .prefix("waa-golden-keys-")
+        .prefix("waa-v02-journal-")
         .tempdir_in("/tmp")
         .unwrap();
-    let root = fs::canonicalize(temp.path()).unwrap();
-    let ws = root.join("作業ディレクトリ");
-    fs::create_dir(&ws).unwrap();
-    let state = root.join("state");
+    let t3_row = &sk["t3_ja"];
+    let t3_unsigned = T3Binding {
+        path: temp.path().join("t3.json"),
+        reason_state: PathBuf::from(t3_row["state"].as_str().unwrap()),
+        environment_id: t3_row["environment_id"].as_str().unwrap().to_string(),
+        project_id: t3_row["project_id"].as_str().unwrap().to_string(),
+        thread_id: t3_row["thread_id"].as_str().unwrap().to_string(),
+        workspace: PathBuf::from(t3_row["workspace"].as_str().unwrap()),
+        mcp_url: t3_row["mcp_url"].as_str().unwrap().to_string(),
+        token_file: temp.path().join("t3.token"),
+        identity: None,
+    };
+    let mut t3_signed = t3_unsigned.clone();
+    t3_signed.identity = Some(PathBuf::from(t3_row["identity"].as_str().unwrap()));
 
-    initialize_identity(&root.join("id"), "alice", "Alice", "Agent", None).unwrap();
-    let profile = root.join("id/profile.json");
-
-    let mb_path = root.join("mailbox.json");
-    fs::write(
-        &mb_path,
-        json!({
-            "reason_state": state.to_string_lossy(),
-            "workspace": ws.to_string_lossy(),
-            "identity": profile.to_string_lossy(),
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let oc_path = root.join("openclaw-wake.json");
-    fs::write(
-        &oc_path,
-        json!({
-            "mailbox_binding": mb_path.to_string_lossy(),
-            "session": "agent:waa-compat:main",
-            "gateway_url": "http://127.0.0.1:19789/hooks/wake",
-            "token_file": root.join("oc.token").to_string_lossy(),
-            "agent_id": "waa-compat",
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let t3_path = root.join("t3.json");
-    fs::write(
-        &t3_path,
-        json!({
-            "reason_state": state.to_string_lossy(),
-            "environment_id": "env-compat",
-            "project_id": "proj-compat",
-            "thread_id": "thread-compat",
-            "workspace": ws.to_string_lossy(),
-            "mcp_url": "http://127.0.0.1:3773/mcp",
-            "token_file": root.join("t3.token").to_string_lossy(),
-            "identity": profile.to_string_lossy(),
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let py_values = run_python(
-        r#"
-import json, sys
-from pathlib import Path
-from waa.mailbox import AgentMailbox, MailboxBinding
-from waa.openclaw import Binding as OcBinding, Journal as OcJournal
-from waa.t3 import Binding as T3Binding, Journal as T3Journal
-
-class DummyReason:
-    pass
-
-mb = MailboxBinding.load(Path(sys.argv[1]))
-pi = AgentMailbox(mb, "sess-1", DummyReason(), adapter="pi")
-oc_mb = AgentMailbox(mb, "agent:waa-compat:main", DummyReason(), adapter="openclaw")
-oc_b = OcBinding.load(Path(sys.argv[2]))
-t3_b = T3Binding.load(Path(sys.argv[3]))
-
-# Populate both SQLite journals from Python!
-oc_j = OcJournal(oc_b)
-oc_op, _ = oc_j.claim(["py-oc-1"])
-oc_j.finish(oc_op, "accepted", {"mode": "now", "eventOutcome": "queued"})
-oc_j.close()
-
-t3_j = T3Journal(t3_b)
-t3_op, _ = t3_j.claim(["py-t3-1"])
-t3_j.finish(t3_op, "unknown")
-t3_j.close()
-
-print(json.dumps({
-    "pi_key": pi.key,
-    "oc_key": oc_mb.key,
-    "oc_digest": oc_b.digest,
-    "t3_key": t3_b.session_key,
-    "t3_digest": t3_b.digest,
-    "oc_op": oc_op,
-    "t3_op": t3_op,
-}))
-"#,
-        &[
-            mb_path.to_str().unwrap(),
-            oc_path.to_str().unwrap(),
-            t3_path.to_str().unwrap(),
-        ],
+    assert_eq!(t3_unsigned.session_key(), t3_row["key"].as_str().unwrap());
+    assert_eq!(
+        t3_unsigned.digest(),
+        t3_row["unsigned_digest"].as_str().unwrap()
+    );
+    assert_eq!(
+        t3_signed.digest(),
+        t3_row["signed_digest"].as_str().unwrap()
     );
 
-    let rust_pi_key = session_key_for(
-        AdapterKind::Pi,
-        &state.to_string_lossy(),
-        &ws.to_string_lossy(),
-        "sess-1",
-    );
-    let rust_oc_key = session_key_for(
-        AdapterKind::OpenClaw,
-        &state.to_string_lossy(),
-        &ws.to_string_lossy(),
-        "agent:waa-compat:main",
-    );
-    let rust_oc = OpenClawBinding::load(&oc_path).unwrap();
-    let rust_t3 = T3Binding::load(&t3_path).unwrap();
-
-    assert_eq!(rust_pi_key, py_values["pi_key"].as_str().unwrap());
-    assert_eq!(rust_oc_key, py_values["oc_key"].as_str().unwrap());
-    assert_eq!(rust_oc.digest(), py_values["oc_digest"].as_str().unwrap());
-    assert_eq!(rust_t3.session_key(), py_values["t3_key"].as_str().unwrap());
-    assert_eq!(rust_t3.digest(), py_values["t3_digest"].as_str().unwrap());
-
-    // Rust opens Python-created OpenClaw & T3 SQLite journals:
-    // Python's claimed IDs are deduplicated, and Rust's new claims are readable by Python!
-    let mut rust_oc_journal = WakeJournal::open(&rust_oc.path, rust_oc.digest()).unwrap();
+    fs::copy(
+        fixtures.join("wake_journal_t3_v0_2.sqlite3"),
+        t3_unsigned.path.with_extension("sqlite3"),
+    )
+    .unwrap();
+    let mut t3_journal = WakeJournal::open(&t3_unsigned.path, t3_unsigned.digest()).unwrap();
     assert!(
-        rust_oc_journal
-            .claim(&["py-oc-1".into()], "waa-openclaw-")
+        t3_journal
+            .claim(
+                &[t3_row["claimed_id"].as_str().unwrap().to_string()],
+                "waa-t3-"
+            )
             .unwrap()
-            .is_none()
+            .is_none(),
+        "Python v0.2.0 claimed T3 ID must stay deduplicated in Rust"
     );
-    let (rust_oc_op, _) = rust_oc_journal
-        .claim(&["rs-oc-2".into()], "waa-openclaw-")
+    let (new_t3_op, new_t3_ids) = t3_journal
+        .claim(&["rs-t3-new".to_string()], "waa-t3-")
         .unwrap()
         .unwrap();
-    rust_oc_journal
+    assert_eq!(new_t3_ids, vec!["rs-t3-new"]);
+    t3_journal.finish(&new_t3_op, "accepted", None).unwrap();
+
+    // 3. OpenClaw binding digest and frozen Python v0.2.0 OpenClaw Wake Journal!
+    let oc_row = &sk["openclaw_journal_ja"];
+    let oc_binding = OpenClawBinding {
+        path: temp.path().join("oc.json"),
+        mailbox: MailboxBinding {
+            path: temp.path().join("mb.json"),
+            reason_state: PathBuf::from(oc_row["state"].as_str().unwrap()),
+            workspace: PathBuf::from(oc_row["workspace"].as_str().unwrap()),
+            identity: Some(PathBuf::from(oc_row["identity"].as_str().unwrap())),
+        },
+        session: oc_row["session"].as_str().unwrap().to_string(),
+        gateway_url: oc_row["gateway_url"].as_str().unwrap().to_string(),
+        token_file: temp.path().join("oc.token"),
+        agent_id: oc_row["agent_id"].as_str().unwrap().to_string(),
+    };
+    assert_eq!(oc_binding.digest(), oc_row["digest"].as_str().unwrap());
+
+    fs::copy(
+        fixtures.join("wake_journal_openclaw_v0_2.sqlite3"),
+        oc_binding.path.with_extension("sqlite3"),
+    )
+    .unwrap();
+    let mut oc_journal = WakeJournal::open(&oc_binding.path, oc_binding.digest()).unwrap();
+    assert!(
+        oc_journal
+            .claim(
+                &[oc_row["claimed_id"].as_str().unwrap().to_string()],
+                "waa-openclaw-"
+            )
+            .unwrap()
+            .is_none(),
+        "Python v0.2.0 claimed OpenClaw ID must stay deduplicated in Rust"
+    );
+    let (new_oc_op, new_oc_ids) = oc_journal
+        .claim(&["rs-oc-new".to_string()], "waa-openclaw-")
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_oc_ids, vec!["rs-oc-new"]);
+    oc_journal
         .finish(
-            &rust_oc_op,
+            &new_oc_op,
             "accepted",
-            Some(&json!({"mode": "now", "eventOutcome": "coalesced"})),
+            Some(&json!({"mode": "now", "eventOutcome": "queued"})),
         )
         .unwrap();
-    drop(rust_oc_journal);
-
-    let mut rust_t3_journal = WakeJournal::open(&rust_t3.path, rust_t3.digest()).unwrap();
-    assert!(
-        rust_t3_journal
-            .claim(&["py-t3-1".into()], "waa-t3-")
-            .unwrap()
-            .is_none()
-    );
-    let (rust_t3_op, _) = rust_t3_journal
-        .claim(&["rs-t3-2".into()], "waa-t3-")
-        .unwrap()
-        .unwrap();
-    rust_t3_journal
-        .finish(&rust_t3_op, "unknown", None)
-        .unwrap();
-    drop(rust_t3_journal);
-
-    // Python reopens journals and confirms Rust's claims are suppressed.
-    let py_recheck = run_python(
-        r#"
-import json, sys
-from pathlib import Path
-from waa.openclaw import Binding as OcBinding, Journal as OcJournal
-from waa.t3 import Binding as T3Binding, Journal as T3Journal
-
-oc_j = OcJournal(OcBinding.load(Path(sys.argv[1])))
-oc_dup = oc_j.claim(["rs-oc-2"])
-oc_j.close()
-
-t3_j = T3Journal(T3Binding.load(Path(sys.argv[2])))
-t3_dup = t3_j.claim(["rs-t3-2"])
-t3_j.close()
-
-print(json.dumps({"oc_dup": oc_dup, "t3_dup": t3_dup}))
-"#,
-        &[oc_path.to_str().unwrap(), t3_path.to_str().unwrap()],
-    );
-    assert!(py_recheck["oc_dup"].is_null());
-    assert!(py_recheck["t3_dup"].is_null());
 }
 
 #[test]
@@ -470,7 +323,10 @@ fn cli_binary_version_and_identity_commands() {
     let out = Command::new(bin).arg("--version").output().unwrap();
     assert!(out.status.success());
     let ver = String::from_utf8_lossy(&out.stdout);
-    assert!(ver.contains("0.2.0"), "unexpected --version output: {ver}");
+    assert!(
+        ver.contains(env!("CARGO_PKG_VERSION")),
+        "unexpected --version output: {ver}"
+    );
 
     let temp = tempfile::Builder::new()
         .prefix("waa-cli-")
@@ -536,7 +392,7 @@ fn cli_binary_version_and_identity_commands() {
 
 #[test]
 fn cli_waa_mcp_subprocess_stdio_round_trip() {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
     use std::process::Stdio;
     use std::thread;

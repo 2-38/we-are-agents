@@ -1705,7 +1705,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "waa-adapters"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "reqwest",
@@ -1725,9 +1725,10 @@ dependencies = [
 
 [[package]]
 name = "waa-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
+ "hex",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1737,11 +1738,12 @@ dependencies = [
  "waa-mailbox",
  "waa-policy",
  "waa-smoke",
+ "waa-update",
 ]
 
 [[package]]
 name = "waa-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -1760,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "waa-identity"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1780,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "waa-mailbox"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "rusqlite",
@@ -1795,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "waa-policy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "libc",
@@ -1817,11 +1819,28 @@ dependencies = [
 
 [[package]]
 name = "waa-smoke"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+ "uuid",
+ "waa-core",
+]
+
+[[package]]
+name = "waa-update"
+version = "0.3.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror",
  "uuid",
  "waa-core",
 ]

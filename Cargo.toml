@@ -7,11 +7,12 @@ members = [
     "crates/waa-mailbox",
     "crates/waa-adapters",
     "crates/waa-smoke",
+    "crates/waa-update",
     "crates/waa-cli",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Private team agent networking with a pinned Reason Network engine"
@@ -23,6 +24,7 @@ waa-policy = { path = "crates/waa-policy" }
 waa-mailbox = { path = "crates/waa-mailbox" }
 waa-adapters = { path = "crates/waa-adapters" }
 waa-smoke = { path = "crates/waa-smoke" }
+waa-update = { path = "crates/waa-update" }
 
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
