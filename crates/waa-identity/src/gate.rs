@@ -197,7 +197,7 @@ fn load_private_key(path: &Path) -> Result<SigningKey, IdentityError> {
 
     let meta = file.metadata().map_err(|_| reject())?;
     let mode = meta.mode();
-    let is_reg = (mode & libc::S_IFMT) == libc::S_IFREG;
+    let is_reg = meta.file_type().is_file();
     if !is_reg || (mode & 0o077) != 0 || meta.uid() != current_uid() || meta.len() != 32 {
         return Err(reject());
     }
@@ -797,7 +797,7 @@ impl IdentityGate {
                     IdentityError::new("Identity replay ledger must be an owned private file")
                 })?;
                 let mode = info.mode();
-                let is_reg = (mode & libc::S_IFMT) == libc::S_IFREG;
+                let is_reg = info.file_type().is_file();
                 if !is_reg || (mode & 0o077) != 0 || info.uid() != current_uid() {
                     return Err(IdentityError::new(
                         "Identity replay ledger must be an owned private file",

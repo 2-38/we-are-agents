@@ -371,7 +371,7 @@ pub fn read_owner_file(
         .metadata()
         .map_err(|_| PolicyError::config(format!("Cannot stat {label}")))?;
     let mode = meta.mode();
-    let is_reg = (mode & libc::S_IFMT) == libc::S_IFREG;
+    let is_reg = meta.file_type().is_file();
     if !is_reg {
         return Err(PolicyError::config(format!(
             "{label} must be a regular file"

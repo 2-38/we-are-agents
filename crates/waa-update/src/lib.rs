@@ -247,8 +247,7 @@ fn read_regular_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Update
         .open(path)
         .map_err(|_| reject())?;
     let meta = file.metadata().map_err(|_| reject())?;
-    let mode = meta.mode();
-    if (mode & libc::S_IFMT) != libc::S_IFREG || meta.len() > max_bytes as u64 {
+    if !meta.file_type().is_file() || meta.len() > max_bytes as u64 {
         return Err(reject());
     }
     let mut buf = Vec::new();
@@ -514,10 +513,7 @@ impl<R: CommandRunner> UpdateManager<R> {
                 UpdateError::new("Installation directories must be owned, private directories")
             })?;
             let mode = meta.mode();
-            if (mode & libc::S_IFMT) != libc::S_IFDIR
-                || meta.uid() != current_uid()
-                || (mode & 0o077) != 0
-            {
+            if !meta.file_type().is_dir() || meta.uid() != current_uid() || (mode & 0o077) != 0 {
                 return Err(UpdateError::new(
                     "Installation directories must be owned, private directories",
                 ));
@@ -541,10 +537,7 @@ impl<R: CommandRunner> UpdateManager<R> {
             .metadata()
             .map_err(|_| UpdateError::new("Cannot lock the private installation directory"))?;
         let mode = meta.mode();
-        if (mode & libc::S_IFMT) != libc::S_IFREG
-            || meta.uid() != current_uid()
-            || (mode & 0o077) != 0
-        {
+        if !meta.file_type().is_file() || meta.uid() != current_uid() || (mode & 0o077) != 0 {
             return Err(UpdateError::new(
                 "Update lock must be an owned private file",
             ));

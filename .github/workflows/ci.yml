@@ -60,7 +60,7 @@ jobs:
           cp ./target/release/waa "$STAGE/waa"
           cp ./upstream.lock.json "$STAGE/upstream.lock.json"
           ./target/release/waa update descriptor --version "$VERSION" --commit "$COMMIT" --output "$STAGE/release.json"
-          tar -czf "$OUT/waa-v${VERSION}-${TARGET}.tar.gz" -C "$RUNNER_TEMP/release-dry-run" "waa-v${VERSION}"
+          COPYFILE_DISABLE=1 tar -czf "$OUT/waa-v${VERSION}-${TARGET}.tar.gz" -C "$RUNNER_TEMP/release-dry-run" "waa-v${VERSION}"
           ./target/release/waa update manifest --version "$VERSION" --commit "$COMMIT" --assets-dir "$OUT" --output "$OUT/release-manifest.json"
           cat "$OUT/release-manifest.json"
 
