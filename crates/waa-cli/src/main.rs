@@ -1,0 +1,354 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use clap::{Parser, Subcommand};
+
+use waa_adapters::{mcp, openclaw, pi, t3};
+use waa_core::bootstrap::{default_network_state, ensure_tools, find_root};
+use waa_core::runtime::{PrivateNetworkEnv, prepare_network, read_invite_file};
+use waa_identity::{initialize_identity, public_identity};
+use waa_smoke::run_smoke;
+
+#[derive(Debug, Parser)]
+#[command(name = "waa", version, about = "Private team agent networking")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Download and verify the pinned engine and relay locally
+    Bootstrap,
+
+    /// Run an isolated synthetic two-participant transport check
+    Smoke,
+
+    /// Run the pinned engine with project-local state
+    Network {
+        /// State directory for the Reason Network engine
+        #[arg(long)]
+        state: Option<PathBuf>,
+
+        /// Explicit team-owned HTTPS relay (HTTP on loopback only)
+        #[arg(long)]
+        relay: String,
+
+        /// Read a private invite file for join
+        #[arg(long)]
+        invite_file: Option<PathBuf>,
+
+        /// Arguments forwarded to reason-network (pass after --)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// Run the pinned relay in the foreground
+    Relay {
+        /// Arguments forwarded to iroh-relay (pass after --)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// Create or show an agent's registered signing identity
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommands,
+    },
+
+    /// Connect Pi with an explicit workspace and Reason state
+    Pi {
+        #[command(subcommand)]
+        command: PiCommands,
+    },
+
+    /// T3 Code inbox and queued wake notifications
+    T3 {
+        #[command(subcommand)]
+        command: T3Commands,
+    },
+
+    /// Signed OpenClaw inbox and local wake notifications
+    Openclaw {
+        #[command(subcommand)]
+        command: OpenClawCommands,
+    },
+
+    /// Run a signed generic stdio MCP server for Claude Code, Codex, Cursor, or any MCP client
+    Mcp {
+        /// Path to the mailbox binding JSON (must include an enrolled identity profile)
+        #[arg(long)]
+        binding: PathBuf,
+
+        /// Stable local session identifier (defaults to "default")
+        #[arg(long, default_value = mcp::DEFAULT_MCP_SESSION)]
+        session: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum IdentityCommands {
+    /// Initialize a new Ed25519 signing identity, profile, registry, and starter policy
+    Init {
+        #[arg(long)]
+        directory: PathBuf,
+
+        #[arg(long)]
+        owner_id: String,
+
+        #[arg(long)]
+        owner_name: String,
+
+        #[arg(long)]
+        agent_name: String,
+
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+
+    /// Show public registration details for an identity profile (never prints secrets)
+    Show {
+        #[arg(long)]
+        profile: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PiCommands {
+    /// Launch an installed Pi CLI with the We Are Agents extension
+    Run {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    /// Run the JSONL stdio mailbox bridge for a Pi session
+    Bridge {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        session: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum T3Commands {
+    /// Run the T3 Code stdio MCP inbox server
+    Inbox {
+        #[arg(long)]
+        binding: PathBuf,
+    },
+
+    /// Run the T3 Code queued wake notification sidecar
+    Wake {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        once: bool,
+    },
+
+    /// Run the persistent JSONL bridge for a bound T3 inbox
+    Bridge {
+        #[arg(long)]
+        binding: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum OpenClawCommands {
+    /// Run the signed OpenClaw stdio MCP inbox server
+    Inbox {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        session: String,
+    },
+
+    /// Run the OpenClaw local /hooks/wake sidecar
+    Wake {
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        once: bool,
+    },
+}
+
+fn strip_leading_double_dash(args: Vec<String>) -> Vec<String> {
+    if args.first().map(String::as_str) == Some("--") {
+        args.into_iter().skip(1).collect()
+    } else {
+        args
+    }
+}
+
+fn run(cli: Cli) -> Result<i32, String> {
+    let root = find_root();
+    match cli.command {
+        Commands::Bootstrap => {
+            let tools = ensure_tools(&root).map_err(|e| e.to_string())?;
+            let display: BTreeMap<String, String> = tools
+                .into_iter()
+                .map(|(name, path)| {
+                    let shown = path
+                        .strip_prefix(&root)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+                    (name, shown)
+                })
+                .collect();
+            let out = serde_json::to_string_pretty(&display).map_err(|e| e.to_string())?;
+            println!("{out}");
+            Ok(0)
+        }
+        Commands::Smoke => {
+            let report = run_smoke(&root);
+            let out = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            println!("{out}");
+            if report.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                Ok(0)
+            } else {
+                Ok(1)
+            }
+        }
+        Commands::Network {
+            state,
+            relay,
+            invite_file,
+            args,
+        } => {
+            let mut forwarded = strip_leading_double_dash(args);
+            if forwarded.is_empty() {
+                return Err("network requires arguments after --; use -- --help".to_string());
+            }
+            if let Some(invite_path) = invite_file {
+                if forwarded[0] != "join" {
+                    return Err("--invite-file is only supported with join.".to_string());
+                }
+                let invite = read_invite_file(&invite_path).map_err(|e| e.to_string())?;
+                let mut joined = Vec::with_capacity(forwarded.len() + 1);
+                joined.push("join".to_string());
+                joined.push(invite);
+                joined.extend(forwarded.into_iter().skip(1));
+                forwarded = joined;
+            }
+            let state_dir = state.unwrap_or_else(|| default_network_state(&root));
+            // Validate & prepare before bootstrapping/running external tool.
+            let prepared =
+                prepare_network(&state_dir, &relay, &forwarded).map_err(|e| e.to_string())?;
+            let tools = ensure_tools(&root).map_err(|e| e.to_string())?;
+            let tool = tools
+                .get("reason-network")
+                .ok_or_else(|| "Pinned reason-network tool not available".to_string())?;
+            let scoped_env =
+                PrivateNetworkEnv::new(&state_dir, &relay).map_err(|e| e.to_string())?;
+            let status = Command::new(tool)
+                .args(&prepared)
+                .env_clear()
+                .envs(&scoped_env.env)
+                .status()
+                .map_err(|_| "Failed running pinned reason-network binary".to_string())?;
+            Ok(status.code().unwrap_or(1))
+        }
+        Commands::Relay { args } => {
+            let forwarded = strip_leading_double_dash(args);
+            if forwarded.is_empty() {
+                return Err("relay requires arguments after --; use -- --help".to_string());
+            }
+            let tools = ensure_tools(&root).map_err(|e| e.to_string())?;
+            let tool = tools
+                .get("iroh-relay")
+                .ok_or_else(|| "Pinned iroh-relay tool not available".to_string())?;
+            let status = Command::new(tool)
+                .args(&forwarded)
+                .status()
+                .map_err(|_| "Failed running pinned iroh-relay binary".to_string())?;
+            Ok(status.code().unwrap_or(1))
+        }
+        Commands::Identity { command } => {
+            let result = match command {
+                IdentityCommands::Init {
+                    directory,
+                    owner_id,
+                    owner_name,
+                    agent_name,
+                    registry,
+                } => initialize_identity(
+                    &directory,
+                    &owner_id,
+                    &owner_name,
+                    &agent_name,
+                    registry.as_deref(),
+                )
+                .map_err(|e| e.to_string())?,
+                IdentityCommands::Show { profile } => {
+                    public_identity(&profile).map_err(|e| e.to_string())?
+                }
+            };
+            let out = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
+            println!("{out}");
+            Ok(0)
+        }
+        Commands::Pi { command } => match command {
+            PiCommands::Run { binding, args } => {
+                let forwarded = strip_leading_double_dash(args);
+                pi::run_pi(&binding, &forwarded).map_err(|e| e.to_string())
+            }
+            PiCommands::Bridge { binding, session } => {
+                pi::run_bridge(&binding, &session).map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+        },
+        Commands::T3 { command } => match command {
+            T3Commands::Inbox { binding } => {
+                t3::run_inbox(&binding).map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+            T3Commands::Wake { binding, once } => {
+                let rt = tokio::runtime::Runtime::new()
+                    .map_err(|_| "Failed starting async runtime".to_string())?;
+                rt.block_on(t3::run_wake(&binding, once))
+                    .map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+            T3Commands::Bridge { binding } => {
+                t3::run_bridge(&binding).map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+        },
+        Commands::Openclaw { command } => match command {
+            OpenClawCommands::Inbox { binding, session } => {
+                openclaw::run_inbox(&binding, &session).map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+            OpenClawCommands::Wake { binding, once } => {
+                let rt = tokio::runtime::Runtime::new()
+                    .map_err(|_| "Failed starting async runtime".to_string())?;
+                rt.block_on(openclaw::run_wake(&binding, once))
+                    .map_err(|e| e.to_string())?;
+                Ok(0)
+            }
+        },
+        Commands::Mcp { binding, session } => {
+            mcp::run_mcp(&binding, &session).map_err(|e| e.to_string())?;
+            Ok(0)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => ExitCode::from(code as u8),
+        Err(err) => {
+            eprintln!("waa: {err}");
+            ExitCode::from(1)
+        }
+    }
+}

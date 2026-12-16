@@ -3,6 +3,7 @@
 .local/
 dist/
 private/
+target/
 __pycache__/
 *.pyc
 *.egg-info/

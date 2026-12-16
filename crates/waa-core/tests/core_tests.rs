@@ -1,0 +1,357 @@
+use std::fs;
+use std::io::{Cursor, Write};
+use std::os::unix::net::UnixListener;
+use std::thread;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use waa_core::bootstrap::{checked_archive, load_lock};
+use waa_core::reason::read_ndjson_response;
+use waa_core::runtime::{
+    PrivateNetworkEnv, isolated_env, prepare_network, read_invite_file, relay_url, ticket_relay,
+};
+use waa_core::{ReasonClient, ReasonError, ReasonTransport};
+
+fn make_tar_gz(name: &str, payload: &[u8], symlink_target: Option<&str>) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    {
+        let mut builder = tar::Builder::new(&mut encoder);
+        let mut header = tar::Header::new_gnu();
+        if let Some(target) = symlink_target {
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_cksum();
+            builder.append_link(&mut header, name, target).unwrap();
+        } else {
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, name, payload).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+    encoder.finish().unwrap()
+}
+
+fn make_tar_gz_raw_traversal(raw_name: &[u8], payload: &[u8]) -> Vec<u8> {
+    // Construct a minimal POSIX ustar header manually so we can include `../` bytes
+    // that tar::Builder refuses to emit.
+    let mut tar_bytes = Vec::new();
+    let mut header = [0u8; 512];
+    header[..raw_name.len()].copy_from_slice(raw_name);
+    header[100..107].copy_from_slice(b"0000755");
+    header[108..115].copy_from_slice(b"0000000");
+    header[116..123].copy_from_slice(b"0000000");
+    let size_octal = format!("{:011o}", payload.len());
+    header[124..135].copy_from_slice(size_octal.as_bytes());
+    header[136..147].copy_from_slice(b"00000000000");
+    header[148..156].fill(b' ');
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let checksum: u32 = header.iter().map(|&b| b as u32).sum();
+    let cksum_str = format!("{checksum:06o}\0 ");
+    header[148..156].copy_from_slice(cksum_str.as_bytes());
+    tar_bytes.extend_from_slice(&header);
+    tar_bytes.extend_from_slice(payload);
+    let pad = (512 - (payload.len() % 512)) % 512;
+    tar_bytes.extend(std::iter::repeat_n(0u8, pad));
+    tar_bytes.extend(std::iter::repeat_n(0u8, 1024));
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&tar_bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn make_ticket(prefix: &str, relay: &str) -> String {
+    let name = b"test";
+    let url = relay.as_bytes();
+    let mut raw = vec![0u8; 32];
+    raw.push(name.len() as u8);
+    raw.extend_from_slice(name);
+    raw.push(url.len() as u8);
+    raw.extend_from_slice(url);
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(&raw))
+}
+
+#[test]
+fn bootstrap_checksum_symlink_and_traversal_checks() {
+    let good = make_tar_gz("dir/reason-network", b"binary", None);
+    let good_digest = hex::encode(Sha256::digest(&good));
+    assert_eq!(
+        checked_archive(&good, &good_digest, "reason-network").unwrap(),
+        b"binary"
+    );
+
+    let err = checked_archive(&good, &"0".repeat(64), "reason-network").unwrap_err();
+    assert!(err.to_string().contains("Checksum mismatch"));
+
+    let link = make_tar_gz("reason-network", b"", Some("/bin/sh"));
+    let link_digest = hex::encode(Sha256::digest(&link));
+    let err = checked_archive(&link, &link_digest, "reason-network").unwrap_err();
+    assert!(err.to_string().contains("regular"));
+
+    let trav = make_tar_gz_raw_traversal(b"../../reason-network", b"binary");
+    let trav_digest = hex::encode(Sha256::digest(&trav));
+    let err = checked_archive(&trav, &trav_digest, "reason-network").unwrap_err();
+    assert!(err.to_string().contains("traversal"));
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let lock = load_lock(root).unwrap();
+    assert_eq!(lock.schema, 1);
+    assert!(lock.tools.contains_key("reason-network"));
+    assert!(lock.tools.contains_key("iroh-relay"));
+}
+
+#[test]
+fn relay_url_validation_and_ticket_extraction() {
+    for bad in [
+        "http://relay.internal",
+        "https://user:secret@relay.internal",
+        "https://relay.reasonmachines.com",
+        "https://sub.iroh.link",
+        "https://reasonmachines.com",
+        "https://iroh.link",
+        "https://relay.internal/?token=secret",
+        "https://relay.internal/#frag",
+        "https://relay.internal/extra/path",
+    ] {
+        assert!(relay_url(bad).is_err(), "expected error for {bad}");
+    }
+
+    assert_eq!(
+        relay_url("http://127.0.0.1:3340").unwrap(),
+        "http://127.0.0.1:3340/"
+    );
+    assert_eq!(
+        relay_url("http://[::1]:3340").unwrap(),
+        "http://[::1]:3340/"
+    );
+    assert_eq!(
+        relay_url("http://localhost:80").unwrap(),
+        "http://localhost/"
+    );
+    assert_eq!(
+        relay_url("https://relay.internal:443").unwrap(),
+        "https://relay.internal/"
+    );
+
+    let rn1 = make_ticket("rn1-", "https://relay.internal/");
+    assert_eq!(ticket_relay(&rn1).unwrap(), "https://relay.internal/");
+    let tincan = format!(
+        "https://example.test/join#{}",
+        make_ticket("tincan1", "https://relay.internal")
+    );
+    assert_eq!(ticket_relay(&tincan).unwrap(), "https://relay.internal/");
+    assert!(ticket_relay(&make_ticket("rn1-", "")).is_err());
+    assert!(ticket_relay(&make_ticket("rn1-", "https://relay.reasonmachines.com")).is_err());
+}
+
+#[test]
+fn prepare_network_hardens_config_and_enforces_relay_pinning() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+
+    // Join with empty or wrong relay must fail before creating waa-relay.json.
+    assert!(
+        prepare_network(
+            &state,
+            "https://relay.internal",
+            &["join".to_string(), make_ticket("rn1-", "")]
+        )
+        .is_err()
+    );
+    assert!(
+        prepare_network(
+            &state,
+            "https://relay.internal",
+            &[
+                "join".to_string(),
+                make_ticket("rn1-", "https://other.internal")
+            ]
+        )
+        .is_err()
+    );
+    assert!(!state.join("waa-relay.json").exists());
+
+    // Init injects --relay and --no-setup and creates hardened config.toml.
+    let prepared = prepare_network(
+        &state,
+        "https://relay.internal",
+        &["init".to_string(), "team".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        prepared,
+        vec![
+            "init",
+            "team",
+            "--relay",
+            "https://relay.internal/",
+            "--no-setup"
+        ]
+    );
+    assert!(state.join("waa-relay.json").is_file());
+    let cfg = fs::read_to_string(state.join("config.toml")).unwrap();
+    assert!(cfg.contains("share_unmanaged = false"));
+    assert!(cfg.contains("auto_update = false"));
+
+    // Switching relay on existing state is refused.
+    let err = prepare_network(&state, "https://other.internal", &["who".to_string()]).unwrap_err();
+    assert!(err.to_string().contains("another relay"));
+
+    // Blocked subcommands are refused.
+    for blocked in ["setup", "upgrade", "relay", "proof"] {
+        assert!(prepare_network(&state, "https://relay.internal", &[blocked.to_string()]).is_err());
+    }
+
+    // Tampered config.toml is refused.
+    fs::write(
+        state.join("config.toml"),
+        "share_unmanaged = true\nlan = false\ntray = false\nreason = false\nauto_update = false\n",
+    )
+    .unwrap();
+    assert!(prepare_network(&state, "https://relay.internal", &["who".to_string()]).is_err());
+}
+
+#[test]
+fn private_and_isolated_env_block_proxy_bypass_and_agent_leakage() {
+    let dir = tempfile::tempdir().unwrap();
+    let priv_env = PrivateNetworkEnv::new(dir.path(), "https://relay.internal").unwrap();
+    assert_eq!(
+        priv_env.env.get("NO_PROXY").map(String::as_str),
+        Some("localhost,127.0.0.1,::1,relay.internal")
+    );
+    assert!(
+        priv_env
+            .env
+            .get("HTTPS_PROXY")
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    assert_eq!(
+        priv_env
+            .env
+            .get("REASON_NETWORK_NO_MDNS")
+            .map(String::as_str),
+        Some("1")
+    );
+
+    let iso = isolated_env(dir.path(), "synthetic-test").unwrap();
+    assert_eq!(
+        iso.get("REASON_NETWORK_MACHINE").map(String::as_str),
+        Some("synthetic-test")
+    );
+    assert_eq!(
+        iso.get("REASON_NETWORK_NO_UPDATE").map(String::as_str),
+        Some("1")
+    );
+}
+
+#[test]
+fn invite_file_validation_never_leaks_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invite.txt");
+
+    let cases: &[(&[u8], &str)] = &[
+        (b" \r\n", "empty"),
+        (b"example-one\nexample-two", "single line"),
+        (b"example-\xff", "UTF-8"),
+        (
+            &[b"example".as_slice(), &vec![b' '; 20000]].concat(),
+            "too large",
+        ),
+    ];
+    for (content, expected) in cases {
+        fs::write(&path, content).unwrap();
+        let err = read_invite_file(&path).unwrap_err().to_string();
+        assert!(err.contains(expected), "expected '{expected}' in '{err}'");
+        assert!(!err.contains("example"));
+    }
+
+    // BOM + CRLF at exact 16384 limit succeeds; 16385 fails.
+    let mut exact = vec![0xef, 0xbb, 0xbf];
+    exact.extend(std::iter::repeat_n(b'a', 16384));
+    exact.extend_from_slice(b"\r\n");
+    fs::write(&path, &exact).unwrap();
+    assert_eq!(read_invite_file(&path).unwrap(), "a".repeat(16384));
+
+    fs::write(&path, "a".repeat(16385)).unwrap();
+    assert!(
+        read_invite_file(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("too large")
+    );
+}
+
+#[test]
+fn reason_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
+    let stream = concat!(
+        "{\"event\":\"deliver\",\"message\":{\"id\":\"m1\"}}\n",
+        "{\"id\":1,\"ok\":true,\"result\":{\"address\":\"alice/cli\"}}\n"
+    );
+    let mut cursor = Cursor::new(stream.as_bytes());
+    let result = read_ndjson_response(&mut cursor, 1).unwrap();
+    assert_eq!(result["address"], "alice/cli");
+
+    let mut eof_cursor = Cursor::new(b"" as &[u8]);
+    assert!(matches!(
+        read_ndjson_response(&mut eof_cursor, 1),
+        Err(ReasonError::Disconnected(_))
+    ));
+
+    let mut partial_cursor = Cursor::new(b"{\"id\":1" as &[u8]);
+    assert!(matches!(
+        read_ndjson_response(&mut partial_cursor, 1),
+        Err(ReasonError::Disconnected(_))
+    ));
+
+    let mut refusal_cursor =
+        Cursor::new(b"{\"id\":1,\"ok\":false,\"error\":\"synthetic refusal\"}\n" as &[u8]);
+    assert!(matches!(
+        read_ndjson_response(&mut refusal_cursor, 1),
+        Err(ReasonError::Protocol(ref msg)) if msg == "synthetic refusal"
+    ));
+
+    // Real Unix domain socket round-trip.
+    let dir = tempfile::Builder::new()
+        .prefix("waa-sock-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sock_path = dir.path().join("network.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let req: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(req["op"], "who");
+        stream
+            .write_all(b"{\"event\":\"deliver\",\"id\":999}\n")
+            .unwrap();
+        let reply = format!(
+            "{}\n",
+            json!({"id": req["id"], "ok": true, "result": {"machine": "local-test"}})
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+
+    let mut client = ReasonClient::connect(dir.path()).unwrap();
+    let res = client.request("who", Map::new()).unwrap();
+    assert_eq!(res["machine"], "local-test");
+    server.join().unwrap();
+}

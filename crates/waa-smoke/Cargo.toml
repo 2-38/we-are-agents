@@ -1,0 +1,13 @@
+[package]
+name = "waa-smoke"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+waa-core.workspace = true
+
+libc.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
