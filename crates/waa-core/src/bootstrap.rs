@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -18,6 +19,11 @@ use crate::validation::{expand_tilde, resolve_path};
 pub const MAX_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
 pub const UPSTREAM_LOCK_FILENAME: &str = "upstream.lock.json";
 pub const EMBEDDED_UPSTREAM_LOCK: &str = include_str!("../../../upstream.lock.json");
+const BOOTSTRAP_USER_AGENT: &str = "we-are-agents-bootstrap/0.3";
+const MAX_REDIRECTS: usize = 10;
+const MAX_DOWNLOAD_ATTEMPTS: usize = 4;
+const BASE_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RETRY_AFTER_SECS: u64 = 15;
 
 #[derive(Debug, Deserialize)]
 pub struct UpstreamLock {
@@ -272,42 +278,224 @@ pub fn load_lock(root: &Path) -> Result<UpstreamLock, CoreError> {
     Ok(lock)
 }
 
-fn download_https_bounded(url: &str, name: &str) -> Result<Vec<u8>, CoreError> {
+fn github_auth_token_from_env() -> Option<String> {
+    env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| env::var("GH_TOKEN").ok().filter(|v| !v.trim().is_empty()))
+}
+
+fn should_attach_github_auth(parsed: &url::Url) -> bool {
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("github.com") | Some("api.github.com")
+    )
+}
+
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 403 | 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn parse_retry_after_secs(value: Option<&str>) -> Option<u64> {
+    let raw = value?.trim();
+    let secs = raw.parse::<u64>().ok()?;
+    Some(secs.min(MAX_RETRY_AFTER_SECS))
+}
+
+fn validate_download_url(
+    parsed: &url::Url,
+    name: &str,
+    allow_loopback_http: bool,
+) -> Result<(), CoreError> {
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http"
+            if allow_loopback_http
+                && matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost")) =>
+        {
+            Ok(())
+        }
+        _ => Err(CoreError::bootstrap(format!(
+            "Upstream download URL for {name} must use HTTPS."
+        ))),
+    }
+}
+
+fn download_once(
+    client: &reqwest::blocking::Client,
+    start_url: &url::Url,
+    name: &str,
+    github_token: Option<&str>,
+    allow_loopback_http: bool,
+) -> Result<Vec<u8>, (CoreError, Option<u16>, Option<u64>)> {
+    let mut current = start_url.clone();
+
+    for hop in 0..=MAX_REDIRECTS {
+        validate_download_url(&current, name, allow_loopback_http)
+            .map_err(|err| (err, None, None))?;
+
+        let mut req = client
+            .get(current.as_str())
+            .header(reqwest::header::ACCEPT, "application/octet-stream");
+        if let Some(token) = github_token
+            && should_attach_github_auth(&current)
+        {
+            req = req.bearer_auth(token);
+        }
+
+        let response = req.send().map_err(|_| {
+            (
+                CoreError::bootstrap(format!("Failed downloading {name}.")),
+                None,
+                None,
+            )
+        })?;
+
+        let status = response.status();
+        if status.is_redirection() {
+            if hop == MAX_REDIRECTS {
+                return Err((
+                    CoreError::bootstrap(format!("Too many redirects while downloading {name}.")),
+                    None,
+                    None,
+                ));
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    (
+                        CoreError::bootstrap(format!(
+                            "Invalid redirect response while downloading {name}."
+                        )),
+                        None,
+                        None,
+                    )
+                })?;
+            current = current.join(location).map_err(|_| {
+                (
+                    CoreError::bootstrap(format!("Invalid redirect URL while downloading {name}.")),
+                    None,
+                    None,
+                )
+            })?;
+            continue;
+        }
+
+        if !status.is_success() {
+            let code = status.as_u16();
+            let retry_after = parse_retry_after_secs(
+                response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            return Err((
+                CoreError::bootstrap(format!("Failed downloading {name} (HTTP {code}).")),
+                Some(code),
+                retry_after,
+            ));
+        }
+
+        let mut data = Vec::new();
+        response
+            .take((MAX_DOWNLOAD_BYTES as u64) + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| {
+                (
+                    CoreError::bootstrap(format!("Failed reading download stream for {name}.")),
+                    None,
+                    None,
+                )
+            })?;
+        if data.len() > MAX_DOWNLOAD_BYTES {
+            return Err((
+                CoreError::bootstrap(format!("Download too large for {name}.")),
+                None,
+                None,
+            ));
+        }
+        return Ok(data);
+    }
+
+    Err((
+        CoreError::bootstrap(format!("Too many redirects while downloading {name}.")),
+        None,
+        None,
+    ))
+}
+
+fn download_bounded_with_retry(
+    url: &str,
+    name: &str,
+    github_token: Option<&str>,
+    allow_loopback_http: bool,
+    base_delay: Duration,
+) -> Result<Vec<u8>, CoreError> {
     let parsed = url::Url::parse(url)
         .map_err(|_| CoreError::bootstrap(format!("Invalid download URL for {name}.")))?;
-    if parsed.scheme() != "https" {
-        return Err(CoreError::bootstrap(format!(
-            "Upstream download URL for {name} must use HTTPS."
-        )));
-    }
+    validate_download_url(&parsed, name, allow_loopback_http)?;
+
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(60))
-        .user_agent("we-are-agents-bootstrap/0.1")
+        .user_agent(BOOTSTRAP_USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| CoreError::bootstrap("Cannot initialize HTTPS client for bootstrap."))?;
 
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|_| CoreError::bootstrap(format!("Failed downloading {name}.")))?;
-    if !response.status().is_success() {
-        return Err(CoreError::bootstrap(format!(
-            "Failed downloading {name} (HTTP {}).",
-            response.status().as_u16()
-        )));
+    let mut active_token = github_token;
+    let mut last_err: Option<CoreError> = None;
+
+    for attempt in 0..MAX_DOWNLOAD_ATTEMPTS {
+        match download_once(&client, &parsed, name, active_token, allow_loopback_http) {
+            Ok(data) => return Ok(data),
+            Err((err, status_opt, retry_after)) => {
+                // If an ambient local token was rejected on a GitHub host, retry once without auth.
+                let drop_stale_token = active_token.is_some()
+                    && should_attach_github_auth(&parsed)
+                    && matches!(status_opt, Some(401) | Some(403));
+                if drop_stale_token {
+                    active_token = None;
+                }
+
+                let retryable = drop_stale_token
+                    || match status_opt {
+                        Some(code) => is_retryable_status(code),
+                        None => {
+                            !err.to_string().contains("must use HTTPS")
+                                && !err.to_string().contains("Too many redirects")
+                                && !err.to_string().contains("Download too large")
+                        }
+                    };
+
+                last_err = Some(err);
+                if !retryable || attempt + 1 >= MAX_DOWNLOAD_ATTEMPTS {
+                    break;
+                }
+
+                let backoff = if let Some(secs) = retry_after {
+                    Duration::from_secs(secs)
+                } else {
+                    let mult = 1u32 << attempt;
+                    base_delay.saturating_mul(mult)
+                };
+                if !backoff.is_zero() {
+                    thread::sleep(backoff);
+                }
+            }
+        }
     }
 
-    let mut data = Vec::new();
-    response
-        .take((MAX_DOWNLOAD_BYTES as u64) + 1)
-        .read_to_end(&mut data)
-        .map_err(|_| CoreError::bootstrap(format!("Failed reading download stream for {name}.")))?;
-    if data.len() > MAX_DOWNLOAD_BYTES {
-        return Err(CoreError::bootstrap(format!(
-            "Download too large for {name}."
-        )));
-    }
-    Ok(data)
+    Err(last_err.unwrap_or_else(|| CoreError::bootstrap(format!("Failed downloading {name}."))))
+}
+
+fn download_https_bounded(url: &str, name: &str) -> Result<Vec<u8>, CoreError> {
+    let token = github_auth_token_from_env();
+    download_bounded_with_retry(url, name, token.as_deref(), false, BASE_RETRY_DELAY)
 }
 
 /// Ensures pinned `reason-network` and `iroh-relay` binaries are downloaded, SHA-256 verified,
@@ -357,4 +545,142 @@ pub fn ensure_tools(root: &Path) -> Result<BTreeMap<String, PathBuf>, CoreError>
     }
 
     Ok(tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn github_auth_attaches_only_to_https_github_hosts() {
+        for allowed in [
+            "https://github.com/n0-computer/iroh/releases/download/v1.4.1/iroh-relay.tar.gz",
+            "https://GITHUB.COM/org/repo/releases/download/v1/a.tar.gz",
+            "https://api.github.com/repos/org/repo/releases/assets/123",
+        ] {
+            let parsed = url::Url::parse(allowed).unwrap();
+            assert!(
+                should_attach_github_auth(&parsed),
+                "expected auth for {allowed}"
+            );
+        }
+
+        for denied in [
+            "http://github.com/org/repo/releases/download/v1/a.tar.gz",
+            "https://objects.githubusercontent.com/github-production-release-asset/foo",
+            "https://release-assets.githubusercontent.com/foo",
+            "https://evil-github.com/foo",
+            "https://github.com.evil.example/foo",
+            "http://127.0.0.1:8080/foo",
+        ] {
+            let parsed = url::Url::parse(denied).unwrap();
+            assert!(
+                !should_attach_github_auth(&parsed),
+                "must NOT attach auth for {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_retries_transient_403_429_follows_redirect_and_strips_auth() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+
+        let handle = thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+
+                let mut seen_ua = false;
+                let mut seen_auth = false;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("user-agent:") && lower.contains("we-are-agents-bootstrap")
+                    {
+                        seen_ua = true;
+                    }
+                    if lower.starts_with("authorization:") {
+                        seen_auth = true;
+                    }
+                }
+                assert!(seen_ua, "User-Agent header must be sent");
+                assert!(
+                    !seen_auth,
+                    "Authorization header must NEVER be sent to non-GitHub hosts"
+                );
+
+                let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                let resp = match n {
+                    0 => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                    1 => "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                    2 => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/blob\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    _ => {
+                        assert!(request_line.starts_with("GET /blob "));
+                        "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\npayload"
+                            .to_string()
+                    }
+                };
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let url = format!("http://{addr}/release.tar.gz");
+        let body = download_bounded_with_retry(
+            &url,
+            "iroh-relay",
+            Some("ghs_synthetic_test_token_never_sent"),
+            true,
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        assert_eq!(body, b"payload");
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn download_rejects_redirect_to_non_https_remote_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 {
+                if line == "\r\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://example.com/evil.tar.gz\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let url = format!("http://{addr}/start");
+        let err =
+            download_bounded_with_retry(&url, "iroh-relay", None, true, Duration::from_millis(1))
+                .unwrap_err();
+        assert!(err.to_string().contains("must use HTTPS"));
+        handle.join().unwrap();
+    }
 }

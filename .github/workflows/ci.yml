@@ -25,6 +25,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: .tools/downloads
+          key: ${{ runner.os }}-${{ runner.arch }}-waa-tools-${{ hashFiles('upstream.lock.json') }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -33,6 +37,8 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Build single binary and bootstrap pinned upstream tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           cargo build --release --bin waa
           ./target/release/waa --version

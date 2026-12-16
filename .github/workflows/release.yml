@@ -73,6 +73,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo build --release --bin waa
       - run: ./target/release/waa bootstrap
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: cargo test --workspace
       - run: ./target/release/waa smoke
       - run: node --test tests/pi_adapter.test.mjs
