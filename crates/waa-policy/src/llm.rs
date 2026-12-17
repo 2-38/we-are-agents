@@ -182,6 +182,13 @@ fn extract_structured_json(raw: &[u8]) -> Result<Value, LlmDriverError> {
         LlmDriverError::InvalidOutput("Driver stdout is not valid JSON".to_string())
     })?;
 
+    if parsed.get("is_error").and_then(Value::as_bool) == Some(true)
+        || parsed.get("error").is_some_and(|e| !e.is_null())
+    {
+        return Err(LlmDriverError::Execution(
+            "CLI reported a runtime error".into(),
+        ));
+    }
     // Check `structured_output` wrapper returned by both `claude -p --output-format json`
     // and `agy --output-format json`.
     if let Some(so) = parsed.get("structured_output")
@@ -538,9 +545,20 @@ impl LlmDriver for HttpLlmDriver {
                 )));
             }
 
-            let parsed: Value = resp.json().await.map_err(|_| {
-                LlmDriverError::InvalidOutput("HTTP LLM response not JSON".to_string())
+            let parsed: Value = resp.json().await.map_err(|e| {
+                if e.is_timeout() {
+                    LlmDriverError::Timeout
+                } else if e.is_body() {
+                    LlmDriverError::Execution("Incomplete HTTP response".into())
+                } else {
+                    LlmDriverError::InvalidOutput("HTTP LLM response not JSON".to_string())
+                }
             })?;
+            if parsed.get("error").is_some_and(|e| !e.is_null()) {
+                return Err(LlmDriverError::Execution(
+                    "Provider reported a runtime error".into(),
+                ));
+            }
 
             let content = if self.provider == "anthropic" {
                 parsed
