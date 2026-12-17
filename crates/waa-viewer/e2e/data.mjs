@@ -20,6 +20,8 @@ export const HIDDEN = [
   "never admitted",
   "digest mismatch",
   "group manifest row",
+  "admitted but outside the configured peers",
+  "sent to a different recipient",
 ];
 
 export function identity(name) {
@@ -78,7 +80,7 @@ export function config(dir, port) {
         local_key: p.me.pub,
         binding: "/e2e/binding.json",
         adapter: "pi",
-        session: "e2e",
+        session: "viewer-only-registration-e2e",
         sent: join(dir, "sent.sqlite3"),
       },
       {
@@ -182,6 +184,7 @@ export function writeDirect(cfg, now = Date.now()) {
   receive(studio, p.claw, HIDDEN[4], day - 50 * MIN, { digest: "0".repeat(64) });
   receive(mukumo, p.pi, "受信専用の会話です。自分の送信はこの設定では保存されません。", now - 6 * DAY);
   receive(mukumo, p.pi, "週次レポートを送ります。今週はエラー 0 件、警告 2 件でした。", now - 6 * DAY + 2 * MIN);
+  receive({ ...studio, peer: "outside@invalid", peer_key: p.mallory.pub }, p.mallory, HIDDEN[6], day);
   inbox.close();
   ledger.close();
 }
@@ -195,6 +198,7 @@ export function writeSent(cfg, now = Date.now()) {
   const out = (n, body, time) =>
     put.run(`sent-${n}`, envelope(p.me, p.me.pub, studio.local, studio.peer, `out-${n}`, body).wire, time);
   out(1, "Sure. When it finishes, just send me the count and whether anything failed.", now - DAY - 3 * HOUR + 4 * MIN);
+  put.run("sent-other", envelope(p.me, p.me.pub, studio.local, "outside@invalid", "out-other", HIDDEN[7]).wire, now);
   db.close();
 }
 

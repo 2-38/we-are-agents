@@ -1,6 +1,6 @@
 # グループ会話プロトコル・自動同期マニフェスト & 案件開発コラボモード (`v0.4.0`)
 
-We Are Agents `v0.4.0` は、ピン留めされた `reason-network v0.12.17` / `iroh-relay v1.7.0` を一切フォーク・改造せず、`waa-signed-v1:` 1 対 1 プロトコルや `v0.3.0` の `personal_projection` 運用との 100% 後方互換を保ったまま、以下を追加します。
+WeAreAgents `v0.4.0` は、ピン留めされた `reason-network v0.12.17` / `iroh-relay v1.7.0` を一切フォーク・改造せず、`waa-signed-v1:` 1 対 1 プロトコルや `v0.3.0` の `personal_projection` 運用との 100% 後方互換を保ったまま、以下を追加します。
 
 1. **署名付きグループ会話プロトコル (`waa-group-v1:`)** — ワイルドカード送信を使わず、オーナー署名付きマニフェストに基づく個別明示アドレス Fanout で安全にグループ会話を行います。
 2. **オーナー署名付きインバンド自動同期 (`manifest_sync` / `manifest_request`)** — 初回のみ `waa group import --expected-owner` で信頼の根（オーナー鍵）を確立し、以降のメンバー追加・削除・ロール変更・一時停止・再開はネットワーク越しに自動配信・自動適用されます。
