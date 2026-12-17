@@ -59,6 +59,44 @@ test("shows only verified, admitted direct messages", async ({ page }) => {
   await expect(page.locator("#flow .msg.mine")).toHaveCount(0);
 });
 
+test("exposes only room presentation fields, not registration, credentials or out-of-scope rows", async ({ page }) => {
+  const { cfg } = state();
+  const loggedIn = page.waitForResponse((r) => r.url().endsWith("/login"));
+  const snapshot = page.waitForResponse((r) => r.url().endsWith("/history"));
+  await login(page);
+  const payload = await (await snapshot).json();
+  const blocked = [
+    ...HIDDEN, "outside@invalid", "waa-signed-v1:", cfg.groups, cfg.group_key, await (await loggedIn).json(),
+    ...cfg.direct.flatMap((d) => [d.network, d.local, d.peer, d.peer_key, d.ledger, d.inbox, d.binding, d.session, d.sent]),
+  ].filter(Boolean);
+  expect(Object.keys(payload).sort()).toEqual(["revision", "rooms"]);
+  for (const room of payload.rooms) {
+    const detail = room.kind === "group" ? "thread" : "scope";
+    expect(Object.keys(room).sort()).toEqual(["id", "kind", "messages", "name", detail]);
+    for (const m of room.messages) {
+      expect(Object.keys(m).sort()).toEqual(["author", "body", "label", "mine", "time"]);
+      expect(/^[a-f0-9]{24}$/.test(m.author)).toBe(true);
+    }
+  }
+  const safe = (value) => !blocked.some((marker) => value.includes(marker));
+  expect(safe(JSON.stringify(payload))).toBe(true);
+  await expect(page.locator("#code")).toHaveValue("");
+  for (const name of ["OpenClaw@studio", "Pi (mukumo)", "ペアプロ実験"]) {
+    await openRoom(page, name);
+    await page.locator("#people").click();
+    await expect(page.locator("dialog")).toBeVisible();
+    expect(safe(await page.content())).toBe(true);
+    await page.keyboard.press("Escape");
+  }
+  await openRoom(page, "OpenClaw@studio");
+  await page.locator("#more").click();
+  await page.locator("#find").click();
+  for (const marker of [...HIDDEN, cfg.direct[0].network]) {
+    await page.locator("#query").fill(marker);
+    await expect(page.locator("#hits")).toHaveText("見つかりません");
+  }
+});
+
 test("filters rooms, searches and steps through matches", async ({ page }) => {
   await login(page);
   await page.locator("#filter").fill("relay");
