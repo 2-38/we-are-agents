@@ -283,15 +283,23 @@ export function mountMedia(parent, signal, end, vpn = null) {
   }
   function cancel(text = "転送を中止しました。", notify = true) {
     if (job && job.stage !== "checking" && live(job) && notify)
-      tell(job, "cancel").catch(() => {});
+      tell(
+        job,
+        "cancel",
+        job.stage === "finishing" ? { reason: "save" } : {},
+      ).catch(() => {});
     reset(text);
   }
   function saveFailed(j, timedOut = false) {
     if (!live(j)) return;
     tell(j, "cancel", { reason: "save" }).catch(() => {});
     reset(
-      (timedOut ? "保存の応答がありません。" : "保存を確認できません。") +
-        "保存先とブラウザーの空き容量・権限を確認してください。空ファイルや保存途中のファイルが残る場合があります。保存先を確認し、再試行は送信側から新しく申請してください。",
+      (timedOut ? "保存の応答がありません。" : "") +
+        "保存結果を確認できません。" +
+        (j.stage === "finishing"
+          ? "後から保存される場合があります。"
+          : "空ファイルや保存途中のファイルが残る場合があります。") +
+        "再申請前に保存先を確認してください。空き容量や権限に問題がなければ送信側から新しく申請できます。",
     );
   }
   // An OS write or commit can outlive the data channel. Stop waiting before
@@ -412,7 +420,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
   const stop = button("拒否・中止", () =>
     cancel(
       job?.stage === "finishing"
-        ? "保存の確認を中止しました。確定済みのファイルは取り消せません。保存先を確認してください。"
+        ? "保存の確認を中止しました。後から保存される場合があります。再申請前に保存先を確認してください。"
         : "転送を中止しました。空ファイルが残る場合があります。",
     ),
   );
@@ -1000,7 +1008,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
     if (m.action === "cancel")
       return cancel(
         j.file && m.reason === "save"
-          ? "相手の保存完了を確認できません。相手に保存先の確認を依頼し、必要なら新しく転送を申請してください。"
+          ? "相手の保存結果を確認できません。相手に保存先の確認を依頼し、必要なら新しく転送を申請してください。"
           : "相手が中止しました。",
         false,
       );

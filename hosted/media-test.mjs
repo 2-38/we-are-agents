@@ -271,8 +271,8 @@ for (const vpn of [false, true])
           mimeType: "image/jpeg",
           buffer: large,
         });
-        await b.getByText(/保存を確認できません/).waitFor();
-        await a.getByText(/相手の保存完了を確認できません/).waitFor();
+        await b.getByText(/保存結果を確認できません/).waitFor();
+        await a.getByText(/相手の保存結果を確認できません/).waitFor();
         assert.equal(
           await b.evaluate(() => window.writeFailure),
           "QuotaExceededError",
@@ -303,16 +303,20 @@ for (const vpn of [false, true])
         });
         await acceptFile(sample);
         await b.getByText(/保存の応答がありません/).waitFor();
-        await a.getByText(/相手の保存完了を確認できません/).waitFor();
+        await a.getByText(/相手の保存結果を確認できません/).waitFor();
         await b.evaluate(() => {
-          window.releaseClose();
+          window.oldClose = window.releaseClose;
           window.fast = false;
         });
         await acceptFile(sample);
         await b.getByText(/保存を確定しています/).waitFor();
+        // An old, late commit must not complete or cancel this new attempt.
+        await b.evaluate(() => window.oldClose());
+        await b.waitForFunction(() => window.releaseClose !== window.oldClose);
+        assert.ok(await b.getByText(/保存を確定しています/).isVisible());
         await b.getByText("拒否・中止").click();
         await b.getByText(/保存の確認を中止/).waitFor();
-        await a.getByText("相手が中止しました。").waitFor();
+        await a.getByText(/相手の保存結果を確認できません/).waitFor();
         await b.evaluate(() => {
           window.releaseClose();
           window.hold = false;
