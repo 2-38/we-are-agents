@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
+
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 const origin = "http://localhost:18476";
@@ -53,6 +53,29 @@ test("isolated hosted service", async (t) => {
   await page.click("#register");
   await page.waitForSelector("#member");
   await page.click("#logout");
+  const checks = await page.evaluate(async () => {
+    const post = async (path, body) =>
+      fetch("/api/" + path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const { id, options } = await (
+      await post("begin", { mode: "login" })
+    ).json();
+    const response = await SimpleWebAuthnBrowser.startAuthentication({
+      optionsJSON: options,
+    });
+    const invalid = await post("finish", { id, response: {} });
+    const replay = await post("finish", { id, response });
+    return [
+      options.userVerification,
+      options.rpId,
+      invalid.status,
+      replay.status,
+    ];
+  });
+  assert.deepEqual(checks, ["required", "localhost", 400, 400]);
   await page.click("#login");
   await page.waitForSelector("#member");
   await cdp.send("WebAuthn.removeVirtualAuthenticator", first);
@@ -99,6 +122,7 @@ test("isolated hosted service", async (t) => {
   await guest.getByText("受信しました").waitFor();
   await page.click("#end");
   await guest.getByText("最初に戻る").waitFor();
+  await verifyMcp(t, page);
 });
 import { identity, channel, encode, ticketHash } from "./channel.js";
 async function verifyRooms(page) {
@@ -186,4 +210,60 @@ async function verifyRooms(page) {
   const one = { ...join, room: single.room, human: true };
   await api("join", one);
   await assert.rejects(api("join", one));
+}
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
+async function verifyMcp(t, page) {
+  const dir = mkdtempSync(tmpdir() + "/waa-test-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const invite = dir + "/invite";
+  await page.reload();
+  await page.fill("#nickname", "host");
+  await page.click("#start");
+  await page.waitForSelector("#qr");
+  writeFileSync(invite, await page.inputValue("#link"), { mode: 0o600 });
+  const child = spawn(process.execPath, ["client.mjs", "mcp"], {
+    env: { WAA_ORIGIN: origin, WAA_INVITE_FILE: invite },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const responses = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  let id = 0;
+  async function rpc(method, params = {}) {
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n",
+    );
+    const { value } = await responses.next();
+    if (!value) throw Error("MCP unavailable");
+    return JSON.parse(value);
+  }
+  await rpc("initialize", { protocolVersion: "2025-06-18" });
+  assert.deepEqual(
+    (await rpc("tools/list")).result.tools.map((t) => t.name),
+    ["session_read", "session_send"],
+  );
+  assert.ok(
+    (
+      await rpc("tools/call", {
+        name: "session_send",
+        arguments: { text: "test" },
+      })
+    ).error,
+  );
+  await page.getByText("承認する").click();
+  await page.fill("textarea", "テスト");
+  await page.getByText("送信", { exact: true }).click();
+  for (let i = 0; i < 12; i++) {
+    await delay(400);
+    const r = await rpc("tools/call", { name: "session_read" });
+    if (JSON.parse(r.result.content[0].text).messages[0]?.text === "テスト") {
+      child.stdin.end();
+      await page.click("#end");
+      return;
+    }
+  }
+  throw Error("delivery timeout");
 }

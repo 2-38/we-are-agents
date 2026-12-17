@@ -1,0 +1,38 @@
+[Unit]
+Description=We Are Agents hosted
+After=network.target
+
+[Service]
+User=waa-hosted
+Group=waa-hosted
+WorkingDirectory=/opt/waa-hosted
+EnvironmentFile=/etc/waa-hosted/service.env
+Environment=WAA_DB=/var/lib/waa-hosted/service.sqlite
+LoadCredential=audit:/etc/waa-hosted/audit.key
+Environment=WAA_AUDIT_KEY=%d/audit
+UnsetEnvironment=WAA_TEST NODE_OPTIONS
+StateDirectory=waa-hosted
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/waa-hosted/bin/node --max-old-space-size=384 server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=768M
+TasksMax=48
+LimitNOFILE=1024
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
