@@ -11,7 +11,7 @@ import { ReadStream, WriteStream } from "node:tty";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { identity, channel, encode, ticketHash } from "./channel.js";
+import { identity, channel, encode, ticketHash, pollState } from "./channel.js";
 
 process.umask(0o077);
 const origin = process.env.WAA_ORIGIN;
@@ -24,9 +24,10 @@ async function api(action, body) {
     method: "POST",
     headers: { origin, "Content-Type": "application/json" },
     redirect: "error",
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(action === "poll" ? 15000 : 8000),
     body: JSON.stringify(body),
   });
+  if (response.status >= 500) throw new TypeError();
   check(response.ok);
   return response.json();
 }
@@ -129,14 +130,21 @@ async function host() {
         "/#" +
         [room, secret, self.pub].join("."),
     );
-    let peer;
+    let peer, revision;
     while (!peer) {
-      const state = await api("poll", auth);
+      const state = await pollState(
+        api,
+        auth,
+        {},
+        revision,
+        () => Date.now() < end,
+      );
+      revision = state.revision;
       check(state.peers.length <= 1);
       peer = state.peers[0];
       if (!peer) {
         check(state.left === 1);
-        await delay(1200);
+        if (state.retry || revision === undefined) await delay(1200);
       }
     }
     tty().print("\x1b[2J\x1b[H");
@@ -238,8 +246,17 @@ function conversation(auth, link, name, end, mcp, hosting) {
     await api(hosting ? "close" : "leave", auth).catch(() => {});
   };
   async function poll() {
+    let revision;
     while (!closed) {
-      const result = await api("poll", { ...auth, seen: { [id]: seen } });
+      const result = await pollState(
+        api,
+        auth,
+        { [id]: seen },
+        revision,
+        () => !closed && Date.now() < end,
+      );
+      revision = result.revision;
+      if (closed) return;
       if (hosting)
         check(
           result.peers.length === 1 &&
@@ -265,7 +282,7 @@ function conversation(auth, link, name, end, mcp, hosting) {
             (message.gap ? "欠落あり " : "") + "相手 " + safe(message.text),
           );
       }
-      await delay(1500);
+      if (result.retry || revision === undefined) await delay(1500);
     }
   }
   async function send(text) {
