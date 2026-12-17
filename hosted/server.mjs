@@ -149,6 +149,11 @@ function name(s) {
   return s.trim();
 }
 const cookie = test ? "waa" : "__Host-waa";
+function logout(sid) {
+  if (!sessions.delete(sid)) return false;
+  dispatch.invalidate();
+  return true;
+}
 function logoutAll(owner) {
   for (const [key, s] of sessions) if (s.owner === owner) sessions.delete(key);
   dispatch.invalidate();
@@ -194,6 +199,228 @@ function registrationOptions(user, display) {
     excludeCredentials: list(user),
   });
 }
+
+// Keep account changes and their audit entries in one synchronous transaction.
+function accountTransaction(change) {
+  db.exec("begin");
+  try {
+    change();
+    db.exec("commit");
+  } catch (e) {
+    db.exec("rollback");
+    throw e;
+  }
+}
+
+async function beginPasskey(b, s, sid, ip) {
+  const owner = s?.owner;
+  limit("auth" + ip, 20);
+  const mode = b.mode;
+  check(
+    [
+      "backup",
+      "remove",
+      "register",
+      "login",
+      "delete",
+      "logoutall",
+      "lost",
+    ].includes(mode) && pending.size < 2000,
+  );
+  const managing = mode === "backup" || mode === "remove";
+  const keys = managing ? list(owner ?? "") : [];
+  if (managing) {
+    check(s && b.login === sid);
+    if (mode === "backup") check(keys.length < 8);
+    else check(keys.length > 1 && keys.some((k) => k.id === b.ref));
+  }
+  const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
+  const target =
+    mode === "remove"
+      ? b.ref
+      : mode === "lost"
+        ? [...sessions.values()].find(
+            (x) =>
+              x.ref === b.ref && x !== s && x.owner === owner && x.end > now(),
+          )
+        : null;
+  if (mode === "lost") check(target);
+  if (confirming) check(s);
+  const user = confirming ? owner : token();
+  const display = mode === "login" || confirming ? null : name(b.name);
+  const options =
+    mode === "login" || confirming
+      ? await generateAuthenticationOptions({
+          allowCredentials: confirming
+            ? list(owner)
+                .filter((k) => mode !== "remove" || k.id !== target)
+                .map(({ id }) => ({ id }))
+            : undefined,
+          rpID,
+          userVerification: "required",
+        })
+      : await registrationOptions(user, display);
+  const id = token();
+  pending.set(id, {
+    mode,
+    confirming,
+    keySet: managing ? JSON.stringify(keys) : null,
+    target,
+    user,
+    display,
+    sid,
+    challenge: options.challenge,
+    end: now() + 2 * minute,
+  });
+  return { id, options };
+}
+
+async function confirmAccountChange(p, owner, checkKeys) {
+  if (p.mode === "backup") {
+    const options = await registrationOptions(
+      owner,
+      sql("select name from users where id=?").get(owner).name,
+    );
+    checkKeys();
+    check(pending.size < 2000);
+    const id = token();
+    // Reuse the original deadline. This assertion authorizes one creation only.
+    pending.set(id, {
+      ...p,
+      mode: "add",
+      confirming: false,
+      challenge: options.challenge,
+    });
+    return { retained: true, id, options };
+  }
+  if (p.mode === "remove") {
+    check(list(owner).length > 1);
+    accountTransaction(() => {
+      check(
+        sql("delete from keys where id=? and owner=?").run(p.target, owner)
+          .changes === 1,
+      );
+      audit("remove", owner);
+    });
+    logoutAll(owner);
+    return {};
+  }
+  if (p.mode === "logoutall") {
+    logoutAll(owner);
+    audit(p.mode, owner);
+    return {};
+  }
+  if (p.mode === "lost") {
+    check(
+      p.target.owner === owner && p.target.end > now() && logout(p.target.id),
+    );
+    audit(p.mode, owner);
+    return { retained: true };
+  }
+  check(p.mode === "delete");
+  accountTransaction(() => {
+    sql("delete from bots where owner=?").run(owner);
+    sql("delete from keys where owner=?").run(owner);
+    check(sql("delete from users where id=?").run(owner).changes === 1);
+    audit("delete", owner);
+  });
+  logoutAll(owner);
+  return {};
+}
+
+function storeCredential(p, c, checkKeys) {
+  const user = p.user;
+  if (p.mode === "add") {
+    checkKeys();
+    check(list(user).length < 8);
+  } else check(sql("select count(*) n from users").get().n < 20000);
+  accountTransaction(() => {
+    if (p.mode === "register")
+      sql("insert into users values(?,?)").run(user, p.display);
+    sql("insert into keys values(?,?,?, ?,?)").run(
+      c.id,
+      user,
+      c.publicKey,
+      c.counter,
+      now(),
+    );
+    if (p.mode === "add") audit("add", user);
+  });
+}
+
+async function finishPasskey(b, s, sid, res) {
+  const owner = s?.owner;
+  const p = pending.get(b.id);
+  pending.delete(b.id);
+  check(p && p.sid === sid && p.end > now());
+  const checkKeys = () =>
+    check(
+      s &&
+        b.login === sid &&
+        sessions.get(sid) === s &&
+        s.end > now() &&
+        p.end > now() &&
+        p.user === owner &&
+        JSON.stringify(list(owner)) === p.keySet,
+    );
+  if (p.keySet) checkKeys();
+  const args = {
+    response: b.response,
+    expectedChallenge: p.challenge,
+    expectedOrigin: origin,
+    expectedRPID: rpID,
+    requireUserVerification: true,
+  };
+  let user = p.user;
+  if (p.mode === "login" || p.confirming) {
+    const k = sql("select * from keys where id=?").get(b.response.id);
+    check(
+      k &&
+        (!p.confirming || k.owner === p.user) &&
+        (p.mode !== "remove" || k.id !== p.target) &&
+        (b.response.response.userHandle ===
+          Buffer.from(k.owner).toString("base64url") ||
+          (p.confirming && !b.response.response.userHandle)),
+    );
+    const v = await verifyAuthenticationResponse({
+      ...args,
+      credential: { id: k.id, publicKey: k.pub, counter: k.counter },
+    });
+    writable();
+    if (p.keySet) checkKeys();
+    check(
+      v.verified &&
+        sql("update keys set counter=? where id=? and counter=?").run(
+          v.authenticationInfo.newCounter,
+          k.id,
+          k.counter,
+        ).changes,
+    );
+    user = k.owner;
+    if (p.confirming) {
+      check(
+        s &&
+          sessions.get(sid) === s &&
+          s.end > now() &&
+          p.end > now() &&
+          owner === p.user &&
+          owner === user,
+      );
+      return confirmAccountChange(p, owner, checkKeys);
+    }
+  } else {
+    const v = await verifyRegistrationResponse(args);
+    writable();
+    check(v.verified);
+    storeCredential(p, v.registrationInfo.credential, checkKeys);
+  }
+  if (p.mode === "add") return { retained: true };
+  logout(sid);
+  login(res, user, b.response.id);
+  audit(p.mode, user);
+  return {};
+}
+
 async function api(action, b, req, res, ip) {
   if (action !== "me") writable();
   const sid = hash(
@@ -248,7 +475,7 @@ async function api(action, b, req, res, ip) {
     return {};
   }
   if (action === "logout") {
-    if (sessions.delete(sid)) dispatch.invalidate();
+    logout(sid);
     return {};
   }
   if (action === "cancelbackup") {
@@ -262,227 +489,8 @@ async function api(action, b, req, res, ip) {
     pending.delete(b.id);
     return {};
   }
-  if (action === "begin") {
-    limit("auth" + ip, 20);
-    const mode = b.mode;
-    check(
-      [
-        "backup",
-        "remove",
-        "register",
-        "login",
-        "delete",
-        "logoutall",
-        "lost",
-      ].includes(mode) && pending.size < 2000,
-    );
-    const managing = mode === "backup" || mode === "remove";
-    const keys = managing ? list(owner ?? "") : [];
-    if (managing) {
-      check(s && b.login === sid);
-      if (mode === "backup") check(keys.length < 8);
-      else check(keys.length > 1 && keys.some((k) => k.id === b.ref));
-    }
-    const confirming =
-      managing || ["delete", "logoutall", "lost"].includes(mode);
-    const target =
-      mode === "remove"
-        ? b.ref
-        : mode === "lost"
-          ? [...sessions.values()].find(
-              (x) =>
-                x.ref === b.ref &&
-                x !== s &&
-                x.owner === owner &&
-                x.end > now(),
-            )
-          : null;
-    if (mode === "lost") check(target);
-    if (confirming) check(s);
-    const user = confirming ? owner : token();
-    const display = mode === "login" || confirming ? null : name(b.name);
-    const options =
-      mode === "login" || confirming
-        ? await generateAuthenticationOptions({
-            allowCredentials: confirming
-              ? list(owner)
-                  .filter((k) => mode !== "remove" || k.id !== target)
-                  .map(({ id }) => ({ id }))
-              : undefined,
-            rpID,
-            userVerification: "required",
-          })
-        : await registrationOptions(user, display);
-    const id = token();
-    pending.set(id, {
-      mode,
-      confirming,
-      keySet: managing ? JSON.stringify(keys) : null,
-      target,
-      user,
-      display,
-      sid,
-      challenge: options.challenge,
-      end: now() + 2 * minute,
-    });
-    return { id, options };
-  }
-  if (action === "finish") {
-    const p = pending.get(b.id);
-    pending.delete(b.id);
-    check(p && p.sid === sid && p.end > now());
-    const checkKeys = () =>
-      check(
-        s &&
-          b.login === sid &&
-          sessions.get(sid) === s &&
-          s.end > now() &&
-          p.end > now() &&
-          p.user === owner &&
-          JSON.stringify(list(owner)) === p.keySet,
-      );
-    if (p.keySet) checkKeys();
-    const args = {
-      response: b.response,
-      expectedChallenge: p.challenge,
-      expectedOrigin: origin,
-      expectedRPID: rpID,
-      requireUserVerification: true,
-    };
-    let user = p.user;
-    if (p.mode === "login" || p.confirming) {
-      const k = sql("select * from keys where id=?").get(b.response.id);
-      check(
-        k &&
-          (!p.confirming || k.owner === p.user) &&
-          (p.mode !== "remove" || k.id !== p.target) &&
-          (b.response.response.userHandle ===
-            Buffer.from(k.owner).toString("base64url") ||
-            (p.confirming && !b.response.response.userHandle)),
-      );
-      const v = await verifyAuthenticationResponse({
-        ...args,
-        credential: { id: k.id, publicKey: k.pub, counter: k.counter },
-      });
-      writable();
-      if (p.keySet) checkKeys();
-      check(
-        v.verified &&
-          sql("update keys set counter=? where id=? and counter=?").run(
-            v.authenticationInfo.newCounter,
-            k.id,
-            k.counter,
-          ).changes,
-      );
-      user = k.owner;
-      if (p.confirming) {
-        check(
-          s &&
-            sessions.get(sid) === s &&
-            s.end > now() &&
-            p.end > now() &&
-            owner === p.user &&
-            owner === user,
-        );
-        if (p.mode === "backup") {
-          const options = await registrationOptions(
-            owner,
-            sql("select name from users where id=?").get(owner).name,
-          );
-          checkKeys();
-          check(pending.size < 2000);
-          const id = token();
-          // Reuse the original deadline. This assertion authorizes one creation only.
-          pending.set(id, {
-            ...p,
-            mode: "add",
-            confirming: false,
-            challenge: options.challenge,
-          });
-          return { retained: true, id, options };
-        }
-        if (p.mode === "remove") {
-          check(list(owner).length > 1);
-          db.exec("begin");
-          try {
-            check(
-              sql("delete from keys where id=? and owner=?").run(
-                p.target,
-                owner,
-              ).changes === 1,
-            );
-            audit("remove", owner);
-            db.exec("commit");
-          } catch (e) {
-            db.exec("rollback");
-            throw e;
-          }
-          logoutAll(owner);
-          return {};
-        }
-        if (p.mode === "logoutall") {
-          logoutAll(owner);
-          audit(p.mode, owner);
-          return {};
-        }
-        if (p.mode === "lost") {
-          check(
-            p.target.owner === owner &&
-              p.target.end > now() &&
-              sessions.delete(p.target.id),
-          );
-          dispatch.invalidate();
-          audit(p.mode, owner);
-          return { retained: true };
-        }
-        check(p.mode === "delete");
-        db.exec("begin");
-        try {
-          sql("delete from bots where owner=?").run(owner);
-          sql("delete from keys where owner=?").run(owner);
-          check(sql("delete from users where id=?").run(owner).changes === 1);
-          audit("delete", owner);
-          db.exec("commit");
-        } catch (e) {
-          db.exec("rollback");
-          throw e;
-        }
-        logoutAll(owner);
-        return {};
-      }
-    } else {
-      const v = await verifyRegistrationResponse(args);
-      writable();
-      check(v.verified);
-      const c = v.registrationInfo.credential;
-      if (p.mode === "add") {
-        checkKeys();
-        check(list(user).length < 8);
-      } else check(sql("select count(*) n from users").get().n < 20000);
-      db.exec("begin");
-      try {
-        if (p.mode === "register")
-          sql("insert into users values(?,?)").run(user, p.display);
-        sql("insert into keys values(?,?,?, ?,?)").run(
-          c.id,
-          user,
-          c.publicKey,
-          c.counter,
-          now(),
-        );
-        if (p.mode === "add") audit("add", user);
-        db.exec("commit");
-      } catch (e) {
-        db.exec("rollback");
-        throw e;
-      }
-    }
-    if (p.mode === "add") return { retained: true };
-    if (sessions.delete(sid)) dispatch.invalidate();
-    login(res, user, b.response.id);
-    audit(p.mode, user);
-    return {};
-  }
+  if (action === "begin") return beginPasskey(b, s, sid, ip);
+  if (action === "finish") return finishPasskey(b, s, sid, res);
   if (
     (action === "create" ||
       (action === "agent" && ["start", "personal"].includes(b.op))) &&
