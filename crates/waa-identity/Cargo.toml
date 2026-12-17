@@ -9,9 +9,9 @@ waa-core.workspace = true
 
 base64.workspace = true
 ed25519-dalek.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 libc.workspace = true
-rand_core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

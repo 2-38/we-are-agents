@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use getrandom::{SysRng, rand_core::UnwrapErr};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -405,7 +405,7 @@ pub fn initialize_identity(
             IdentityError::new("Choose a fresh identity directory; existing files were not changed")
         })?;
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::generate(&mut UnwrapErr(SysRng));
     let mut secret_bytes = SecretKeyBytes(signing_key.to_bytes());
     let public_key = hex::encode(signing_key.verifying_key().to_bytes());
 
