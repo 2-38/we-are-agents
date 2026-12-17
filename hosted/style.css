@@ -299,3 +299,10 @@ pre {
   #setup .choice { text-wrap: balance; }
 }
 #requirements select { display: block; width: 100%; }
+#requirements dl div {display:flex;justify-content:space-between;border-bottom:1px solid #dde3eb;padding:4px 0}
+#requirements dd {margin:0;font-weight:bold}
+#available {white-space:pre-line}
+#peers details p {margin:6px 0}
+#peers details [role=alert] {color:#af2d21}
+#peers details p:not([role]) {background:none;padding:0}
+#peers details [role=status] {font-weight:600}

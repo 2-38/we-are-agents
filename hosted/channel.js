@@ -166,11 +166,22 @@ export function mountMedia(parent, signal, end) {
     return el;
   }
   add("summary", "画像・動画を直接転送");
-  add(
-    "p",
-    "JPEG・PNG 200 MiB・MP4 5 GiB まで。両者の IP が相手に伝わります。直接つながらない回線では転送できません。期限・切断・画面を閉じたときは破棄します。再開は同じ画面と接続が有効な間だけです。",
-  );
-  const status = add("p", "終了予定 " + new Date(end).toLocaleTimeString());
+  add("p", "JPEG・PNG 200 MiB / MP4 5 GiB");
+  const remaining = add("small", "");
+  const clock = () => {
+    remaining.textContent =
+      "残り " +
+      Math.max(0, Math.ceil((end - Date.now()) / 60000)) +
+      "分（" +
+      new Date(end).toLocaleTimeString("ja-JP", {
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+      }) +
+      " 終了）";
+  };
+  clock();
+  const status = add("p", "WebRTC 直送・未接続");
   status.setAttribute("role", "status");
   if (
     !globalThis.RTCPeerConnection ||
@@ -191,27 +202,18 @@ export function mountMedia(parent, signal, end) {
     typeof globalThis.showSaveFilePicker === "function" &&
     typeof globalThis.FileSystemFileHandle?.prototype?.createWritable ===
       "function";
+  const interval = setInterval(clock, 30000);
   if (!canSave)
-    add(
-      "p",
-      "このブラウザは分割保存に非対応です。送信のみ利用できます。受信にはパソコン版 Chrome または Edge をお試しください。",
-    );
-  add(
-    "p",
-    "新しい保存先を選んでください。中止時は空のファイルが残る場合があります。形式検査後も安全性は保証できません。知らない相手のファイルは開かないでください。",
-  );
-  add(
-    "p",
-    "変換せず原本を送ります。写真や動画には位置情報・撮影日時などが含まれる場合があります。送る前に確認してください。スマホでも分割保存 API と保存先を選ぶ機能の両方が必要です。",
-  );
-  const consent = add("label", "今回の転送で相手への IP 開示を許可する");
+    add("p", "送信のみ。分割保存に非対応です。受信は PC 版 Chrome 等で。");
+  const caution = add("p", "");
+  const consent = add("label", "今回、相手に IP を開示する");
   const agree = document.createElement("input");
   agree.type = "checkbox";
   consent.prepend(agree);
   consent.className = "choice";
   const discovery = add(
     "label",
-    "両者が選んだ場合のみ Cloudflare STUN で接続先を探す。Cloudflare が接続元 IP とポートを扱います。相手に IP が伝わり、ファイルは直接送られます。",
+    "任意・双方が選ぶと Cloudflare STUN が接続元 IP とポートを扱い、接続先を探します。ファイルは直送です。",
   );
   const stun = document.createElement("input");
   stun.type = "checkbox";
@@ -275,6 +277,13 @@ export function mountMedia(parent, signal, end) {
     reset(text);
   }
   function refresh() {
+    const invited = job?.stage === "invited";
+    if (job) problem.hidden = true;
+    file.hidden = send.hidden = !!job;
+    caution.hidden = !!job && !invited;
+    caution.textContent = invited
+      ? "空の保存先を選択。中止時に空ファイルが残る場合があります。知らない相手のファイルは開かないでください。"
+      : "原本を送ります。位置情報・撮影日時に注意してください。";
     file.disabled = closed || !agree.checked || !!job;
     send.disabled = file.disabled || !file.files.length;
     accept.hidden = job?.stage !== "invited";
@@ -282,7 +291,8 @@ export function mountMedia(parent, signal, end) {
     stop.hidden = !job || job.stage === "finishing";
     pause.hidden = job?.stage !== "active";
     resume.hidden = job?.stage !== "paused" || !!job?.file;
-    discovery.hidden = consent.hidden = !!job && job.stage !== "invited";
+    consent.hidden = !!job && !invited;
+    discovery.hidden = consent.hidden || (invited && !job.discover);
   }
   const make = (id, kind, size, source) => ({
     id,
@@ -300,7 +310,7 @@ export function mountMedia(parent, signal, end) {
     const source = file.files[0];
     const kind = source.name.split(".").pop().toLowerCase();
     if (closed || job || !agree.checked || !valid(kind, source.size))
-      return say(
+      return inputError(
         "JPEG・PNG 200 MiB・MP4 5 GiB までのファイルを選んでください。",
       );
     const j = (job = make(crypto.randomUUID(), kind, source.size, source));
@@ -315,11 +325,12 @@ export function mountMedia(parent, signal, end) {
         j.parser = inspect(j, bytes, offset);
       }
     } catch {
-      if (live(j))
-        cancel(
-          "形式を確認できません。対応する JPEG・PNG・MP4 の原本を選んでください。申請していません。",
-          false,
+      if (live(j)) {
+        cancel("未接続", false);
+        inputError(
+          "形式を確認できません。申請していません。対応ファイルを選び直してください。",
         );
+      }
       return;
     }
     if (!live(j)) return;
@@ -362,7 +373,25 @@ export function mountMedia(parent, signal, end) {
   const stop = button("拒否・中止", () => cancel());
   const pause = button("一時停止", () => suspend(job, true));
   const resume = button("ここから再開", () => request(job));
-  agree.onchange = file.onchange = refresh;
+  const more = add("details", "");
+  const help = document.createElement("summary");
+  help.textContent = "直通できない場合と再開条件";
+  more.append(
+    help,
+    "同じ画面・同じ承認の期限内に受信側から再開できます。直通できなければ中止してください。画面を閉じる、切断、期限切れで未確定分を破棄します。",
+  );
+  const problem = add("p", "");
+  problem.setAttribute("role", "alert");
+  send.before(problem);
+  const inputError = (message) => {
+    problem.textContent = message;
+    problem.hidden = false;
+  };
+  problem.hidden = true;
+  agree.onchange = file.onchange = () => {
+    problem.hidden = true;
+    refresh();
+  };
   refresh();
   // Scan only supported top-level structures, including headers spanning blocks.
   function inspect(j, bytes, offset) {
@@ -896,6 +925,7 @@ export function mountMedia(parent, signal, end) {
   }
   const close = () => {
     closed = true;
+    clearInterval(interval);
     clearTimeout(expiry);
     reset("接続終了");
     stun.disabled = agree.disabled = true;

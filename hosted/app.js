@@ -109,7 +109,7 @@ function showResults() {
     element(
       row,
       "small",
-      new Date(item.at).toLocaleString() +
+      new Date(item.at).toLocaleString("ja-JP", { hour12: false }) +
         "　" +
         (item.sent ? "自分 → " + item.name : item.name + " → 自分"),
     );
@@ -202,7 +202,10 @@ async function refresh() {
   for (const k of me.keys || []) {
     const row = document.createElement("div");
     row.textContent =
-      new Date(k.created).toLocaleString() + " · " + k.id.slice(0, 8) + " ";
+      new Date(k.created).toLocaleString("ja-JP", { hour12: false }) +
+      " · " +
+      k.id.slice(0, 8) +
+      " ";
     if (me.keys.length > 1)
       button(row, "失効", async () => {
         if (confirm("このパスキーを失効しますか？")) {
@@ -412,7 +415,8 @@ $("start").onclick = run(async () => {
     $("session").hidden = false;
     if (destination)
       $("session").querySelector("small").textContent = "継続利用・今回の接続";
-    $("until").textContent = new Date(end).toLocaleTimeString() + " まで";
+    $("until").textContent =
+      new Date(end).toLocaleTimeString("ja-JP", { hour12: false }) + " まで";
     poll(session);
   } finally {
     $("start").disabled = false;
@@ -610,6 +614,7 @@ async function poll(s) {
 
 async function showRequirements() {
   const current = $("feature").value;
+  $("aiInfo").hidden = current !== "ai";
   const display = (message) => {
     if ($("feature").value === current) $("available").textContent = message;
   };
@@ -619,7 +624,7 @@ async function showRequirements() {
     );
   if (current === "ai")
     return display(
-      "文章の復元、引用内の指示を無視する力、許可・拒否・保留の区別が必要です。画像や動画の内容を扱う場合はその形式を入力できるモデルで個別に確認してください。未確認・要件未達なら人が内容を確認してください。",
+      "文章の復元、引用指示の無視、許可・拒否・保留の区別を確認します。専用端末で WAA_CHECK=1 を付けて起動し、session_check を使います。",
     );
   try {
     if (!isSecureContext) throw Error();
@@ -648,13 +653,16 @@ async function showRequirements() {
     typeof globalThis.FileSystemFileHandle?.prototype?.createWritable ===
       "function";
   display(
-    (rtc
-      ? "直送用チャンネルの作成を確認済み。"
-      : "直送要件未達。WebRTC 対応端末を使用してください。") +
-      (writable
-        ? "分割保存 API あり。実際の保存可否と空き容量は保存先の選択時に確認してください。"
-        : "受信要件未達。分割保存できるパソコン版 Chrome または Edge を使用してください。") +
-      "相手との直通は未確認。双方の IP 開示同意が必要です。AI の理解力にかかわらず人が転送でき、分割・復元・照合はアプリが行います。",
+    [
+      rtc
+        ? "送信　対応（チャンネル作成済み）"
+        : "送信　要件未達。WebRTC が必要です。",
+      rtc && writable
+        ? "受信　分割保存 API あり。保存先と空き容量を確認してください。"
+        : "受信要件未達。スマホでも WebRTC と分割保存が必要です。PC 版 Chrome や Edge をお試しください。",
+      "相手との直通　未確認。双方の IP 開示同意が必要です。",
+      "AI の理解力にかかわらず人が転送できます。分割・復元・照合はアプリが行います。",
+    ].join("\n"),
   );
 }
 $("feature").onchange = showRequirements;

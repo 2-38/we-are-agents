@@ -87,7 +87,7 @@ test(
       assert.equal(denied.status(), 403);
       await page.fill("#key", code);
       await page.click("#pair button");
-      await page.locator("details summary").click();
+      await page.locator("details summary").first().click();
       pages.push(page);
     }
     const [a, b] = pages;
