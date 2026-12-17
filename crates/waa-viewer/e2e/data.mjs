@@ -96,7 +96,8 @@ export function config(dir, port) {
 
 const iso = (ms, i) => {
   const s = new Date(ms).toISOString();
-  return i % 2 ? s.replace(/\.\d{3}Z$/, "Z") : s; // mix waa's "…Z" with fractional "….000Z"
+  // Mix waa's "…Z" with fractional "….000Z" without changing the instant.
+  return i % 2 ? s.replace(/\.000Z$/, "Z") : s;
 };
 
 export function groupRows(now = Date.now()) {

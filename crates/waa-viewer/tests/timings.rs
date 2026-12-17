@@ -10,7 +10,6 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -117,7 +116,9 @@ fn time<T>(f: impl FnOnce() -> T) -> (T, Duration) {
 #[ignore = "timing run; use --release -- --ignored --nocapture"]
 fn history_refresh_timings_on_10k_messages() {
     let (_dir, temp) = private_root();
-    let root = std::env::var_os("WAA_VIEWER_TIMINGS_DIR").map_or(temp, PathBuf::from);
+    // Canonical, so the saved config holds the absolute paths `waa viewer serve` requires.
+    let root = std::env::var_os("WAA_VIEWER_TIMINGS_DIR")
+        .map_or(temp, |dir| fs::canonicalize(dir).unwrap());
     let value = build(&root);
     let path = root.join("config.json");
     fs::write(&path, value.to_string()).unwrap();

@@ -596,16 +596,33 @@ fn read_direct(
 
 /// Upper bound on memoized verification results; beyond it results are recomputed.
 const MAX_MEMO_ENTRIES: usize = 1 << 17;
+/// Upper bound on the body bytes the memo keeps between reads; bodies beyond it are still
+/// shown, only verified again on the next read.
+const MAX_MEMO_BODY_BYTES: usize = 64 << 20;
 
 /// Memoized `verified` results (successes and failures) keyed by SHA-256 over every
 /// verification input, so a change in one room does not re-verify every old message.
 /// Entries not seen during the last successful read are dropped.
-#[derive(Default)]
 pub(crate) struct VerifyMemo {
     entries: HashMap<[u8; 32], (u64, Option<Arc<str>>)>,
     generation: u64,
+    /// Body bytes currently held by `entries`.
+    body_bytes: usize,
+    max_body_bytes: usize,
     /// Signature checks actually performed (memo misses).
     pub(crate) verifications: u64,
+}
+
+impl Default for VerifyMemo {
+    fn default() -> Self {
+        VerifyMemo {
+            entries: HashMap::new(),
+            generation: 0,
+            body_bytes: 0,
+            max_body_bytes: MAX_MEMO_BODY_BYTES,
+            verifications: 0,
+        }
+    }
 }
 
 impl VerifyMemo {
@@ -615,7 +632,15 @@ impl VerifyMemo {
 
     fn sweep(&mut self) {
         let generation = self.generation;
-        self.entries.retain(|_, (seen, _)| *seen == generation);
+        let mut released = 0;
+        self.entries.retain(|_, (seen, body)| {
+            let keep = *seen == generation;
+            if !keep {
+                released += body.as_deref().map_or(0, str::len);
+            }
+            keep
+        });
+        self.body_bytes -= released;
     }
 
     /// `verified`, memoized; empty bodies count as not shown (Python's `if body:`).
@@ -649,7 +674,11 @@ impl VerifyMemo {
         let body = verified(wire, key, network, sender, recipient, admission)
             .filter(|body| !body.is_empty())
             .map(Arc::from);
-        if self.entries.len() < MAX_MEMO_ENTRIES {
+        let size = body.as_deref().map_or(0, str::len);
+        if self.entries.len() < MAX_MEMO_ENTRIES
+            && self.body_bytes.saturating_add(size) <= self.max_body_bytes
+        {
+            self.body_bytes += size;
             self.entries.insert(id, (generation, body.clone()));
         }
         body
@@ -761,6 +790,29 @@ mod tests {
     fn payload(public: &str, body: Value) -> Value {
         json!({"version": 1, "public_key": public, "network_id": "net", "sender": "b",
                "recipient": "a", "nonce": "n", "body": body})
+    }
+
+    #[test]
+    fn memo_keeps_bodies_only_within_its_byte_budget() {
+        let (peer, peer_key) = key(1);
+        let (small, _) = sign(&peer, &payload(&peer_key, json!("1234")));
+        let (large, _) = sign(&peer, &payload(&peer_key, json!("0123456789")));
+        let mut memo = VerifyMemo {
+            max_body_bytes: 8,
+            ..VerifyMemo::default()
+        };
+        let mut check = |wire: &str| memo.verify(wire, &peer_key, "net", "b", "a", None);
+        // Over budget: shown every time, verified every time, never kept.
+        assert_eq!(check(&large).as_deref(), Some("0123456789"));
+        assert_eq!(check(&large).as_deref(), Some("0123456789"));
+        assert_eq!(check(&small).as_deref(), Some("1234"));
+        assert_eq!(check(&small).as_deref(), Some("1234"));
+        assert_eq!(memo.verifications, 3, "only the small body is memoized");
+        assert_eq!(memo.body_bytes, 4);
+        // A sweep that drops the entry releases its bytes.
+        memo.begin();
+        memo.sweep();
+        assert_eq!(memo.body_bytes, 0);
     }
 
     #[test]

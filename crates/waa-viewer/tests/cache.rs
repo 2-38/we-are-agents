@@ -166,6 +166,39 @@ fn a_dangling_groups_link_is_never_cached_as_empty() {
 }
 
 #[test]
+fn a_parent_swapped_for_a_link_is_refused_even_when_cached() {
+    let (_dir, root) = private_root();
+    let data = root.join("data");
+    fs::create_dir(&data).unwrap();
+    let path = data.join("groups.sqlite3");
+    group_db(&path, &[ROW]);
+    let cache = cache(json!({"groups": path}));
+    assert_eq!(bodies(&cache.snapshot_blocking().unwrap()), ["first"]);
+    // The database keeps its metadata, but its configured path now runs through a symlink,
+    // which a direct read refuses; the cache must not keep serving the old snapshot.
+    let moved = root.join("moved");
+    fs::rename(&data, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &data).unwrap();
+    assert!(cache.snapshot_blocking().is_err());
+}
+
+#[test]
+fn a_store_that_cannot_be_inspected_is_not_served_from_the_cache() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = private_root();
+    let data = root.join("data");
+    fs::create_dir(&data).unwrap();
+    let cache = cache(json!({"groups": data.join("groups.sqlite3")}));
+    // Not created yet: an empty history.
+    assert!(bodies(&cache.snapshot_blocking().unwrap()).is_empty());
+    // Now the directory cannot be searched: that is a read error, not "still missing".
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = cache.snapshot_blocking();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+}
+
+#[test]
 fn recently_changed_files_are_not_trusted_until_quiet() {
     let (_dir, root) = private_root();
     let db = root.join("groups.sqlite3");
