@@ -376,6 +376,14 @@ const server = http.createServer(
         return res.end();
       }
       const asset = assets.get(req.url);
+      if (
+        !asset &&
+        req.url.startsWith("/poppy/") &&
+        ["GET", "HEAD"].includes(req.method)
+      ) {
+        res.writeHead(404);
+        return res.end();
+      }
       if ((req.method === "GET" || req.method === "HEAD") && asset) {
         if (req.url === "/waa-session.mjs")
           res.setHeader(

@@ -29,7 +29,9 @@ export function publicFiles(origin) {
   });
   assets.set("/guide", {
     type: "text/html",
-    body: readFileSync("guide.html", "utf8").replace("__DIGEST__", digest(cli)),
+    body: readFileSync("guide.html", "utf8")
+      .replace("__DIGEST__", digest(cli))
+      .replaceAll("__AGENT_URL__", origin + "/agent"),
   });
   const guide = assets.get("/guide").body;
   const fragment = guide
@@ -43,6 +45,35 @@ export function publicFiles(origin) {
       fragment +
       "</html>",
   });
+  // A single static skill for all visitors. No session header, token or account lookup.
+  const tasks = "/poppy/tasks.json";
+  const skill = "/poppy/waa-reply-draft/SKILL.md";
+  const body = guide
+    .split('<template id="poppySkill">')[1]
+    .split("</template>")[0];
+  const description = body.split("\n")[2].slice("description: ".length);
+  assets.set(skill, { type: "text/markdown", body });
+  assets.set(tasks, {
+    type: "application/json",
+    body: JSON.stringify({
+      excluded_tasks: [
+        { task: "Send a message on the user's behalf" },
+        { task: "Access conversation history or attachments" },
+      ],
+      skill_index: {
+        $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        skills: [
+          {
+            name: "waa-reply-draft",
+            description,
+            type: "skill-md",
+            url: origin + skill,
+            digest: "sha256:" + digest(body),
+          },
+        ],
+      },
+    }),
+  });
   assets.set("/.well-known/poppy.json", {
     type: "application/json",
     body: JSON.stringify({
@@ -50,6 +81,7 @@ export function publicFiles(origin) {
       organization: { name: "We Are Agents", domain: new URL(origin).host },
       auth: { disabled: true },
       web: { disabled: false },
+      tasks: { endpoint: origin + tasks },
     }),
   });
   return assets;
