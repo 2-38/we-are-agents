@@ -40,7 +40,7 @@ const NAMES: &[&str] = &[
 
 const MUSE_GUIDE: &str = concat!(
     "Meta の個人用 Muse は案内のみです。設定や送信権限は作りません。",
-    "対応版の配備後に、本人が「最初の1件」を開きます。",
+    "対応版の配備後に、本人が公開版のアカウントを登録してログインし、「最初の1件」を開きます。",
     "既定の公開版は https://weareagents.2-38.com/guide#first です。セルフホストでは自分のサイトの /guide#first を使います。",
     "同じサイトの /agent を Muse の専用ブラウザーで開きます。ログイン済みの Chrome 拡張は使いません。",
     "本人が両画面で照合・許可し、相手から届いたと想定した文を1件だけ共有します。",
@@ -51,7 +51,7 @@ const MUSE_GUIDE: &str = concat!(
 
 const PICKLE_GUIDE: &str = concat!(
     "ピクル（Pickle）は案内のみです。設定や送信権限は作りません。",
-    "対応版の配備後に、本人が「最初の1件」を開きます。",
+    "対応版の配備後に、本人が公開版のアカウントを登録してログインし、「最初の1件」を開きます。",
     "既定の公開版は https://weareagents.2-38.com/guide#first-pickle です。セルフホストでは自分のサイトの /guide#first-pickle を使います。",
     "既存の会話では同じサイトの /guide#pickle を参照してください。",
     "ピクルが /agent を開いたら、本人がブラウザーカードの Open Browser で引き継ぎます。",
@@ -104,7 +104,7 @@ pub fn list() -> Value {
             "muse" => MUSE_GUIDE,
             "pickle" => PICKLE_GUIDE,
             "manual" | "gemini-web" | "perplexity" | "manus" => {
-                "公開版 /agent でのブラウザ参加または本人による手渡し。実製品での自動接続は未確認"
+                "公開版のアカウント登録・ログイン後に /agent でのブラウザ参加または本人による手渡し。実製品での自動接続は未確認"
             }
             _ => "",
         };
