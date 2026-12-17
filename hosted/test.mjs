@@ -35,6 +35,10 @@ test("isolated hosted service", async (t) => {
     400,
   );
   assert.equal((await fetch(origin + "/server.mjs")).status, 400);
+  assert.equal(
+    (await fetch(origin + "/api/me", { method: "HEAD" })).status,
+    400,
+  );
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   t.after(() => browser.close());
   const page = await browser.newPage();

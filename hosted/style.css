@@ -281,3 +281,14 @@ pre {
   background: #edf2fb;
   user-select: all;
 }
+#guide :is(h1, h2, h3) {
+  text-wrap: balance;
+}
+@media (max-width: 380px) {
+  #guide h2 {
+    font-size: 20px;
+  }
+  #guide h3 {
+    font-size: 17px;
+  }
+}
