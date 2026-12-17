@@ -171,10 +171,12 @@ async function verifyRooms(page) {
     pub: self.pub,
     ticket,
     max: 4,
+    directory: true,
     minutes: 5,
   });
   const host = { room, access };
-  const join = { room, ticket, pub: guest.pub };
+  const join = { room, ticket, pub: guest.pub, consent: true };
+  await assert.rejects(api("join", { ...join, human: true, consent: false }));
   const human = await api("join", { ...join, human: true });
   const person = { room, id: human.id, access: human.access };
   await assert.rejects(api("accept", person));
@@ -190,20 +192,23 @@ async function verifyRooms(page) {
     const { code } = await api("pair", { name: "bot" });
     const { bot } = await api("bind", { code, pub });
     await assert.rejects(api("bind", { code, pub: self.pub }));
-    const { challenge } = await api("proof", { bot });
-    const signature = encode(
-      await crypto.subtle.sign(
-        { name: "ECDSA", hash: "SHA-256" },
-        pair.privateKey,
-        new TextEncoder().encode(
-          JSON.stringify(["waa-bot-v1", challenge, room, guest.pub]),
+    const request = async (room) => {
+      const { challenge } = await api("proof", { bot });
+      const signature = encode(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          pair.privateKey,
+          new TextEncoder().encode(
+            JSON.stringify(["waa-bot-contact-v1", challenge, room, guest.pub]),
+          ),
         ),
-      ),
-    );
-    const args = { ...join, challenge, signature, bot };
-    const auth = await api("join", args);
-    await assert.rejects(api("join", args));
-    return { bot, room, id: auth.id, access: auth.access };
+      );
+      const args = { ...join, room, challenge, signature, bot };
+      const auth = await api("join", args);
+      await assert.rejects(api("join", args));
+      return { bot, room, id: auth.id, access: auth.access };
+    };
+    return { ...(await request(room)), request };
   };
   const bot = await bind();
   assert.equal((await api("poll", bot)).accepted, false);
@@ -211,7 +216,44 @@ async function verifyRooms(page) {
   await assert.rejects(api("send", { ...bot, n: 1, box: ticket }));
   const second = await bind();
   assert.equal((await api("poll", second)).accepted, false);
+  const contacts = await api("contacts");
+  assert.equal(contacts.length, 2);
+  const humanGrant = contacts.find((c) => c.human);
+  const botGrant = contacts.find((c) => c.bot);
+  assert.ok(
+    botGrant.bot === bot.bot &&
+      botGrant.canWrite === 0 &&
+      humanGrant.canWrite === 1,
+  );
+  const target = (contact) =>
+    api("create", {
+      name: "a",
+      pub: self.pub,
+      ticket,
+      max: 1,
+      minutes: 5,
+      directory: true,
+      contact,
+    });
+  const exclusive = await target(botGrant.id);
+  await assert.rejects(
+    api("join", { ...join, room: exclusive.room, human: true }),
+  );
+  await assert.rejects(
+    api("join", { ...join, room: exclusive.room, name: "guest" }),
+  );
+  await assert.rejects(second.request(exclusive.room));
+  const again = await bot.request(exclusive.room);
+  assert.equal((await api("poll", again)).accepted, false);
+  await assert.rejects(
+    api("accept", { ...exclusive, id: again.id, write: true }),
+  );
+  await api("accept", { ...exclusive, id: again.id, write: false });
+  await assert.rejects(api("send", { ...again, n: 1, box: ticket }));
   await api("unpair", { bot: bot.bot });
+  await assert.rejects(api("poll", again));
+  assert.equal((await api("contacts")).length, 1);
+  await assert.rejects(target(botGrant.id));
   await assert.rejects(api("poll", bot));
   await api("revoke", host);
   await assert.rejects(api("join", { ...join, human: true }));
@@ -228,6 +270,15 @@ async function verifyRooms(page) {
   await assert.rejects(a.open(delivered));
   await api("close", host);
   await assert.rejects(api("poll", person));
+  const repeat = await target(humanGrant.id);
+  const same = await api("join", { ...join, room: repeat.room, human: true });
+  const peer = { room: repeat.room, id: same.id, access: same.access };
+  assert.equal((await api("poll", peer)).accepted, false);
+  await api("accept", { ...repeat, id: same.id, write: true });
+  await api("forget", { contact: humanGrant.id });
+  await assert.rejects(api("poll", peer));
+  await assert.rejects(target(humanGrant.id));
+  assert.equal((await api("contacts")).length, 0);
   const single = await api("create", {
     name: "a",
     pub: self.pub,
@@ -235,7 +286,7 @@ async function verifyRooms(page) {
     max: 1,
     minutes: 5,
   });
-  const one = { ...join, room: single.room, human: true };
+  const one = { ...join, room: single.room, human: true, consent: false };
   await api("join", one);
   await assert.rejects(api("join", one));
 }
