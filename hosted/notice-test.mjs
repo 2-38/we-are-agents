@@ -1,11 +1,9 @@
-import { authorizePair } from "./account-test.mjs";
+import { runPair } from "./account-test.mjs";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import assert from "node:assert/strict";
 import { clientSource } from "./download.mjs";
 
 test("synthetic notification scope, fixed text, ambiguous delivery and unread batching", async (t) => {
@@ -31,6 +29,5 @@ test("synthetic notification scope, fixed text, ambiguous delivery and unread ba
     ["pair_test.py", path, process.execPath, "notice"],
     { stdio: ["pipe", "ignore", "inherit"] },
   );
-  await authorizePair(child, origin, 2);
-  assert.equal((await once(child, "exit"))[0], 0);
+  await runPair(child, origin, 2);
 });

@@ -1,3 +1,4 @@
+import { monitorChild } from "./child-test.mjs";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 export async function authenticator(page) {
@@ -37,9 +38,24 @@ export async function issue(page, role, watch = false) {
   assert.ok(r.ok());
   return (await r.json()).code;
 }
-export async function authorizePair(child, origin, count = 1) {
+export async function runPair(child, origin, count = 1) {
+  const helper = monitorChild(child);
+  try {
+    await authorizePair(helper, origin, count);
+    await helper.finish();
+  } finally {
+    await helper.stop();
+  }
+}
+
+export async function authorizePair(helper, origin, count = 1) {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   try {
+    await helper.wait(authorize(), "pair authorization");
+  } finally {
+    await browser.close();
+  }
+  async function authorize() {
     const pages = await Promise.all(
       ["create", "join"].map(async (role) => {
         const p = await browser.newPage();
@@ -51,8 +67,6 @@ export async function authorizePair(child, origin, count = 1) {
     );
     for (let i = 0; i < count; i++)
       for (const { p, role } of pages)
-        child.stdin.write((await issue(p, role)) + "\n");
-  } finally {
-    await browser.close();
+        await helper.write((await issue(p, role)) + "\n");
   }
 }

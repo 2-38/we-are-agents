@@ -1,10 +1,10 @@
-import { authorizePair, register, issue } from "./account-test.mjs";
+import { monitorChild } from "./child-test.mjs";
+import { runPair, register, issue } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
 import { chromium } from "playwright";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
@@ -13,7 +13,6 @@ export async function bridgeTest(browser, origin) {
   const dir = mkdtempSync(tmpdir() + "/waa-bridge-");
   const page = await browser.newPage();
   page.setDefaultTimeout(15000);
-  let child;
   try {
     for (const path of ["/", "/guide", "/waa-session.mjs"]) {
       const get = await page.request.get(origin + path);
@@ -62,28 +61,33 @@ export async function bridgeTest(browser, origin) {
     await page.selectOption("#duration", "5");
     await page.click("#start");
     await page.waitForSelector("#qr");
-    child = spawn("python3", ["bridge_test.py", path, process.execPath], {
+    const child = spawn("python3", ["bridge_test.py", path, process.execPath], {
       stdio: ["pipe", "ignore", "inherit"],
     });
-    const result = once(child, "exit");
-    child.stdin.on("error", () => {});
-    child.stdin.write((await issue(page, "join")) + "\n");
-    child.stdin.write((await page.inputValue("#link")) + "\n");
-    await page.getByText("承認する").click();
-    await page.fill("textarea", "ブラウザからの動作確認");
-    await page.getByText("送信", { exact: true }).click();
-    await page.getByText("端末からの動作確認").waitFor();
-    child.stdin.end("close\n");
-    assert.equal((await result)[0], 0);
+    const helper = monitorChild(child);
+    try {
+      await helper.wait(exchange(), "bridge exchange");
+      await helper.finish();
+    } finally {
+      await helper.stop();
+    }
+    async function exchange() {
+      await helper.write((await issue(page, "join")) + "\n");
+      await helper.write((await page.inputValue("#link")) + "\n");
+      await page.getByText("承認する").click();
+      await page.fill("textarea", "ブラウザからの動作確認");
+      await page.getByText("送信", { exact: true }).click();
+      await page.getByText("端末からの動作確認").waitFor();
+      await helper.write("close\n");
+      child.stdin.end();
+    }
     await page.click("#end");
     await page.getByText("最初に戻る").waitFor();
-    child = spawn("python3", ["pair_test.py", path, process.execPath], {
+    const pair = spawn("python3", ["pair_test.py", path, process.execPath], {
       stdio: ["pipe", "ignore", "inherit"],
     });
-    await authorizePair(child, origin, 1);
-    assert.equal((await once(child, "exit"))[0], 0);
+    await runPair(pair, origin);
   } finally {
-    child?.kill();
     if (await page.isVisible("#peers"))
       await page.click("#end").catch(() => {});
     await page.close();

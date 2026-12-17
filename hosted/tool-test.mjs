@@ -1,4 +1,4 @@
-import { authorizePair, register, issue } from "./account-test.mjs";
+import { runPair, register, issue } from "./account-test.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
@@ -130,8 +130,7 @@ test(
       ["profile_test.py", source, process.execPath],
       { stdio: ["pipe", "ignore", "inherit"] },
     );
-    await authorizePair(child, origin, 3);
-    assert.equal((await once(child, "exit"))[0], 0);
+    await runPair(child, origin, 3);
     const browser = await chromium.launch({
       executablePath: process.env.CHROME,
     });

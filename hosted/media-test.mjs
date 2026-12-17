@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { monitorChild } from "./child-test.mjs";
 import { createInterface } from "node:readline";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,18 +63,19 @@ for (const vpn of [false, true])
         ],
         { stdio: ["pipe", "ignore", "inherit", "pipe"] },
       );
-      await authorizePair(child, origin, 1);
-      const result = once(child, "exit");
+      const helper = monitorChild(child);
+      t.after(() => helper.stop());
+      await authorizePair(helper, origin);
       const browser = await chromium.launch({
         executablePath: process.env.CHROME,
       });
-      t.after(async () => {
-        child.stdin.end();
-        await browser.close();
-      });
-      const { value } = await createInterface({ input: child.stdio[3] })
-        [Symbol.asyncIterator]()
-        .next();
+      t.after(() => browser.close());
+      const { value } = await helper.wait(
+        createInterface({ input: child.stdio[3] })
+          [Symbol.asyncIterator]()
+          .next(),
+        "media clients",
+      );
       if (!value) throw Error("Test clients unavailable");
       const pages = [];
       const pairs = JSON.parse(value);
@@ -367,8 +368,9 @@ for (const vpn of [false, true])
           .waitFor({ timeout: 8000 });
         await b.getByText("拒否・中止").click();
       }
-      child.stdin.end("done\n");
-      assert.equal((await result)[0], 0);
+      await helper.wait(helper.write("done\n"), "media completion");
+      child.stdin.end();
+      await helper.finish();
     },
   );
 

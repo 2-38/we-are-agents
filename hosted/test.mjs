@@ -1,3 +1,5 @@
+import { monitorChild } from "./child-test.mjs";
+import { once } from "node:events";
 import { register, issue } from "./account-test.mjs";
 import { digest } from "./public-build.mjs";
 import { bridgeTest } from "./bridge-test.mjs";
@@ -9,7 +11,8 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 const origin = "http://localhost:18476";
-test("isolated hosted service", async (t) => {
+test("isolated hosted service", { timeout: 120000 }, isolatedHostedService);
+async function isolatedHostedService(t) {
   const statusDir = mkdtempSync(tmpdir() + "/waa-status-");
   t.after(() => rmSync(statusDir, { recursive: true, force: true }));
   const statusFile = statusDir + "/rooms";
@@ -403,7 +406,7 @@ test("isolated hosted service", async (t) => {
     400,
   );
   assert.equal(await page.locator("#keys div").count(), 1);
-});
+}
 import { identity, channel, encode, ticketHash } from "./channel.js";
 async function verifyRooms(page) {
   const api = async (action, b = {}) => {
@@ -620,7 +623,8 @@ async function verifyMcp(t, page) {
     },
     stdio: ["pipe", "pipe", "inherit"],
   });
-  t.after(() => child.kill());
+  const helper = monitorChild(child);
+  t.after(() => helper.stop());
   const responses = createInterface({ input: child.stdout })[
     Symbol.asyncIterator
   ]();
@@ -629,7 +633,7 @@ async function verifyMcp(t, page) {
     child.stdin.write(
       JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n",
     );
-    const { value } = await responses.next();
+    const { value } = await helper.wait(responses.next(), "MCP response");
     if (!value) throw Error("MCP unavailable");
     return JSON.parse(value);
   }
@@ -752,6 +756,37 @@ async function verifyVault(page, guest, code) {
   );
   assert.equal(await count(guest), 0);
 }
+
+test(
+  "CLI helpers require both input writes and a successful exit",
+  { timeout: 5000 },
+  async (t) => {
+    for (const [lines, code] of [
+      [0, 0],
+      [1, 0],
+      [2, 0],
+      [2, 1],
+    ]) {
+      const child = spawn(process.execPath, [
+        "-e",
+        `
+        let left = ${lines};
+        if (!left) process.exit(0);
+        require("node:readline").createInterface({input: process.stdin})
+          .on("line", () => { if (!--left) process.exit(${code}); });
+      `,
+      ]);
+      const helper = monitorChild(child);
+      t.after(() => helper.stop());
+      const closed = once(child, "close");
+      for (let i = 0; i < lines; i++) await helper.write("synthetic\n");
+      await closed;
+      if (lines < 2) await assert.rejects(helper.write("synthetic\n"));
+      if (code === 0) await helper.finish();
+      else await assert.rejects(helper.finish(), { code: "ERR_ASSERTION" });
+    }
+  },
+);
 
 import { pollState } from "./channel.js";
 test("reconnect requests unread messages immediately and never retries authorization failure", async () => {

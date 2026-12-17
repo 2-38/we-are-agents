@@ -1,8 +1,7 @@
-import { authorizePair } from "./account-test.mjs";
+import { runPair } from "./account-test.mjs";
 import { chromium } from "playwright";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -49,8 +48,7 @@ test("isolated synthetic diagnostics require opt-in and stay separate from trans
     ["pair_test.py", path, process.execPath, "check"],
     { stdio: ["pipe", "ignore", "inherit"] },
   );
-  await authorizePair(child, origin, 1);
-  assert.equal((await once(child, "exit"))[0], 0);
+  await runPair(child, origin);
   assert.deepEqual(
     await page.locator("#aiInfo dd").allTextContents(),
     Array(5).fill("未確認"),
