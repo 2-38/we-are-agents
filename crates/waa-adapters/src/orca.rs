@@ -25,17 +25,8 @@ impl<'a> VerifiedInbound<'a> {
     }
 }
 
-// The group policy, rather than a direct peer's autonomy, governs group fanout.
-fn can_auto_post(
-    verdict: JudgeVerdict,
-    confidence: JudgeConfidence,
-    autonomy: AutonomyMode,
-) -> bool {
-    verdict == JudgeVerdict::Allow
-        && confidence == JudgeConfidence::High
-        && autonomy != AutonomyMode::AlwaysAsk
-}
-
+mod post;
+use post::{GroupPost, can_auto_post};
 mod notice;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::future::Future;
@@ -61,16 +52,16 @@ use waa_mailbox::{
     McpToolDef, WakeJournal, python_json_string_array,
 };
 use waa_policy::{
-    ActionGateDecision, AuditEntry, AuditLog, AutonomyMode, DlpScanner, EscalationMode,
-    EvaluationKind, GroupGuardStore, GroupHistoryEntry, GroupHistoryStore, GuardDecision,
-    JudgeConfidence, JudgeInput, JudgeVerdict, LlmDriver, NewOutboxDraft, OutboundDecision,
-    OutboxRecord, OutboxStore, PolicyConfig, PolicyError, PolicyMode, ProjectTriageInput,
-    ProjectionStore, QuarantineReasonCode, RateLimiter, ResponderAction, ResponderInput,
-    TelemetryComponent, TelemetryDriver, TelemetryEvent, TelemetryEventKind, TelemetryLink,
-    TelemetryOutcome, ThreadStatus, TierName, WorkerDispatchMode, WorkerSlotDecision,
-    build_driver_from_policy, default_policy_toml, default_project_collab_policy_toml,
-    detect_installed_drivers, evaluate_outbound, evaluate_project_action_gate, run_project_triage,
-    run_responder, sanitize_summary, utc_now_iso8601,
+    ActionGateDecision, AuditEntry, AuditLog, DlpScanner, EscalationMode, EvaluationKind,
+    GroupGuardStore, GroupHistoryEntry, GroupHistoryStore, GuardDecision, JudgeConfidence,
+    JudgeInput, JudgeVerdict, LlmDriver, NewOutboxDraft, OutboundDecision, OutboxRecord,
+    OutboxStore, PolicyConfig, PolicyError, PolicyMode, ProjectTriageInput, ProjectionStore,
+    QuarantineReasonCode, RateLimiter, ResponderAction, ResponderInput, TelemetryComponent,
+    TelemetryDriver, TelemetryEvent, TelemetryEventKind, TelemetryLink, TelemetryOutcome,
+    ThreadStatus, TierName, WorkerDispatchMode, WorkerSlotDecision, build_driver_from_policy,
+    default_policy_toml, default_project_collab_policy_toml, detect_installed_drivers,
+    evaluate_outbound, evaluate_project_action_gate, run_project_triage, run_responder,
+    sanitize_summary, utc_now_iso8601,
 };
 
 pub const DEFAULT_ORCA_SESSION: &str = "orca-main";
@@ -2557,46 +2548,16 @@ let can_auto = can_auto_post(verdict,confidence,group_cfg.autonomy);
                                         let next_seq = gh_lock
                                             .allocate_next_turn_seq(group_id, thread_id, 0)
                                             .map_err(|e| e.to_string())?;
-                                        let fanout = mb
-                                            .send_group_message(
-                                                &latest_manifest,
-                                                thread_id,
-                                                next_seq,
-                                                message,
-                                                reply_to,
-                                                wake,
-                                                idempotency_key,
-                                            )
-                                            .map_err(|e| e.to_string())?;
-                                        if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
+                                        let post=GroupPost{group_id,thread_id,turn_seq:next_seq,body:message,reply_to,wake};
+let fanout=post.send(&mb,&latest_manifest,idempotency_key).map_err(|e|e.to_string())?;
+if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
                                             return Err(
                                                 "Failed delivering group post to all recipients"
                                                     .to_string(),
                                             );
                                         }
-                                        let _ = gh_lock.record(&GroupHistoryEntry {
-                                            group_id: group_id.to_string(),
-                                            thread_id: thread_id.to_string(),
-                                            turn_seq: next_seq,
-                                            logical_msg_id: fanout.logical_msg_id.clone(),
-                                            group_epoch: manifest.group_epoch,
-                                            sender_pubkey: gate.public_key().to_string(),
-                                            sender_address: mb
-                                                .address_snapshot()
-                                                .unwrap_or_default(),
-                                            sender_role: "project_bot".to_string(),
-                                            sender_label: policy
-                                                .project_collab
-                                                .as_ref()
-                                                .map(|p| p.bot_name.clone())
-                                                .unwrap_or_else(|| "project_bot".to_string()),
-                                            kind: "message".to_string(),
-                                            reply_to: reply_to.map(ToString::to_string),
-                                            wake,
-                                            body: message.to_string(),
-                                            recorded_at: utc_now_iso8601(),
-                                        });
-                                        let mut entry =
+                                        let _=gh_lock.record(&post.history(&manifest,&fanout,gate.public_key(),mb.address_snapshot().unwrap_or_default(),policy.project_collab.as_ref().map_or("project_bot",|p| &p.bot_name)));
+let mut entry =
                                             AuditEntry::new("mcp_group_post_sent", "sent")
                                                 .with_body_hash(message);
                                         entry.group_id = Some(group_id.to_string());
@@ -2849,40 +2810,32 @@ where
                 .unwrap_or_else(|| format!("thr_{}", &Uuid::new_v4().simple().to_string()[..12]));
             let mut history = GroupHistoryStore::open(&policy.group_history_db_path())?;
             let next_seq = history.allocate_next_turn_seq(gid, &tid, 0)?;
-            let fanout = mailbox.send_group_message(
-                &manifest,
-                &tid,
-                next_seq,
-                final_body,
-                record.reply_to.as_deref(),
-                record.wake,
-                &idem_key,
-            )?;
+            let post = GroupPost {
+                group_id: gid,
+                thread_id: &tid,
+                turn_seq: next_seq,
+                body: final_body,
+                reply_to: record.reply_to.as_deref(),
+                wake: record.wake,
+            };
+            let fanout = post.send(mailbox, &manifest, &idem_key)?;
             if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
                 return Err(OrcaError::recoverable(
                     "Failed delivering approved group message to all recipients",
                 ));
             }
-            let _ = history.record(&GroupHistoryEntry {
-                group_id: gid.clone(),
-                thread_id: tid,
-                turn_seq: next_seq,
-                logical_msg_id: fanout.logical_msg_id.clone(),
-                group_epoch: manifest.group_epoch,
-                sender_pubkey: gate.public_key().to_string(),
-                sender_address: mailbox.address_snapshot().unwrap_or_default(),
-                sender_role: "project_bot".to_string(),
-                sender_label: policy
-                    .project_collab
-                    .as_ref()
-                    .map(|p| p.bot_name.clone())
-                    .unwrap_or_else(|| "approved".to_string()),
-                kind: "message".to_string(),
-                reply_to: record.reply_to.clone(),
-                wake: record.wake,
-                body: final_body.to_string(),
-                recorded_at: utc_now_iso8601(),
-            });
+            let _ = history.record(
+                &post.history(
+                    &manifest,
+                    &fanout,
+                    gate.public_key(),
+                    mailbox.address_snapshot().unwrap_or_default(),
+                    policy
+                        .project_collab
+                        .as_ref()
+                        .map_or("approved", |p| &p.bot_name),
+                ),
+            );
             Ok(fanout
                 .delivered
                 .into_iter()

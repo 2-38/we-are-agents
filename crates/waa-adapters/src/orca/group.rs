@@ -508,15 +508,15 @@ pub(super) async fn receive<R: ReasonTransport>(
             {
                 let next_seq = group_history.allocate_next_turn_seq(group_id, thread_id, 0)?;
                 let idem = format!("waa-grp-reply-{logical_msg_id}");
-                let fanout = mailbox.send_group_message(
-                    &manifest,
+                let post = GroupPost {
+                    group_id,
                     thread_id,
-                    next_seq,
-                    &draft_reply,
-                    Some(logical_msg_id),
-                    true,
-                    &idem,
-                )?;
+                    turn_seq: next_seq,
+                    body: &draft_reply,
+                    reply_to: Some(logical_msg_id),
+                    wake: true,
+                };
+                let fanout = post.send(mailbox, &manifest, &idem)?;
                 if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
                     let _ = journal.finish(operation_id, "unknown", None);
                     return Err(OrcaError::fatal(format!(
@@ -524,23 +524,13 @@ pub(super) async fn receive<R: ReasonTransport>(
                         fanout.failed.len()
                     )));
                 }
-                group_history.record(&GroupHistoryEntry {
-                    group_id: group_id.to_string(),
-                    thread_id: thread_id.to_string(),
-                    turn_seq: next_seq,
-                    logical_msg_id: fanout.logical_msg_id,
-                    group_epoch: manifest.group_epoch,
-                    sender_pubkey: own_pub,
-                    sender_address: mailbox.address_snapshot().unwrap_or_default(),
-                    sender_role: "project_bot".to_string(),
-                    sender_label: pc.bot_name.clone(),
-                    kind: "message".to_string(),
-                    reply_to: Some(logical_msg_id.to_string()),
-                    wake: true,
-                    body: draft_reply.clone(),
-                    recorded_at: utc_now_iso8601(),
-                })?;
-
+                group_history.record(&post.history(
+                    &manifest,
+                    &fanout,
+                    &own_pub,
+                    mailbox.address_snapshot().unwrap_or_default(),
+                    &pc.bot_name,
+                ))?;
                 let mut entry = AuditEntry::new("group_outbound_auto_sent", "sent")
                     .with_body_hash(&draft_reply);
                 entry.group_id = Some(group_id.to_string());
