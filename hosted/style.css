@@ -294,3 +294,8 @@ pre {
 }
 #peers details { overflow-wrap: anywhere; }
 #peers details input[type="file"] { max-width: 100%; }
+@media (max-width: 380px) {
+  #duration, #count { padding-inline: 5px; font-size: 14px; }
+  #setup .choice { text-wrap: balance; }
+}
+#requirements select { display: block; width: 100%; }
