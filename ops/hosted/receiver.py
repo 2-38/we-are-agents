@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 import threading
 import time
 import jwt
@@ -44,7 +45,7 @@ def authenticate(token, keyset, audience):
 
 
 def consume(claims, path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS tokens(id TEXT PRIMARY KEY, exp INTEGER)")
         db.execute("DELETE FROM tokens WHERE exp<=?", (time.time(),))
         db.execute("INSERT INTO tokens VALUES(?,?)", (p.digest(claims["jti"].encode()), claims["exp"]))

@@ -1,0 +1,29 @@
+[Unit]
+Description=Tag a fixed private verification commit after signed deployment
+After=network-online.target
+StartLimitIntervalSec=15min
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=waa-trigger
+Group=waa-trigger
+StateDirectory=waa-trigger
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -IB /opt/waa-check/trigger.py
+TimeoutStartSec=4min
+Restart=on-failure
+RestartSec=45s
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+InaccessiblePaths=-/var/lib/waa-hosted -/var/lib/waa-runner -/etc/waa-hosted -/run/docker.sock
+UMask=0077
+MemoryMax=128M
+CPUQuota=20%
+TasksMax=16
+LimitCORE=0
