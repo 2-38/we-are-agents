@@ -202,7 +202,10 @@ fn restart_recovery_rotation_and_corruption() {
     assert_eq!(output.status.code(), Some(i32::from(low)));
     let output = waa(&["storage", "prune"], &cipher, &mount, &["sent", "history"]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"{\"apply\": false, \"expired\": 0}\n");
+    // The fixed cutoff above kept the row at 1000 ms after the Unix epoch.
+    // The CLI uses today's 180-day window, so that row is expired. A dry run
+    // must leave it intact, as checked again after restoring the backup.
+    assert_eq!(output.stdout, b"{\"apply\": false, \"expired\": 1}\n");
     let config = mount.join("state/config.json");
     OpenOptions::new()
         .write(true)
