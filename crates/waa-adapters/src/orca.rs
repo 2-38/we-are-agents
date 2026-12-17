@@ -18,8 +18,8 @@ use waa_core::validation::{expand_tilde, resolve_path};
 use waa_core::{ReasonClient, ReasonError, ReasonTransport};
 use waa_identity::GroupControlAction;
 use waa_mailbox::{
-    AdapterKind, AgentMailbox, MailboxBinding, MailboxError, McpServer, McpToolDef, WakeJournal,
-    python_json_string_array,
+    AdapterKind, AgentMailbox, InboxWaitOutcome, MailboxBinding, MailboxError, McpServer,
+    McpToolDef, WakeJournal, python_json_string_array,
 };
 use waa_policy::{
     ActionGateDecision, AuditEntry, AuditLog, AutonomyMode, DlpScanner, EscalationMode,
@@ -38,8 +38,46 @@ pub const DEFAULT_ORCA_SESSION: &str = "orca-main";
 pub const ESCALATION_SCHEMA: &str = "waa-orca-escalate-v1";
 pub const PROJECT_WORKER_SCHEMA: &str = "waa-orca-project-task-v1";
 pub const ORCA_POLL_INTERVAL: Duration = Duration::from_secs(2);
+pub const ORCA_WAIT_SECS: u64 = 2;
 pub const ORCA_RETRY_INITIAL: Duration = Duration::from_secs(1);
 pub const ORCA_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// Receive-wait strategy for `waa orca daemon`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrcaPollMode {
+    /// Default: bounded `inbox { peek: true, wait_secs }` wake trigger with automatic anti-spin
+    /// backoff when quarantined/unhandled unread items remain, and automatic fallback to `Legacy`
+    /// if the engine rejects `wait_secs`.
+    Wait,
+    /// Legacy fixed-interval sleep (`ORCA_POLL_INTERVAL`) between inbox checks.
+    Legacy,
+}
+
+impl OrcaPollMode {
+    pub fn parse(raw: &str) -> Result<Self, OrcaError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "wait" | "fast" => Ok(Self::Wait),
+            "legacy" | "poll" => Ok(Self::Legacy),
+            _ => Err(OrcaError::fatal(
+                "Invalid --poll-mode value (expected 'wait' or 'legacy')",
+            )),
+        }
+    }
+
+    pub fn from_env_or_default() -> Self {
+        match std::env::var("WAA_ORCA_POLL_MODE") {
+            Ok(v) => Self::parse(&v).unwrap_or(Self::Wait),
+            Err(_) => Self::Wait,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Wait => "wait",
+            Self::Legacy => "legacy",
+        }
+    }
+}
 
 const ORCA_MCP_INSTRUCTIONS: &str = "Scoped owner-bot tools for We Are Agents (Plan 1: Knowledge Projection + Two-Stage Outbox). \
      Use projection_write to publish tier-scoped public summaries and coarse availability only (gated by DLP and independent Judge). \
@@ -605,6 +643,7 @@ pub struct DaemonTickReport {
     pub auto_replied: usize,
     pub escalated: usize,
     pub blocked_or_denied: usize,
+    pub quarantined_unread: usize,
 }
 
 /// Processes all newly arriving verified signed 1-to-1 and group messages in one poll cycle.
@@ -727,10 +766,12 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
         auto_replied: 0,
         escalated: 0,
         blocked_or_denied: 0,
+        quarantined_unread: 0,
     };
 
     // Inspect quarantined items for in-band manifest equivocation or epoch catch-up requests.
     if let Some(quarantined) = inbox.get("quarantined").and_then(Value::as_array) {
+        report.quarantined_unread = quarantined.len();
         for q in quarantined {
             let reason = q.get("reason").and_then(Value::as_str).unwrap_or("");
             let gid = q.get("group_id").and_then(Value::as_str);
@@ -2475,12 +2516,161 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
     }
 }
 
+async fn wait_for_shutdown_signal(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    if *shutdown.borrow() {
+        return;
+    }
+    while shutdown.changed().await.is_ok() {
+        if *shutdown.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+/// Runs one connected `waa orca daemon` session loop using either bounded `wait_secs` wake
+/// triggers (`OrcaPollMode::Wait`, default) or fixed-interval sleep (`OrcaPollMode::Legacy`).
+///
+/// SECURITY & RELIABILITY INVARIANTS:
+/// - `wait_for_inbox_activity` is strictly a wake trigger; every message still flows through
+///   full `daemon_poll_once_with_collab` (`check_inbox` -> Ed25519 signature/replay/manifest
+///   verification -> durable `WakeJournal` claim -> explicit `ack_messages`).
+/// - Anti-spin: if un-ACKed quarantined messages remain (`quarantined_unread > 0`) OR a wake
+///   activity trigger produced zero processed messages (`last_woke_on_activity && processed == 0`),
+///   the loop backs off to `poll_interval` sleep instead of spinning on immediate `inbox` returns.
+/// - Protocol fallback: if the engine rejects `wait_secs > 0` with `ReasonError::Protocol`,
+///   the loop logs once and falls back cleanly to `OrcaPollMode::Legacy`.
+/// - Disconnect / I/O errors propagate as `OrcaError::Recoverable` for outer reconnect backoff.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_daemon_session_loop<R: ReasonTransport + 'static>(
+    mailbox: Arc<AgentMailbox<R>>,
+    policy_path: &Path,
+    driver: &dyn LlmDriver,
+    escalator: &dyn EscalationTransport,
+    journal: &mut WakeJournal,
+    rate_limiter: &mut RateLimiter,
+    outbox: &mut OutboxStore,
+    group_guard: &mut GroupGuardStore,
+    group_history: &mut GroupHistoryStore,
+    audit: &AuditLog,
+    once: bool,
+    poll_mode: OrcaPollMode,
+    poll_interval: Duration,
+    wait_secs: u64,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<bool, OrcaError> {
+    let mut effective_mode = poll_mode;
+    let mut last_woke_on_activity = false;
+    let mut logged_wait_fallback = false;
+
+    loop {
+        if *shutdown.borrow() {
+            return Ok(true);
+        }
+        // Reload policy.toml on each poll cycle so owner revocations/edits take effect immediately.
+        let fresh_policy = PolicyConfig::load(policy_path)?;
+        let fresh_worker_dispatcher = build_worker_dispatcher(&fresh_policy)?;
+        let report = daemon_poll_once_with_collab(
+            mailbox.as_ref(),
+            &fresh_policy,
+            driver,
+            driver,
+            journal,
+            rate_limiter,
+            outbox,
+            group_guard,
+            group_history,
+            audit,
+            escalator,
+            fresh_worker_dispatcher.as_ref(),
+        )
+        .await?;
+        if once || *shutdown.borrow() {
+            return Ok(true);
+        }
+
+        // Prevent tight CPU spin when un-ACKed quarantined or unhandled messages sit in the inbox
+        // (Reason's `inbox(wait_secs)` returns immediately whenever any un-ACKed message is present).
+        let spin_guard =
+            report.quarantined_unread > 0 || (last_woke_on_activity && report.processed == 0);
+
+        if effective_mode == OrcaPollMode::Wait && !spin_guard {
+            let mb = Arc::clone(&mailbox);
+            let wait_handle =
+                tokio::task::spawn_blocking(move || mb.wait_for_inbox_activity(wait_secs));
+            tokio::select! {
+                _ = wait_for_shutdown_signal(shutdown) => {
+                    return Ok(true);
+                }
+                joined = wait_handle => {
+                    match joined {
+                        Ok(Ok(InboxWaitOutcome::Activity)) => {
+                            last_woke_on_activity = true;
+                            continue;
+                        }
+                        Ok(Ok(InboxWaitOutcome::Empty)) => {
+                            last_woke_on_activity = false;
+                            continue;
+                        }
+                        Ok(Err(MailboxError::Reason(re))) if re.is_recoverable_transport() => {
+                            return Err(OrcaError::from(re));
+                        }
+                        Ok(Err(MailboxError::Reason(ReasonError::Protocol(_)))) => {
+                            if !logged_wait_fallback {
+                                eprintln!(
+                                    "waa orca daemon: engine rejected inbox wait_secs; falling back to legacy polling."
+                                );
+                                logged_wait_fallback = true;
+                            }
+                            effective_mode = OrcaPollMode::Legacy;
+                        }
+                        Ok(Err(err)) => {
+                            return Err(OrcaError::from(err));
+                        }
+                        Err(_) => {
+                            return Err(OrcaError::recoverable(
+                                "Orca inbox wait worker interrupted",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        last_woke_on_activity = false;
+        tokio::select! {
+            _ = tokio::time::sleep(poll_interval) => {}
+            _ = wait_for_shutdown_signal(shutdown) => {
+                return Ok(true);
+            }
+        }
+    }
+}
+
 /// Runs the persistent `waa orca daemon` (aliases `run`, `wake`) loop with bounded backoff.
 pub async fn run_daemon(
     binding_path: &Path,
     policy_path: &Path,
     session: &str,
     once: bool,
+) -> Result<(), OrcaError> {
+    run_daemon_with_mode(
+        binding_path,
+        policy_path,
+        session,
+        once,
+        OrcaPollMode::from_env_or_default(),
+    )
+    .await
+}
+
+/// Runs the persistent `waa orca daemon` loop with an explicit [`OrcaPollMode`].
+pub async fn run_daemon_with_mode(
+    binding_path: &Path,
+    policy_path: &Path,
+    session: &str,
+    once: bool,
+    poll_mode: OrcaPollMode,
 ) -> Result<(), OrcaError> {
     let binding = MailboxBinding::load(binding_path, "Orca")?;
     if binding.identity.is_none() {
@@ -2503,8 +2693,18 @@ pub async fn run_daemon(
     )
     .map_err(|e| OrcaError::fatal(e.to_string()))?;
 
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = shutdown_tx.send(true);
+        }
+    });
+
     let mut delay = ORCA_RETRY_INITIAL;
     loop {
+        if *shutdown_rx.borrow() {
+            return Ok(());
+        }
         let cycle: Result<bool, OrcaError> = async {
             let reason = ReasonClient::connect(&binding.reason_state)?;
             let mut mailbox =
@@ -2513,37 +2713,27 @@ pub async fn run_daemon(
                 mailbox = mailbox.with_groups_dir(policy.groups_dir());
             }
             mailbox.register()?;
+            delay = ORCA_RETRY_INITIAL;
+            let mailbox = Arc::new(mailbox);
 
-            loop {
-                // Reload policy.toml on each poll cycle so owner revocations/edits take effect immediately.
-                let fresh_policy = PolicyConfig::load(policy_path)?;
-                let fresh_worker_dispatcher = build_worker_dispatcher(&fresh_policy)?;
-                daemon_poll_once_with_collab(
-                    &mailbox,
-                    &fresh_policy,
-                    &driver,
-                    &driver,
-                    &mut journal,
-                    &mut rate_limiter,
-                    &mut outbox,
-                    &mut group_guard,
-                    &mut group_history,
-                    &audit,
-                    escalator.as_ref(),
-                    fresh_worker_dispatcher.as_ref(),
-                )
-                .await?;
-                delay = ORCA_RETRY_INITIAL;
-                if once {
-                    return Ok(true);
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(ORCA_POLL_INTERVAL) => {}
-                    _ = tokio::signal::ctrl_c() => {
-                        return Ok(true);
-                    }
-                }
-            }
+            run_daemon_session_loop(
+                mailbox,
+                policy_path,
+                &driver,
+                escalator.as_ref(),
+                &mut journal,
+                &mut rate_limiter,
+                &mut outbox,
+                &mut group_guard,
+                &mut group_history,
+                &audit,
+                once,
+                poll_mode,
+                ORCA_POLL_INTERVAL,
+                ORCA_WAIT_SECS,
+                &mut shutdown_rx,
+            )
+            .await
         }
         .await;
 
@@ -2551,8 +2741,12 @@ pub async fn run_daemon(
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(err) if err.is_recoverable() => {
-                if once {
-                    return Err(err);
+                if once || *shutdown_rx.borrow() {
+                    return if *shutdown_rx.borrow() {
+                        Ok(())
+                    } else {
+                        Err(err)
+                    };
                 }
                 eprintln!(
                     "waa orca daemon transport interrupted; reconnecting after backoff. \
@@ -2560,7 +2754,7 @@ pub async fn run_daemon(
                 );
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
-                    _ = tokio::signal::ctrl_c() => {
+                    _ = wait_for_shutdown_signal(&mut shutdown_rx) => {
                         return Ok(());
                     }
                 }

@@ -332,6 +332,11 @@ enum OrcaCommands {
 
         #[arg(long)]
         once: bool,
+
+        /// Receive wait mode: "wait" (default bounded inbox wait_secs) or "legacy" (fixed 2s sleep).
+        /// Also configurable via WAA_ORCA_POLL_MODE.
+        #[arg(long)]
+        poll_mode: Option<String>,
     },
 
     /// Run the scoped stdio MCP server for your existing Orca Bot (no approve or policy-edit tools)
@@ -1019,11 +1024,18 @@ fn run(cli: Cli) -> Result<i32, String> {
                 policy,
                 session,
                 once,
+                poll_mode,
             } => {
+                let mode = match poll_mode {
+                    Some(raw) => orca::OrcaPollMode::parse(&raw).map_err(|e| e.to_string())?,
+                    None => orca::OrcaPollMode::from_env_or_default(),
+                };
                 let rt = tokio::runtime::Runtime::new()
                     .map_err(|_| "Failed starting async runtime".to_string())?;
-                rt.block_on(orca::run_daemon(&binding, &policy, &session, once))
-                    .map_err(|e| e.to_string())?;
+                rt.block_on(orca::run_daemon_with_mode(
+                    &binding, &policy, &session, once, mode,
+                ))
+                .map_err(|e| e.to_string())?;
                 Ok(0)
             }
             OrcaCommands::Mcp {

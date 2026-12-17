@@ -79,6 +79,18 @@ pub fn t3_session_key(environment_id: &str, thread_id: &str) -> String {
     format!("t3:{}", hex::encode(Sha256::digest(encoded.as_bytes())))
 }
 
+/// Result of a bounded long-poll wait for inbox activity (`peek: true`, `wait_secs > 0`).
+///
+/// SECURITY INVARIANT: This is strictly a wake trigger to re-run full verified `check_inbox`.
+/// It never verifies, trusts, offers, or acknowledges messages on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxWaitOutcome {
+    /// The engine reported at least one unread message; caller should immediately run `check_inbox`.
+    Activity,
+    /// The bounded wait elapsed with an empty inbox (acts as a safety-poll cadence).
+    Empty,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupRecipientDelivery {
     pub recipient: String,
@@ -211,6 +223,39 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .lock()
             .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
         self.register_locked(&mut guard)
+    }
+
+    /// Blocks up to `wait_secs` (clamped to `1..=10`) on the local Reason IPC socket using
+    /// `inbox { peek: true, wait_secs }` as a wake trigger.
+    ///
+    /// SECURITY INVARIANT: Never mutates `offered`, never acknowledges messages, and never
+    /// bypasses `IdentityGate::filter_inbox`. Callers MUST follow up with `call("check_inbox", ...)`
+    /// to verify signatures, replay state, and group manifests before acting on any message.
+    pub fn wait_for_inbox_activity(
+        &self,
+        wait_secs: u64,
+    ) -> Result<InboxWaitOutcome, MailboxError> {
+        let bounded_wait = wait_secs.clamp(1, 10);
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
+        let mut req = Map::new();
+        req.insert("key".to_string(), Value::from(self.key.as_str()));
+        req.insert("peek".to_string(), Value::Bool(true));
+        req.insert("wait_secs".to_string(), Value::from(bounded_wait));
+        let result = guard.reason.request("inbox", req)?;
+        let messages = result
+            .as_object()
+            .and_then(|o| o.get("messages"))
+            .and_then(Value::as_array)
+            .filter(|arr| arr.iter().all(Value::is_object))
+            .ok_or_else(|| MailboxError::msg("Invalid Reason inbox response"))?;
+        if messages.is_empty() {
+            Ok(InboxWaitOutcome::Empty)
+        } else {
+            Ok(InboxWaitOutcome::Activity)
+        }
     }
 
     fn register_locked(&self, state: &mut MailboxState<R>) -> Result<Option<String>, MailboxError> {

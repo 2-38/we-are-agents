@@ -11,7 +11,7 @@ pub use error::MailboxError;
 pub use journal::WakeJournal;
 pub use mailbox::{
     AdapterKind, AgentMailbox, GroupFanoutResult, GroupRecipientDelivery, GroupRecipientFailure,
-    session_key_for,
+    InboxWaitOutcome, session_key_for,
 };
 pub use mcp_server::{
     McpServer, McpToolDef, SIGNED_MAILBOX_INSTRUCTIONS, build_signed_mailbox_server,
