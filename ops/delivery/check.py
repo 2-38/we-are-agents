@@ -1,3 +1,4 @@
+#!/usr/bin/python3 -IB
 """One-shot public delivery diagnostics. Run on Linux with Python 3.10+."""
 
 import argparse
