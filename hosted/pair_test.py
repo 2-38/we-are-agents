@@ -8,13 +8,18 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
+from pathlib import Path
 
 
 class Peer:
-    def __init__(self, mode):
+    def __init__(self, mode, stub=None):
         self.pid, self.fd = pty.fork()
         if not self.pid:
-            os.execve(sys.argv[2], [sys.argv[2], sys.argv[1], mode], {"WAA_TTY_SEND": "1"})
+            env = {"WAA_TTY_SEND": "1"}
+            if stub:
+                env.update(WAA_ORCA_NOTIFY="1", ORCA_CLI_COMMAND=str(stub))
+            os.execve(sys.argv[2], [sys.argv[2], sys.argv[1], mode], env)
         self.buf = b""
         self.client = None
         self.seq = 0
@@ -71,8 +76,8 @@ class Peer:
         os.close(self.fd)
 
 
-def run():
-    host, guest = Peer("host"), Peer("prepare")
+def run(stub=None, invalid=False):
+    host, guest = Peer("host",stub), Peer("prepare")
     try:
         host.read("相手に直接渡してください。\r\n")
         invite = host.read("\r\n")
@@ -86,6 +91,16 @@ def run():
         assert not guest.receive()["accepted"]
         host.read("90秒以内）: ")
         host.type("CONNECT")
+        if stub:
+            host.read("ローカルBot名: ")
+            host.type("Synthetic")
+            host.read("専用チャットの orca_session_id: ")
+            host.type("orca_session_id:00000000-0000-4000-8000-000000000001")
+            if invalid:
+                host.read("通知は無効")
+            else:
+                host.read("NOTIFY と入力: ")
+                host.type("NOTIFY")
         host.attach()
         for _ in range(16):
             if guest.receive()["accepted"] and host.receive()["accepted"]:
@@ -96,10 +111,14 @@ def run():
         for sender, receiver in [(host, guest), (guest, host)]:
             assert "error" in sender.send("拒否", "no")
             assert "result" in sender.send("許可", "SEND")
+            if stub and receiver is host and not invalid:
+                assert "result" in sender.send("許可", "SEND")
+                host.read("通知結果は不明です。")
+                time.sleep(.25)
             for _ in range(16):
                 messages = receiver.receive()["messages"]
                 if messages:
-                    assert [m["text"] for m in messages] == ["許可"]
+                    assert [m["text"] for m in messages] == ["許可"] * (2 if stub and receiver is host and not invalid else 1)
                     break
                 time.sleep(0.5)
             else:
@@ -115,6 +134,30 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        if len(sys.argv)==3: run()
+        if len(sys.argv)>3 and sys.argv[3]=="notice":
+            with tempfile.TemporaryDirectory() as tmp:
+                stub=Path(tmp)/"synthetic"
+                calls=Path(tmp)/"calls"
+                for invalid in (True,False):
+                    stub.write_text("""#!/bin/sh
+set -eu
+id=00000000-0000-4000-8000-000000000001
+case "$2" in
+chats) echo '{"ok":true,"result":{"bot":"Synthetic","chats":[{"id":"00000000-0000-4000-8000-000000000001","home":HOME_FLAG}]}}';;
+show) echo '{"ok":true,"result":{"kind":"chat","orcaSessionId":"00000000-0000-4000-8000-000000000001","places":[{"kind":"chat","orcaSessionId":"00000000-0000-4000-8000-000000000001"}]}}';;
+send)
+  test "$*" = "agent send orca_session_id:$id WAA に新着があります。専用セッションで確認してください。 --environment local --json"
+  echo 1 >> "$(dirname "$0")/calls"
+  exit 1;;
+*) exit 2;;
+esac
+""".replace("HOME_FLAG",str(invalid).lower()))
+                    stub.chmod(0o700)
+                    run(stub,invalid)
+                    if invalid:
+                        assert not calls.exists()
+                    else:
+                        assert calls.read_text().splitlines()==["1"]
     except BaseException:
         sys.exit("Two-terminal MCP check failed")
