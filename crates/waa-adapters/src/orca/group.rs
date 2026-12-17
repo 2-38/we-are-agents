@@ -1,4 +1,5 @@
 use super::*;
+use waa_policy::{GroupPolicyConfig, ProjectCollabConfig};
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn receive<R: ReasonTransport>(
     mailbox: &AgentMailbox<R>,
@@ -83,213 +84,32 @@ pub(super) async fn receive<R: ReasonTransport>(
     };
     group_history.record(&incoming)?;
 
-    // 3. Check configured group policy in `policy.toml`.
-    let Some(group_cfg) = policy.groups.get(group_id) else {
-        let mut entry = AuditEntry::new("group_inbound_unconfigured", "dropped_unconfigured")
-            .with_body_hash(body);
-        entry.group_id = Some(group_id.to_string());
-        entry.thread_id = Some(thread_id.to_string());
-        entry.peer_pubkey = Some(peer_pubkey.to_string());
-        let _ = audit.record(&entry);
-        accept(journal, json!({"outcome": "group_unconfigured"}));
-        report.blocked_or_denied += 1;
-        return Ok(());
-    };
-    if !group_cfg.enabled {
-        let mut entry =
-            AuditEntry::new("group_inbound_disabled", "dropped_disabled").with_body_hash(body);
-        entry.group_id = Some(group_id.to_string());
-        entry.thread_id = Some(thread_id.to_string());
-        entry.peer_pubkey = Some(peer_pubkey.to_string());
-        let _ = audit.record(&entry);
-        accept(journal, json!({"outcome": "group_disabled"}));
-        report.blocked_or_denied += 1;
-        return Ok(());
-    }
-
-    // 4. Owner preemption: supersede pending outbox drafts and reset thread auto_rounds to 0.
-    let sender_is_owner = sender_role == "owner";
-    let sender_is_bot = matches!(sender_role, "project_bot" | "partner_bot");
-    if sender_is_owner {
-        let superseded = outbox.supersede_group_thread(group_id, thread_id)?;
-        let _ = group_guard.record_owner_message(group_id, thread_id, turn_seq)?;
-        let mut entry = AuditEntry::new("group_owner_preempt", "preempted").with_body_hash(body);
-        entry.group_id = Some(group_id.to_string());
-        entry.thread_id = Some(thread_id.to_string());
-        entry.turn_seq = Some(turn_seq);
-        entry.auto_round = Some(0);
-        entry.sender_role = Some(sender_role.to_string());
-        entry.peer_pubkey = Some(peer_pubkey.to_string());
-        if superseded > 0 {
-            entry.guard_event = Some(format!("superseded_outbox_drafts:{superseded}"));
-        }
-        let _ = audit.record(&entry);
-    }
-
-    // 5. `wake == false` records history only and never wakes bots or workers.
-    if !wake {
-        let mut entry =
-            AuditEntry::new("group_message_no_wake", "recorded_only").with_body_hash(body);
-        entry.group_id = Some(group_id.to_string());
-        entry.thread_id = Some(thread_id.to_string());
-        entry.turn_seq = Some(turn_seq);
-        entry.sender_role = Some(sender_role.to_string());
-        entry.peer_pubkey = Some(peer_pubkey.to_string());
-        let _ = audit.record(&entry);
-        accept(journal, json!({"outcome": "no_wake"}));
-        return Ok(());
-    }
-
-    // 6. Layer 1 inbound byte-size cap.
-    if body.len() > policy.max_inbound_bytes {
-        let mut entry =
-            AuditEntry::new("group_inbound_rejected", "size_limit_exceeded").with_body_hash(body);
-        entry.group_id = Some(group_id.to_string());
-        entry.thread_id = Some(thread_id.to_string());
-        entry.peer_pubkey = Some(peer_pubkey.to_string());
-        let _ = audit.record(&entry);
-        accept(journal, json!({"outcome": "oversize"}));
-        report.blocked_or_denied += 1;
-        return Ok(());
-    }
-
-    // 7. Anti-runaway guardrails (`group-guard.sqlite3`) + on-disk manifest pause/archive check.
-    if let Some(gate) = mailbox.identity_gate()
-        && let Ok(current_manifest) = gate.group_store().load(group_id)
-        && (current_manifest.paused || current_manifest.archived)
+    let group_cfg = match admit(
+        mailbox,
+        policy,
+        &incoming,
+        sender_owner_id,
+        outbox,
+        group_guard,
+        audit,
+        escalator,
+    )
+    .await?
     {
-        let reason = if current_manifest.archived {
-            "manifest_archived"
-        } else {
-            "manifest_paused"
-        };
-        let mut entry =
-            AuditEntry::new("group_guard_paused", "skipped_group_paused").with_body_hash(body);
-        entry.group_id = Some(group_id.to_string());
-        entry.thread_id = Some(thread_id.to_string());
-        entry.guard_event = Some(reason.to_string());
-        let _ = audit.record(&entry);
-        accept(journal, json!({"outcome": reason}));
-        report.blocked_or_denied += 1;
-        return Ok(());
-    }
-    match group_guard.check_inbound_message(
-        group_id,
-        thread_id,
-        turn_seq,
-        peer_pubkey,
-        sender_is_bot,
-        body,
-        group_cfg,
-    )? {
-        GuardDecision::Allow { .. } => {}
-        GuardDecision::GroupPaused {
-            reason,
-            equivocation,
-        } => {
-            let mut entry =
-                AuditEntry::new("group_guard_paused", "skipped_group_paused").with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
-            entry.guard_event = Some(if equivocation {
-                "group_paused_equivocation".to_string()
-            } else {
-                reason.unwrap_or_else(|| "group_paused".to_string())
-            });
-            let _ = audit.record(&entry);
-            accept(journal, json!({"outcome": "group_paused"}));
+        Admission::Allowed(cfg) => cfg,
+        Admission::Blocked(outcome) => {
+            accept(journal, json!({"outcome":outcome}));
             report.blocked_or_denied += 1;
             return Ok(());
         }
-        GuardDecision::ThreadPaused { status } => {
-            let mut entry = AuditEntry::new("group_guard_thread_paused", "skipped_thread_paused")
-                .with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
-            entry.guard_event = Some(status.as_str().to_string());
-            let _ = audit.record(&entry);
-            accept(journal, json!({"outcome": "thread_paused"}));
-            report.blocked_or_denied += 1;
-            return Ok(());
-        }
-        GuardDecision::CheckpointReached {
-            auto_rounds,
-            max_rounds,
-        } => {
-            let esc = EscalationPayload {
-                schema: ESCALATION_SCHEMA.to_string(),
-                approval_id: format!("chk_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                sender_owner_id: sender_owner_id.to_string(),
-                sender_label: format!("{sender_label} (group:{group_id})"),
-                tier: "group_checkpoint".to_string(),
-                action: "CHECKPOINT_STOP".to_string(),
-                safe_summary: format!(
-                    "Thread {thread_id} in {group_id} reached {auto_rounds}/{max_rounds} auto rounds. Run `waa group resume` or post as owner to continue."
-                ),
-                draft_preview: None,
-                judge_verdict: "ASK_OWNER".to_string(),
-                judge_reason_ja: format!(
-                    "ボット連続自動往復上限（{max_rounds}往復）に到達したため一時停止しました。"
-                ),
-            };
-            let escalated_ok = escalator.escalate(&esc).await.is_ok();
-
-            let mut entry = AuditEntry::new("group_checkpoint_reached", "paused_checkpoint")
-                .with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
-            entry.auto_round = Some(auto_rounds);
-            entry.guard_event = Some("checkpoint_5_rounds".to_string());
-            let _ = audit.record(&entry);
-            accept(journal, json!({"outcome": "checkpoint_reached"}));
-            if escalated_ok {
+        Admission::Stopped(outcome, escalated) => {
+            accept(journal, json!({"outcome":outcome}));
+            if escalated {
                 report.escalated += 1;
             }
             return Ok(());
         }
-        GuardDecision::LoopDetected { reason } => {
-            let esc = EscalationPayload {
-                schema: ESCALATION_SCHEMA.to_string(),
-                approval_id: format!("lop_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                sender_owner_id: sender_owner_id.to_string(),
-                sender_label: format!("{sender_label} (group:{group_id})"),
-                tier: "group_loop_guard".to_string(),
-                action: "LOOP_DETECTED".to_string(),
-                safe_summary: format!(
-                    "Thread {thread_id} in {group_id} paused by loop guard ({reason})."
-                ),
-                draft_preview: None,
-                judge_verdict: "ASK_OWNER".to_string(),
-                judge_reason_ja: "ボット間の反復ループを検知したためスレッドを一時停止しました。"
-                    .to_string(),
-            };
-            let escalated_ok = escalator.escalate(&esc).await.is_ok();
-
-            let mut entry =
-                AuditEntry::new("group_loop_detected", "paused_loop").with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
-            entry.guard_event = Some(reason);
-            let _ = audit.record(&entry);
-            accept(journal, json!({"outcome": "loop_detected"}));
-            if escalated_ok {
-                report.escalated += 1;
-            }
-            return Ok(());
-        }
-        GuardDecision::RateLimited { reason } | GuardDecision::CooldownActive { reason } => {
-            let mut entry =
-                AuditEntry::new("group_rate_limited", "rate_limited").with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
-            entry.guard_event = Some(reason);
-            let _ = audit.record(&entry);
-            accept(journal, json!({"outcome": "rate_limited"}));
-            report.blocked_or_denied += 1;
-            return Ok(());
-        }
-    }
-
+    };
     // 8. Mode dispatch: `personal_projection` NEVER dispatches workers!
     if policy.mode != PolicyMode::ProjectCollab {
         let safe_sum = sanitize_summary(body, sender_label, dlp);
@@ -326,10 +146,7 @@ pub(super) async fn receive<R: ReasonTransport>(
             judge_verdict: "NEEDS_OWNER".to_string(),
             judge_reason_ja: record.judge_reason_ja,
         };
-        if let Err(err) = escalator.escalate(&esc).await {
-            let _ = journal.finish(operation_id, "unknown", None);
-            return Err(err);
-        }
+        escalate(escalator, &esc, journal, operation_id).await?;
         accept(journal, json!({"outcome": "personal_projection_escalated"}));
         report.escalated += 1;
         return Ok(());
@@ -411,10 +228,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                 judge_verdict: "NEEDS_OWNER".to_string(),
                 judge_reason_ja: reason_ja,
             };
-            if let Err(err) = escalator.escalate(&esc).await {
-                let _ = journal.finish(operation_id, "unknown", None);
-                return Err(err);
-            }
+            escalate(escalator, &esc, journal, operation_id).await?;
 
             let mut entry = AuditEntry::new("group_action_gate_blocked", "escalated_needs_owner")
                 .with_body_hash(body);
@@ -582,10 +396,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                 judge_verdict: verdict.as_str().to_string(),
                 judge_reason_ja: reason_ja,
             };
-            if let Err(err) = escalator.escalate(&esc).await {
-                let _ = journal.finish(operation_id, "unknown", None);
-                return Err(err);
-            }
+            escalate(escalator, &esc, journal, operation_id).await?;
             let mut entry = AuditEntry::new("group_outbound_pending_approval", "escalated")
                 .with_body_hash(&draft_reply);
             entry.group_id = Some(group_id.to_string());
@@ -632,62 +443,47 @@ pub(super) async fn receive<R: ReasonTransport>(
                 return Ok(());
             }
 
-            // Reserve worker slot BEFORE incrementing `auto_rounds` so a concurrency/hourly limit
-            // denial never burns a thread auto-round.
-            let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..12]);
-            let slot = group_guard.try_reserve_worker_slot_at(
-                &job_id,
-                group_id,
-                thread_id,
+            let (job_id, auto_rounds) = match reserve_worker(
+                mailbox,
+                group_guard,
+                pc,
+                group_cfg,
+                &incoming,
                 &repo,
-                pc.max_concurrent_workers,
-                pc.max_workers_per_hour,
-                pc.max_draft_prs_per_thread,
-                pc.worker_timeout_secs,
-                waa_policy::group_guard::now_millis(),
-            )?;
-            if let WorkerSlotDecision::Denied { reason } = slot {
-                let esc = EscalationPayload {
-                    schema: ESCALATION_SCHEMA.to_string(),
-                    approval_id: format!("wlm_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                    sender_owner_id: sender_owner_id.to_string(),
-                    sender_label: format!("{sender_label} (group:{group_id})"),
-                    tier: "project_collab".to_string(),
-                    action: "WORKER_LIMIT_REACHED".to_string(),
-                    safe_summary: format!(
-                        "Worker dispatch deferred for {group_id}/{thread_id} ({reason}): {safe_summary}"
-                    ),
-                    draft_preview: None,
-                    judge_verdict: "ASK_OWNER".to_string(),
-                    judge_reason_ja: format!(
-                        "ワーカー上限到達（{reason}）のためオーナー確認とします。"
-                    ),
-                };
-                if let Err(err) = escalator.escalate(&esc).await {
-                    let _ = journal.finish(operation_id, "unknown", None);
-                    return Err(err);
+            )? {
+                Reservation::Ready {
+                    job_id,
+                    auto_rounds,
+                } => (job_id, auto_rounds),
+                Reservation::Limited(reason) => {
+                    let esc = EscalationPayload {
+                        schema: ESCALATION_SCHEMA.to_string(),
+                        approval_id: format!("wlm_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                        sender_owner_id: sender_owner_id.to_string(),
+                        sender_label: format!("{sender_label} (group:{group_id})"),
+                        tier: "project_collab".to_string(),
+                        action: "WORKER_LIMIT_REACHED".to_string(),
+                        safe_summary: format!(
+                            "Worker dispatch deferred for {group_id}/{thread_id} ({reason}): {safe_summary}"
+                        ),
+                        draft_preview: None,
+                        judge_verdict: "ASK_OWNER".to_string(),
+                        judge_reason_ja: format!(
+                            "ワーカー上限到達（{reason}）のためオーナー確認とします。"
+                        ),
+                    };
+                    escalate(escalator, &esc, journal, operation_id).await?;
+                    let mut entry = AuditEntry::new("group_worker_rate_limited", "escalated")
+                        .with_body_hash(body);
+                    entry.group_id = Some(group_id.to_string());
+                    entry.thread_id = Some(thread_id.to_string());
+                    entry.guard_event = Some(reason);
+                    let _ = audit.record(&entry);
+                    accept(journal, json!({"outcome": "worker_rate_limited"}));
+                    report.escalated += 1;
+                    return Ok(());
                 }
-                let mut entry =
-                    AuditEntry::new("group_worker_rate_limited", "escalated").with_body_hash(body);
-                entry.group_id = Some(group_id.to_string());
-                entry.thread_id = Some(thread_id.to_string());
-                entry.guard_event = Some(reason);
-                let _ = audit.record(&entry);
-                accept(journal, json!({"outcome": "worker_rate_limited"}));
-                report.escalated += 1;
-                return Ok(());
-            }
-
-            let own_pub = mailbox
-                .identity_gate()
-                .map(|g| g.public_key().to_string())
-                .unwrap_or_default();
-            let round_guard = group_guard
-                .check_and_record_bot_round(group_id, thread_id, &own_pub, None, group_cfg)?;
-            let auto_rounds = match round_guard {
-                GuardDecision::Allow { auto_rounds } => auto_rounds,
-                other => {
-                    let _ = group_guard.complete_worker_run(&job_id, "cancelled_guard", false);
+                Reservation::Stopped(other) => {
                     let esc = EscalationPayload {
                         schema: ESCALATION_SCHEMA.to_string(),
                         approval_id: format!("grd_{}", &Uuid::new_v4().simple().to_string()[..12]),
@@ -703,10 +499,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                         judge_reason_ja: "グループ暴走防止ガードによりワーカー起動を停止しました。"
                             .to_string(),
                     };
-                    if let Err(err) = escalator.escalate(&esc).await {
-                        let _ = journal.finish(operation_id, "unknown", None);
-                        return Err(err);
-                    }
+                    escalate(escalator, &esc, journal, operation_id).await?;
                     accept(journal, json!({"outcome": "worker_guard_stopped"}));
                     report.escalated += 1;
                     return Ok(());
@@ -762,6 +555,241 @@ pub(super) async fn receive<R: ReasonTransport>(
             );
             report.auto_replied += 1;
             Ok(())
+        }
+    }
+}
+
+enum Admission<'a> {
+    Allowed(&'a GroupPolicyConfig),
+    Blocked(&'static str),
+    Stopped(&'static str, bool),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit<'a, R: ReasonTransport>(
+    mailbox: &AgentMailbox<R>,
+    policy: &'a PolicyConfig,
+    incoming: &GroupHistoryEntry,
+    sender_owner_id: &str,
+    outbox: &mut OutboxStore,
+    group_guard: &mut GroupGuardStore,
+    audit: &AuditLog,
+    escalator: &dyn EscalationTransport,
+) -> Result<Admission<'a>, OrcaError> {
+    let group_id = incoming.group_id.as_str();
+    let thread_id = incoming.thread_id.as_str();
+    let peer_pubkey = incoming.sender_pubkey.as_str();
+    let sender_label = &incoming.sender_label;
+    let sender_role = incoming.sender_role.as_str();
+    let turn_seq = incoming.turn_seq;
+    let wake = incoming.wake;
+    let body = &incoming.body;
+    let scoped_entry = |event: &str, outcome: &str| {
+        let mut entry = AuditEntry::new(event, outcome).with_body_hash(body);
+        entry.group_id = Some(group_id.to_string());
+        entry.thread_id = Some(thread_id.to_string());
+        entry
+    };
+    // 3. Check configured group policy in `policy.toml`.
+    let Some(group_cfg) = policy.groups.get(group_id) else {
+        let mut entry = scoped_entry("group_inbound_unconfigured", "dropped_unconfigured");
+        entry.peer_pubkey = Some(peer_pubkey.to_string());
+        let _ = audit.record(&entry);
+        return Ok(Admission::Blocked("group_unconfigured"));
+    };
+    if !group_cfg.enabled {
+        let mut entry = scoped_entry("group_inbound_disabled", "dropped_disabled");
+        entry.peer_pubkey = Some(peer_pubkey.to_string());
+        let _ = audit.record(&entry);
+        return Ok(Admission::Blocked("group_disabled"));
+    }
+
+    // 4. Owner preemption: supersede pending outbox drafts and reset thread auto_rounds to 0.
+    let sender_is_owner = sender_role == "owner";
+    let sender_is_bot = matches!(sender_role, "project_bot" | "partner_bot");
+    if sender_is_owner {
+        let superseded = outbox.supersede_group_thread(group_id, thread_id)?;
+        let _ = group_guard.record_owner_message(group_id, thread_id, turn_seq)?;
+        let mut entry = scoped_entry("group_owner_preempt", "preempted");
+        entry.turn_seq = Some(turn_seq);
+        entry.auto_round = Some(0);
+        entry.sender_role = Some(sender_role.to_string());
+        entry.peer_pubkey = Some(peer_pubkey.to_string());
+        if superseded > 0 {
+            entry.guard_event = Some(format!("superseded_outbox_drafts:{superseded}"));
+        }
+        let _ = audit.record(&entry);
+    }
+
+    // 5. `wake == false` records history only and never wakes bots or workers.
+    if !wake {
+        let mut entry = scoped_entry("group_message_no_wake", "recorded_only");
+        entry.turn_seq = Some(turn_seq);
+        entry.sender_role = Some(sender_role.to_string());
+        entry.peer_pubkey = Some(peer_pubkey.to_string());
+        let _ = audit.record(&entry);
+        return Ok(Admission::Stopped("no_wake", false));
+    }
+
+    // 6. Layer 1 inbound byte-size cap.
+    if body.len() > policy.max_inbound_bytes {
+        let mut entry = scoped_entry("group_inbound_rejected", "size_limit_exceeded");
+        entry.peer_pubkey = Some(peer_pubkey.to_string());
+        let _ = audit.record(&entry);
+        return Ok(Admission::Blocked("oversize"));
+    }
+
+    // 7. Anti-runaway guardrails (`group-guard.sqlite3`) + on-disk manifest pause/archive check.
+    if let Some(gate) = mailbox.identity_gate()
+        && let Ok(current_manifest) = gate.group_store().load(group_id)
+        && (current_manifest.paused || current_manifest.archived)
+    {
+        let reason = if current_manifest.archived {
+            "manifest_archived"
+        } else {
+            "manifest_paused"
+        };
+        let mut entry = scoped_entry("group_guard_paused", "skipped_group_paused");
+        entry.guard_event = Some(reason.to_string());
+        let _ = audit.record(&entry);
+        return Ok(Admission::Blocked(reason));
+    }
+    match group_guard.check_inbound_message(
+        group_id,
+        thread_id,
+        turn_seq,
+        peer_pubkey,
+        sender_is_bot,
+        body,
+        group_cfg,
+    )? {
+        GuardDecision::Allow { .. } => Ok(Admission::Allowed(group_cfg)),
+        GuardDecision::GroupPaused {
+            reason,
+            equivocation,
+        } => {
+            let mut entry = scoped_entry("group_guard_paused", "skipped_group_paused");
+            entry.guard_event = Some(if equivocation {
+                "group_paused_equivocation".to_string()
+            } else {
+                reason.unwrap_or_else(|| "group_paused".to_string())
+            });
+            let _ = audit.record(&entry);
+            Ok(Admission::Blocked("group_paused"))
+        }
+        GuardDecision::ThreadPaused { status } => {
+            let mut entry = scoped_entry("group_guard_thread_paused", "skipped_thread_paused");
+            entry.guard_event = Some(status.as_str().to_string());
+            let _ = audit.record(&entry);
+            Ok(Admission::Blocked("thread_paused"))
+        }
+        GuardDecision::CheckpointReached {
+            auto_rounds,
+            max_rounds,
+        } => {
+            let esc = EscalationPayload {
+                schema: ESCALATION_SCHEMA.to_string(),
+                approval_id: format!("chk_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                sender_owner_id: sender_owner_id.to_string(),
+                sender_label: format!("{sender_label} (group:{group_id})"),
+                tier: "group_checkpoint".to_string(),
+                action: "CHECKPOINT_STOP".to_string(),
+                safe_summary: format!(
+                    "Thread {thread_id} in {group_id} reached {auto_rounds}/{max_rounds} auto rounds. Run `waa group resume` or post as owner to continue."
+                ),
+                draft_preview: None,
+                judge_verdict: "ASK_OWNER".to_string(),
+                judge_reason_ja: format!(
+                    "ボット連続自動往復上限（{max_rounds}往復）に到達したため一時停止しました。"
+                ),
+            };
+            let escalated_ok = escalator.escalate(&esc).await.is_ok();
+
+            let mut entry = scoped_entry("group_checkpoint_reached", "paused_checkpoint");
+            entry.auto_round = Some(auto_rounds);
+            entry.guard_event = Some("checkpoint_5_rounds".to_string());
+            let _ = audit.record(&entry);
+            Ok(Admission::Stopped("checkpoint_reached", escalated_ok))
+        }
+        GuardDecision::LoopDetected { reason } => {
+            let esc = EscalationPayload {
+                schema: ESCALATION_SCHEMA.to_string(),
+                approval_id: format!("lop_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                sender_owner_id: sender_owner_id.to_string(),
+                sender_label: format!("{sender_label} (group:{group_id})"),
+                tier: "group_loop_guard".to_string(),
+                action: "LOOP_DETECTED".to_string(),
+                safe_summary: format!(
+                    "Thread {thread_id} in {group_id} paused by loop guard ({reason})."
+                ),
+                draft_preview: None,
+                judge_verdict: "ASK_OWNER".to_string(),
+                judge_reason_ja: "ボット間の反復ループを検知したためスレッドを一時停止しました。"
+                    .to_string(),
+            };
+            let escalated_ok = escalator.escalate(&esc).await.is_ok();
+
+            let mut entry = scoped_entry("group_loop_detected", "paused_loop");
+            entry.guard_event = Some(reason);
+            let _ = audit.record(&entry);
+            Ok(Admission::Stopped("loop_detected", escalated_ok))
+        }
+        GuardDecision::RateLimited { reason } | GuardDecision::CooldownActive { reason } => {
+            let mut entry = scoped_entry("group_rate_limited", "rate_limited");
+            entry.guard_event = Some(reason);
+            let _ = audit.record(&entry);
+            Ok(Admission::Blocked("rate_limited"))
+        }
+    }
+}
+
+enum Reservation {
+    Limited(String),
+    Stopped(GuardDecision),
+    Ready { job_id: String, auto_rounds: u32 },
+}
+
+fn reserve_worker<R: ReasonTransport>(
+    mailbox: &AgentMailbox<R>,
+    group_guard: &mut GroupGuardStore,
+    pc: &ProjectCollabConfig,
+    group_cfg: &GroupPolicyConfig,
+    incoming: &GroupHistoryEntry,
+    repo: &str,
+) -> Result<Reservation, OrcaError> {
+    let group_id = &incoming.group_id;
+    let thread_id = &incoming.thread_id;
+    // Reserve worker slot BEFORE incrementing `auto_rounds` so a concurrency/hourly limit
+    // denial never burns a thread auto-round.
+    let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let slot = group_guard.try_reserve_worker_slot_at(
+        &job_id,
+        group_id,
+        thread_id,
+        repo,
+        pc.max_concurrent_workers,
+        pc.max_workers_per_hour,
+        pc.max_draft_prs_per_thread,
+        pc.worker_timeout_secs,
+        waa_policy::group_guard::now_millis(),
+    )?;
+    if let WorkerSlotDecision::Denied { reason } = slot {
+        return Ok(Reservation::Limited(reason));
+    }
+    let own_pub = mailbox
+        .identity_gate()
+        .map(|g| g.public_key().to_string())
+        .unwrap_or_default();
+    let round_guard =
+        group_guard.check_and_record_bot_round(group_id, thread_id, &own_pub, None, group_cfg)?;
+    match round_guard {
+        GuardDecision::Allow { auto_rounds } => Ok(Reservation::Ready {
+            job_id,
+            auto_rounds,
+        }),
+        other => {
+            let _ = group_guard.complete_worker_run(&job_id, "cancelled_guard", false);
+            Ok(Reservation::Stopped(other))
         }
     }
 }
@@ -987,4 +1015,15 @@ fn persist_job(jobs_dir: &Path, payload: &ProjectWorkerPayload) -> Result<(), Or
     atomic_write(&job_path, &job_bytes, 0o600)
         .map_err(|_| OrcaError::fatal("Cannot write project worker job file"))?;
     Ok(())
+}
+
+async fn escalate(
+    escalator: &dyn EscalationTransport,
+    payload: &EscalationPayload,
+    journal: &mut WakeJournal,
+    operation_id: &str,
+) -> Result<(), OrcaError> {
+    escalator.escalate(payload).await.inspect_err(|_| {
+        let _ = journal.finish(operation_id, "unknown", None);
+    })
 }
