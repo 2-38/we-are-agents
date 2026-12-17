@@ -171,4 +171,4 @@ node verify-public.mjs "$ORIGIN" dist/waa-hosted.tar.gz
 
 GitHub の成果物が期限切れの場合は同じコミットを再ビルドし、その配布物に対して gh attestation verify を実行できます。公開された /_deploy/artifact と /_deploy/bundle も署名付き版で利用できます。手元で信頼済みのルートを用意して GitHub CLI の --bundle と --custom-trusted-root を使う方法もあります。公開物の一致は取得した瞬間の応答についての検査です。バックエンドで実行されているコード、永続データ、配信元の安全性を外部から完全には証明できません。
 
-手動導入時は展開先直下に root 所有で waa-build.json を置けます。commit に正確な40桁のコミット、sha256 にアーカイブの64桁の SHA-256、signed に false を指定します。ファイルがなければ両値とも未設定の未署名版になります。WAA_DRAIN_FILE を設定してそのパスにファイルを作ると /api/create のみを拒否します。既存の部屋を終了させず、新しい部屋の受付を止められます。
+手動導入時は展開先直下に root 所有で waa-build.json を置けます。commit に正確な40桁のコミット、sha256 にアーカイブの64桁の SHA-256、signed に false を指定します。ファイルがなければ両値とも未設定の未署名版になります。WAA_DRAIN_FILE を設定してそのパスにファイルを作ると /api/create のみを拒否します。既存の部屋を終了させず、新しい部屋の受付を止められます。停止ファイルがある状態で起動した新プロセスは、ファイルが消えるまで配備検査用の静的配信と me だけを許可します。
