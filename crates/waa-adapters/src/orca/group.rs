@@ -1,4 +1,5 @@
 use super::*;
+use waa_identity::{GroupManifest, ManifestSyncOutcome, validate_manifest_update};
 use waa_policy::{GroupPolicyConfig, ProjectCollabConfig};
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn receive<R: ReasonTransport>(
@@ -84,7 +85,7 @@ pub(super) async fn receive<R: ReasonTransport>(
     };
     group_history.record(&incoming)?;
 
-    let group_cfg = match admit(
+    let (group_cfg, admitted_manifest) = match admit(
         mailbox,
         policy,
         &incoming,
@@ -96,7 +97,7 @@ pub(super) async fn receive<R: ReasonTransport>(
     )
     .await?
     {
-        Admission::Allowed(cfg) => cfg,
+        Admission::Allowed(cfg, manifest) => (cfg, manifest),
         Admission::Blocked(outcome) => {
             accept(journal, json!({"outcome":outcome}));
             report.blocked_or_denied += 1;
@@ -420,15 +421,9 @@ pub(super) async fn receive<R: ReasonTransport>(
             sanitized_task_brief,
             safe_summary,
         } => {
-            // Re-verify against the latest on-disk manifest before reserving/dispatching a worker
-            // so a member revoked or group paused by a later manifest_sync in the same batch is never dispatched.
-            if let Some(gate) = mailbox.identity_gate()
-                && let Ok(current_manifest) = gate.group_store().load(group_id)
-                && (current_manifest.paused
-                    || current_manifest.archived
-                    || current_manifest.is_revoked(peer_pubkey)
-                    || current_manifest.find_member(peer_pubkey).is_none())
-            {
+            // A failed recheck consumes the request just like revocation. Record a
+            // fixed outcome and ACK, so restoring authority cannot replay old work.
+            if !worker_still_allowed(mailbox, policy, &incoming, admitted_manifest.as_deref()) {
                 let mut entry = AuditEntry::new(
                     "group_worker_blocked_manifest_changed",
                     "blocked_sender_revoked_or_paused",
@@ -560,7 +555,7 @@ pub(super) async fn receive<R: ReasonTransport>(
 }
 
 enum Admission<'a> {
-    Allowed(&'a GroupPolicyConfig),
+    Allowed(&'a GroupPolicyConfig, Option<Box<GroupManifest>>),
     Blocked(&'static str),
     Stopped(&'static str, bool),
 }
@@ -640,8 +635,10 @@ async fn admit<'a, R: ReasonTransport>(
     }
 
     // 7. Anti-runaway guardrails (`group-guard.sqlite3`) + on-disk manifest pause/archive check.
-    if let Some(gate) = mailbox.identity_gate()
-        && let Ok(current_manifest) = gate.group_store().load(group_id)
+    let manifest = mailbox
+        .identity_gate()
+        .and_then(|gate| gate.group_store().load(group_id).ok());
+    if let Some(current_manifest) = &manifest
         && (current_manifest.paused || current_manifest.archived)
     {
         let reason = if current_manifest.archived {
@@ -663,7 +660,7 @@ async fn admit<'a, R: ReasonTransport>(
         body,
         group_cfg,
     )? {
-        GuardDecision::Allow { .. } => Ok(Admission::Allowed(group_cfg)),
+        GuardDecision::Allow { .. } => Ok(Admission::Allowed(group_cfg, manifest.map(Box::new))),
         GuardDecision::GroupPaused {
             reason,
             equivocation,
@@ -741,6 +738,65 @@ async fn admit<'a, R: ReasonTransport>(
             Ok(Admission::Blocked("rate_limited"))
         }
     }
+}
+
+// The original Action Gate grants the upper bound. Fresh state may only veto it.
+// Never repeat triage or adopt new worker settings after a model call.
+fn worker_still_allowed<R: ReasonTransport>(
+    mailbox: &AgentMailbox<R>,
+    policy: &PolicyConfig,
+    incoming: &GroupHistoryEntry,
+    admitted: Option<&GroupManifest>,
+) -> bool {
+    let (Some(gate), Some(admitted)) = (mailbox.identity_gate(), admitted) else {
+        return false;
+    };
+    let group_id = &incoming.group_id;
+    let Ok(fresh) = PolicyConfig::load(&policy.path) else {
+        return false;
+    };
+    let Some(group) = fresh.groups.get(group_id) else {
+        return false;
+    };
+    if fresh.mode != PolicyMode::ProjectCollab
+        || !group.enabled
+        || !group.allow_auto_worker
+        || fresh.state_dir != policy.state_dir
+        || fresh.project_collab != policy.project_collab
+        || Some(group) != policy.groups.get(group_id)
+    {
+        return false;
+    }
+
+    let Ok(network) = gate.network_id() else {
+        return false;
+    };
+    let eligible = |manifest: &GroupManifest| {
+        manifest.group_id == *group_id
+            && manifest.network_id == network
+            && manifest.group_epoch >= incoming.group_epoch
+            && !manifest.paused
+            && !manifest.archived
+            && [incoming.sender_pubkey.as_str(), gate.public_key()]
+                .into_iter()
+                .all(|key| {
+                    !manifest.is_revoked(key)
+                        && manifest.find_member(key).is_some_and(|m| m.role.can_post())
+                })
+    };
+    if !eligible(admitted) {
+        return false;
+    }
+    let Ok(current) = gate.group_store().load(group_id) else {
+        return false;
+    };
+    // A new member alone does not revoke a valid request. Reject rollback,
+    // equivocation, untrusted transitions and loss of either participant.
+    eligible(&current)
+        && matches!(
+            validate_manifest_update(admitted, &current),
+            ManifestSyncOutcome::AlreadyCurrent { .. } | ManifestSyncOutcome::Applied { .. }
+        )
 }
 
 enum Reservation {

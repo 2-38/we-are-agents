@@ -81,7 +81,7 @@ impl WorkerDispatchMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectCollabConfig {
     pub bot_name: String,
@@ -153,7 +153,7 @@ fn default_max_draft_prs_per_thread() -> u32 {
     2
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupPolicyConfig {
     #[serde(default)]

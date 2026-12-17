@@ -24,6 +24,8 @@ use waa_policy::{
 };
 
 struct MockLlm {
+    on_complete: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    calls: std::sync::atomic::AtomicUsize,
     response: Arc<Mutex<Value>>,
 }
 
@@ -31,6 +33,8 @@ impl MockLlm {
     fn new(response: Value) -> Self {
         Self {
             response: Arc::new(Mutex::new(response)),
+            on_complete: Mutex::new(None),
+            calls: Default::default(),
         }
     }
 
@@ -54,6 +58,11 @@ impl LlmDriver for MockLlm {
         _json_schema: &'a Value,
         _timeout: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Value, LlmDriverError>> + Send + 'a>> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(change) = self.on_complete.lock().unwrap().take() {
+            change();
+        }
         let val = self.response.lock().unwrap().clone();
         Box::pin(async move { Ok(val) })
     }
@@ -189,6 +198,52 @@ fn write_0600(path: &Path, text: &str) {
 
 #[test]
 fn project_collab_daemon_mcp_action_gate_preemption_checkpoint_and_manifest_sync() {
+    project_scenario(None);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DuringTriage {
+    Missing,
+    Invalid,
+    UnsafePermissions,
+    RemoveRepo,
+    Stale,
+    Paused,
+    Archived,
+    RevokeSender,
+    RevokeLocal,
+    ObserveOnly,
+    DisableWorker,
+    MissingPolicy,
+    EnableWorker,
+    Join,
+}
+
+#[test]
+fn worker_rechecks_both_members_and_owner_permission_after_triage() {
+    use DuringTriage::*;
+    for change in [
+        Missing,
+        Invalid,
+        UnsafePermissions,
+        RemoveRepo,
+        Stale,
+        Paused,
+        Archived,
+        RevokeSender,
+        RevokeLocal,
+        ObserveOnly,
+        DisableWorker,
+        MissingPolicy,
+        EnableWorker,
+        Join,
+    ] {
+        project_scenario(Some(change));
+    }
+}
+
+fn project_scenario(change: Option<DuringTriage>) {
+    use DuringTriage::*;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let tmp = tempfile::Builder::new()
         .prefix("waa-collab-e2e-")
@@ -225,6 +280,9 @@ owner_cooldown_secs = 0
 manifest_request_cooldown_secs = 1
 "#,
     );
+    if change == Some(EnableWorker) {
+        pol_txt = pol_txt.replace("allow_auto_worker = true", "allow_auto_worker = false");
+    }
     write_0600(&policy_path, &pol_txt);
     let check_out = run_policy_check(&policy_path).unwrap();
     assert_eq!(check_out["ok"], true);
@@ -388,16 +446,103 @@ manifest_request_cooldown_secs = 1
     let mut group_history = GroupHistoryStore::open(&policy.group_history_db_path()).unwrap();
     let audit = AuditLog::open(&policy.audit_log_path()).unwrap();
 
+    // The mock changes only the temporary signed roster or owner policy, after
+    // verification and before the single triage result is handed to the action gate.
+    let mut initial = m3.clone();
+    if let Some(case) = change {
+        let path = policy.groups_dir().join("grp_koujo.json");
+        let config = policy_path.clone();
+        let replacement = match case {
+            Stale => {
+                // Same active keys at both epochs. Only the version has rolled back.
+                initial = owner_gate.set_group_paused("grp_koujo", false).unwrap();
+                pbot_gate_init.group_store().save(&initial).unwrap();
+                Some(m3.clone())
+            }
+            Paused => Some(owner_gate.set_group_paused("grp_koujo", true).unwrap()),
+            Archived => Some(owner_gate.set_group_archived("grp_koujo", true).unwrap()),
+            RevokeSender => Some(
+                owner_gate
+                    .remove_group_member("grp_koujo", &fbot_info.public_key)
+                    .unwrap()
+                    .0,
+            ),
+            RevokeLocal => Some(
+                owner_gate
+                    .remove_group_member("grp_koujo", &pbot_info.public_key)
+                    .unwrap()
+                    .0,
+            ),
+            ObserveOnly => Some(
+                owner_gate
+                    .set_group_member_role("grp_koujo", &fbot_info.public_key, GroupRole::Observer)
+                    .unwrap(),
+            ),
+            Join => {
+                let other = initialize_identity(
+                    &root.join("extra"),
+                    "extra",
+                    "Extra",
+                    "Extra",
+                    Some(&reg_path),
+                )
+                .unwrap();
+                Some(
+                    owner_gate
+                        .add_group_member(
+                            "grp_koujo",
+                            GroupMember {
+                                public_key: other.public_key,
+                                address: "extra/bot@local".into(),
+                                owner_id: "extra".into(),
+                                owner_name: "Extra".into(),
+                                agent_name: "Extra".into(),
+                                role: GroupRole::Observer,
+                                label: None,
+                            },
+                        )
+                        .unwrap(),
+                )
+            }
+            _ => None,
+        };
+        let policy_text = pol_txt.clone();
+        *triage_llm.on_complete.lock().unwrap() = Some(Box::new(move || match case {
+            Missing => fs::remove_file(path).unwrap(),
+            UnsafePermissions => {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap()
+            }
+            RemoveRepo => write_0600(
+                &config,
+                &policy_text.replace("TSUQREA/koujo-koujo", "Example/other"),
+            ),
+            Invalid => write_0600(&path, "synthetic-invalid-manifest"),
+            MissingPolicy => fs::remove_file(config).unwrap(),
+            DisableWorker => write_0600(
+                &config,
+                &policy_text.replace("allow_auto_worker = true", "allow_auto_worker = false"),
+            ),
+            EnableWorker => write_0600(
+                &config,
+                &policy_text.replace("allow_auto_worker = false", "allow_auto_worker = true"),
+            ),
+            _ => fs::write(
+                path,
+                replacement.unwrap().to_canonical_pretty_json().unwrap(),
+            )
+            .unwrap(),
+        }));
+    }
     let (msg1_env, _, _) = fbot_gate
         .sign_group(&GroupSignParams {
             group_id: "grp_koujo",
-            group_epoch: 3,
+            group_epoch: initial.group_epoch,
             thread_id: "thr_csv",
             turn_seq: 1,
             kind: "message",
             sender: "furuta/orca-main@mac",
             recipient: "kan/orca-koujo@mbp",
-            participants: &m3.active_participants(),
+            participants: &initial.active_participants(),
             reply_to: None,
             wake: true,
             idempotency_key: "f-msg-1",
@@ -406,8 +551,8 @@ manifest_request_cooldown_secs = 1
         .unwrap();
     reason.push_inbox(json!({ "id": "r-1", "wake": true, "reply_to": null, "body": msg1_env }));
 
-    let tick1 = rt
-        .block_on(daemon_poll_once_with_collab(
+    let mut poll = || {
+        rt.block_on(daemon_poll_once_with_collab(
             &mailbox,
             &policy,
             &triage_llm,
@@ -421,7 +566,91 @@ manifest_request_cooldown_secs = 1
             &escalator,
             &dispatcher,
         ))
-        .unwrap();
+        .unwrap()
+    };
+
+    let tick1 = poll();
+    if let Some(case) = change {
+        let allowed = case == Join;
+        assert_eq!(tick1.auto_replied, usize::from(allowed), "{case:?}");
+        assert_eq!(
+            dispatcher.jobs.lock().unwrap().len(),
+            usize::from(allowed),
+            "{case:?}"
+        );
+        assert!(reason.take_sent().is_empty());
+        if !allowed {
+            assert!(
+                !policy.jobs_dir().exists()
+                    || fs::read_dir(policy.jobs_dir()).unwrap().next().is_none()
+            );
+        }
+        // Restore the synthetic sources so replay tests the journal, not signature failure.
+        write_0600(&policy_path, &pol_txt);
+        pbot_gate_init.group_store().save(&initial).unwrap();
+        assert_eq!(reason.state.lock().unwrap().acked, ["r-1"]);
+        reason.push_inbox(json!({ "id": "r-1", "wake": true, "reply_to": null, "body": msg1_env }));
+        assert_eq!(poll().processed, 0);
+        assert_eq!(reason.state.lock().unwrap().acked, ["r-1", "r-1"]);
+        assert_eq!(
+            triage_llm.calls.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            judge_llm.calls.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert_eq!(dispatcher.jobs.lock().unwrap().len(), usize::from(allowed));
+        assert_eq!(
+            journal.prepare_message("r-1", "waa-orca-").unwrap().1,
+            "accepted"
+        );
+        assert_eq!(
+            group_guard
+                .get_thread_state("grp_koujo", "thr_csv")
+                .unwrap()
+                .auto_rounds,
+            u32::from(allowed)
+        );
+        if !allowed {
+            assert!(matches!(
+                group_guard
+                    .try_reserve_worker_slot_at(
+                        "probe",
+                        "grp_koujo",
+                        "thr_csv",
+                        "test",
+                        1,
+                        1,
+                        1,
+                        600,
+                        waa_policy::group_guard::now_millis()
+                    )
+                    .unwrap(),
+                waa_policy::WorkerSlotDecision::Reserved { .. }
+            ));
+        }
+        if case == EnableWorker {
+            assert_eq!(tick1.escalated, 1);
+        } else if !allowed {
+            assert_eq!(tick1.blocked_or_denied, 1);
+            assert!(outbox.list_pending().unwrap().is_empty());
+            assert!(escalator.items.lock().unwrap().is_empty());
+            let audit =
+                run_audit_filtered(&policy_path, 50, Some("grp_koujo"), Some("thr_csv")).unwrap();
+            assert_eq!(
+                audit["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["event"] == "group_worker_blocked_manifest_changed")
+                    .count(),
+                1
+            );
+            assert!(!audit.to_string().contains("synthetic-invalid-manifest"));
+        }
+        return;
+    }
     assert_eq!(tick1.processed, 1);
     assert_eq!(tick1.auto_replied, 1);
     let jobs = dispatcher.jobs.lock().unwrap().clone();
