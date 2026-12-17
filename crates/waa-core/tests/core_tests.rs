@@ -225,6 +225,98 @@ fn prepare_network_hardens_config_and_enforces_relay_pinning() {
 }
 
 #[test]
+fn prepare_network_init_validates_every_relay_flag_and_keeps_flags_before_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+
+    // Repeated --relay / --relay= overrides with a different relay must be rejected.
+    let mismatch_cases: &[&[&str]] = &[
+        &[
+            "init",
+            "team",
+            "--relay",
+            "https://relay.internal",
+            "--relay",
+            "https://other.internal",
+        ],
+        &[
+            "init",
+            "team",
+            "--relay",
+            "https://relay.internal",
+            "--relay=https://other.internal",
+        ],
+        &[
+            "init",
+            "team",
+            "--relay=https://relay.internal",
+            "--relay=https://other.internal",
+        ],
+        &[
+            "init",
+            "team",
+            "--relay=https://relay.internal",
+            "--relay",
+            "https://other.internal",
+        ],
+        &["init", "team", "--relay=https://relay.internal", "--relay"],
+    ];
+    for case in mismatch_cases {
+        let args: Vec<String> = case.iter().map(|s| (*s).to_string()).collect();
+        let err = prepare_network(&state, "https://relay.internal", &args).unwrap_err();
+        assert!(
+            err.to_string().contains("Init relay must match"),
+            "expected relay mismatch for {case:?}, got: {err}"
+        );
+    }
+    assert!(!state.join("waa-relay.json").exists());
+
+    // Multiple matching --relay forms are accepted.
+    let matched = prepare_network(
+        &state,
+        "https://relay.internal",
+        &[
+            "init".to_string(),
+            "team".to_string(),
+            "--relay".to_string(),
+            "https://relay.internal".to_string(),
+            "--relay=https://relay.internal:443".to_string(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        matched,
+        vec![
+            "init",
+            "team",
+            "--relay",
+            "https://relay.internal",
+            "--relay=https://relay.internal:443",
+            "--no-setup",
+        ]
+    );
+
+    // Injected --relay and --no-setup must appear before `--` so they remain flags.
+    let with_sep = prepare_network(
+        &state,
+        "https://relay.internal",
+        &["init".to_string(), "--".to_string(), "team".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        with_sep,
+        vec![
+            "init",
+            "--relay",
+            "https://relay.internal/",
+            "--no-setup",
+            "--",
+            "team",
+        ]
+    );
+}
+
+#[test]
 fn private_and_isolated_env_block_proxy_bypass_and_agent_leakage() {
     let dir = tempfile::tempdir().unwrap();
     let priv_env = PrivateNetworkEnv::new(dir.path(), "https://relay.internal").unwrap();

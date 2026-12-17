@@ -201,29 +201,44 @@ pub fn prepare_network(
     }
 
     let mut command = arguments.to_vec();
+    let mut sep_pos = command
+        .iter()
+        .position(|a| a == "--")
+        .unwrap_or(command.len());
 
     if command[0] == "init" {
-        if let Some(at) = command.iter().position(|a| a == "--relay") {
-            let Some(val) = command.get(at + 1) else {
-                return Err(CoreError::validation(
-                    "Init relay must match the wrapper's --relay.",
-                ));
-            };
-            if relay_url(val).ok().as_deref() != Some(selected.as_str()) {
-                return Err(CoreError::validation(
-                    "Init relay must match the wrapper's --relay.",
-                ));
+        let mut saw_relay = false;
+        let mut idx = 1;
+        while idx < sep_pos {
+            let arg = &command[idx];
+            if arg == "--relay" {
+                saw_relay = true;
+                let Some(val) = command.get(idx + 1).filter(|_| idx + 1 < sep_pos) else {
+                    return Err(CoreError::validation(
+                        "Init relay must match the wrapper's --relay.",
+                    ));
+                };
+                if relay_url(val).ok().as_deref() != Some(selected.as_str()) {
+                    return Err(CoreError::validation(
+                        "Init relay must match the wrapper's --relay.",
+                    ));
+                }
+                idx += 2;
+                continue;
             }
-        } else if let Some(arg) = command.iter().find(|a| a.starts_with("--relay=")) {
-            let val = &arg["--relay=".len()..];
-            if relay_url(val).ok().as_deref() != Some(selected.as_str()) {
-                return Err(CoreError::validation(
-                    "Init relay must match the wrapper's --relay.",
-                ));
+            if let Some(val) = arg.strip_prefix("--relay=") {
+                saw_relay = true;
+                if relay_url(val).ok().as_deref() != Some(selected.as_str()) {
+                    return Err(CoreError::validation(
+                        "Init relay must match the wrapper's --relay.",
+                    ));
+                }
             }
-        } else {
-            command.push("--relay".to_string());
-            command.push(selected.clone());
+            idx += 1;
+        }
+        if !saw_relay {
+            command.splice(sep_pos..sep_pos, ["--relay".to_string(), selected.clone()]);
+            sep_pos += 2;
         }
     }
 
@@ -237,9 +252,10 @@ pub fn prepare_network(
         ));
     }
 
-    if matches!(command[0].as_str(), "init" | "join") && !command.iter().any(|a| a == "--no-setup")
+    if matches!(command[0].as_str(), "init" | "join")
+        && !command[..sep_pos].iter().any(|a| a == "--no-setup")
     {
-        command.push("--no-setup".to_string());
+        command.insert(sep_pos, "--no-setup".to_string());
     }
 
     create_dir_0700(state)?;
