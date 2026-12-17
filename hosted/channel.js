@@ -721,6 +721,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
     }
     await pc.setLocalDescription();
     if (!active(j, pc)) return;
+    const candidates = /^a=candidate:/m;
     if (pc.iceGatheringState !== "complete")
       await new Promise((resolve) => {
         const release = () => {
@@ -729,7 +730,12 @@ export function mountMedia(parent, signal, end, vpn = null) {
           delete j.release;
           resolve();
         };
-        const timer = setTimeout(release, 4000);
+        // We send only one description. Give a slow interface more time if
+        // the first budget expired with no route, within the 20s overall cap.
+        let timer = setTimeout(() => {
+          if (candidates.test(pc.localDescription.sdp)) release();
+          else timer = setTimeout(release, 4000);
+        }, 4000);
         j.release = release;
         pc.onicegatheringstatechange = () => {
           if (pc.iceGatheringState === "complete") release();
@@ -737,7 +743,6 @@ export function mountMedia(parent, signal, end, vpn = null) {
       });
     if (!active(j, pc)) return;
     // A single side with candidates can still support peer-reflexive discovery.
-    const candidates = /^a=candidate:/m;
     if (
       offer &&
       !candidates.test(offer) &&

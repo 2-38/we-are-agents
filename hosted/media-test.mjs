@@ -85,9 +85,21 @@ for (const vpn of [false, true])
           // Record requested servers, but never contact external services in CI.
           window.servers = [];
           window.RTCPeerConnection = class extends RTCPeerConnection {
+            async setLocalDescription(...args) {
+              await super.setLocalDescription(...args);
+              if (!window.slowRoute) return;
+              this.delayed = true;
+              setTimeout(() => {
+                this.delayed = false;
+                this.dispatchEvent(new Event("icegatheringstatechange"));
+              }, 4500);
+            }
+            get iceGatheringState() {
+              return this.delayed ? "gathering" : super.iceGatheringState;
+            }
             get localDescription() {
               const desc = super.localDescription;
-              if (!desc || !window.noRoute) return desc;
+              if (!desc || (!this.delayed && !window.noRoute)) return desc;
               return { sdp: desc.sdp.replace(/^a=candidate:.*\r?\n/gm, "") };
             }
             constructor(config) {
@@ -243,7 +255,19 @@ for (const vpn of [false, true])
         large.length,
       );
       if (!vpn) {
-        for (const p of pages) await p.evaluate(() => (window.noRoute = true));
+        for (const p of pages)
+          await p.evaluate(() => (window.slowRoute = true));
+        await select({ ...sample, name: "slow.png" });
+        await b.getByText(/受信申請/).waitFor();
+        await b.locator("input[type=checkbox]").first().check();
+        await b.getByText("保存先を選んで受信").click();
+        await b.getByText(/保存完了/).waitFor({ timeout: 19000 });
+        await a.getByText(/送信完了/).waitFor();
+        for (const p of pages)
+          await p.evaluate(() => {
+            window.slowRoute = false;
+            window.noRoute = true;
+          });
         await select(sample);
         await b.getByText(/受信申請/).waitFor();
         await b.locator("input[type=checkbox]").first().check();

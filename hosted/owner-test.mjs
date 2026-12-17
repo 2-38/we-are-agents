@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { register, issue, authenticator } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
-import { identity, encode } from "./channel.js";
+import { identity, encode, watchCipher } from "./channel.js";
 const origin = "http://localhost:18476";
 const nav = (p, id) => p.click('nav a[href="#' + id + '"]');
 test(
@@ -98,6 +98,91 @@ test(
     });
     await second.click("#login");
     await second.waitForSelector("#watch");
+    // The original tab has a valid, delayed response. Releasing it after
+    // another browser revokes the device must never repaint its contents.
+    await owner.selectOption("#role", "local");
+    await owner.evaluate(() => {
+      const fetchOriginal = window.fetch;
+      let blocked = true;
+      window.fetch = async (...args) => {
+        const r = await fetchOriginal(...args);
+        if (blocked && args[0] === "/api/watch" && r.ok) {
+          const { states } = await r.clone().json();
+          if (states.some((x) => x?.packets.length)) {
+            blocked = false;
+            await new Promise((resolve) => (window.releaseWatch = resolve));
+          }
+        }
+        return r;
+      };
+      window.reappeared = false;
+      new MutationObserver(() => {
+        if (document.querySelector("#feed").textContent.includes("取消済み"))
+          window.reappeared = true;
+      }).observe(document.querySelector("#feed"), {
+        subtree: true,
+        childList: true,
+      });
+    });
+    await owner.click("#issue");
+    await owner.waitForSelector("#deviceCode:not(:empty)");
+    const [localCode, localKey] = (
+      await owner.textContent("#deviceCode")
+    ).split(".");
+    const localCipher = await watchCipher(localKey);
+    const localPacket = {
+      device: localCode,
+      ...(await localCipher.seal({
+        name: "テスト",
+        text: "取消済み",
+        sent: false,
+        at: Date.now(),
+      })),
+    };
+    await nav(owner, "watch");
+    await allow(anon, "mirror", localPacket);
+    await owner.waitForFunction(() => !!window.releaseWatch);
+    const visibility = (hidden) =>
+      owner.evaluate((hidden) => {
+        Object.defineProperty(document, "hidden", {
+          value: hidden,
+          configurable: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    await visibility(true);
+    await allow(second, "disconnect", {});
+    await visibility(false);
+    await owner.evaluate(() => window.releaseWatch());
+    await delay(600);
+    assert.equal(await owner.evaluate(() => window.reappeared), false);
+    await reject(anon, "mirror", localPacket);
+    // A still-authorized one-shot message survives a visibility change exactly once.
+    await nav(owner, "devices");
+    await owner.click("#issue");
+    await owner.waitForSelector("#deviceCode:not(:empty)");
+    const [oneCode, oneKey] = (await owner.textContent("#deviceCode")).split(
+      ".",
+    );
+    const onePacket = {
+      device: oneCode,
+      ...(await (
+        await watchCipher(oneKey)
+      ).seal({
+        name: "テスト",
+        text: "有効な発言",
+        sent: true,
+        at: Date.now(),
+      })),
+    };
+    await nav(owner, "watch");
+    await allow(anon, "mirror", onePacket);
+    await owner.waitForSelector("#feed strong");
+    await visibility(true);
+    await visibility(false);
+    await owner.waitForSelector("#feed strong");
+    await reject(anon, "mirror", onePacket);
+    assert.equal(await owner.locator("#feed strong").count(), 1);
     const old = await allow(owner, "device", { role: "local", watch: true });
     const packet = { device: old.code, n: 1, box: "a".repeat(80) };
     await reject(anon, "create", { ...data, device: old.code });
@@ -122,8 +207,31 @@ test(
     await second.waitForSelector("#logins button", { state: "detached" });
     await reject(owner, "permissions", {});
     await reject(anon, "mirror", packet);
-    await second.click("#logoutAll");
-    await second.waitForSelector("#entry");
+    await owner.waitForSelector("#feed:empty", { state: "attached" });
+    assert.ok(!(await owner.textContent("body")).includes("有効な発言"));
+    // A third browser uses the same synthetic passkey to sign out everywhere.
+    const third = await browser.newPage();
+    third.setDefaultTimeout(6000);
+    await third.goto(origin);
+    const thirdKey = await authenticator(third);
+    const renewed = await otherKey.cdp.send("WebAuthn.getCredentials", {
+      authenticatorId: otherKey.authenticatorId,
+    });
+    await thirdKey.cdp.send("WebAuthn.addCredential", {
+      authenticatorId: thirdKey.authenticatorId,
+      credential: renewed.credentials[0],
+    });
+    await third.click("#login");
+    await third.waitForSelector("#watch");
+    await nav(third, "devices");
+    third.on("dialog", (d) => d.accept());
+    const pendingDevice = await issue(second, "create");
+    await third.click("#logoutAll");
+    await third.waitForSelector("#entry");
+    await reject(third, "permissions", {});
+    await reject(anon, "create", { ...data, device: pendingDevice });
+    await third.close();
+
     await reject(second, "permissions", {});
     await guide.context().close();
     await second.close();

@@ -95,8 +95,12 @@ addEventListener("pagehide", () => {
   lockHistory();
   resetSaving();
 });
+let viewRevision = 0,
+  awaitingLogin = false;
 document.addEventListener("visibilitychange", () => {
+  viewRevision++;
   if (document.hidden) {
+    awaitingLogin = !!login;
     lockHistory();
     deviceGeneration++;
     // The user may switch to a terminal before entering the check digits.
@@ -111,16 +115,21 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 async function resumeView() {
-  const current = login;
+  const current = login,
+    revision = viewRevision;
   const me = await api("me").catch(() => ({}));
-  if (login !== current || document.hidden) return;
+  if (login !== current || document.hidden || revision !== viewRevision) return;
   if (me.login !== current) {
     clearAccount();
     return location.replace("/");
   }
+  awaitingLogin = false;
   if (panel === "devices") run(permissions)();
   if (mirrors.size) resumeWatch();
-  else drawWatch();
+  else {
+    needsRedraw = false;
+    drawWatch();
+  }
 }
 $("keep").onchange = () => {
   if (!$("keep").checked) return resetSaving();
@@ -242,6 +251,8 @@ function clearDevices() {
 }
 function clearAccount() {
   generation++;
+  awaitingLogin = false;
+  needsRedraw = false;
   clearTimeout(expiration);
   const previous = login;
   login = scope = undefined;
@@ -538,7 +549,13 @@ function drawWatch() {
     $("roomBar").hidden = true;
     $("watch").classList.remove("reading", "populated");
   };
-  if (!login || panel !== "watch" || document.hidden) {
+  if (
+    !login ||
+    panel !== "watch" ||
+    document.hidden ||
+    awaitingLogin ||
+    (needsRedraw && mirrors.size)
+  ) {
     clear();
     return;
   }
@@ -681,6 +698,7 @@ function resumeWatch() {
       monitor = 0;
       return;
     }
+    const revision = viewRevision;
     const streams = Array.from(mirrors, ([handle, d]) => ({
       handle,
       seen: d.seen,
@@ -712,7 +730,14 @@ function resumeWatch() {
           removeMirror(handle);
         }
       }
-      if (!document.hidden && (changed || needsRedraw)) {
+      // A response issued before the tab was hidden can contain a one-shot
+      // frame. Keep it in memory but revalidate all handles before drawing.
+      if (
+        revision === viewRevision &&
+        !document.hidden &&
+        !awaitingLogin &&
+        (changed || needsRedraw)
+      ) {
         needsRedraw = false;
         drawWatch();
       }
