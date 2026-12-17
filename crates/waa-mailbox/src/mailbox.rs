@@ -355,7 +355,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .state
             .lock()
             .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
-        self.call_locked(&mut guard, op, args, None)
+        self.call_locked(&mut guard, op, args, None, None)
     }
 
     /// Only called by the owner terminal. Never map this option from bridge arguments.
@@ -386,7 +386,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         let directory;
         let machine = match (op, expected_machine) {
             ("send_message", None) => {
-                directory = self.call_locked(&mut guard, "list_team", &Map::new(), None)?;
+                directory = self.call_locked(&mut guard, "list_team", &Map::new(), None, None)?;
                 directory["machine"]
                     .as_str()
                     .ok_or_else(|| MailboxError::msg("No local machine"))?
@@ -405,7 +405,22 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             "waa-owner-watch-v1:{challenge}:{}",
             hex::encode(Sha256::digest(machine.as_bytes()))
         );
-        self.call_locked(&mut guard, op, args, Some(&key))
+        self.call_locked(&mut guard, op, args, Some(&key), None)
+    }
+
+    /// One owner-approved submission. A negative result before IPC is safe to
+    /// distinguish from a lost response. Never re-register and replay a send.
+    pub fn owner_send_once(
+        &self,
+        args: &Map<String, Value>,
+        attempted: &mut bool,
+    ) -> Result<Value, MailboxError> {
+        *attempted = false;
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
+        self.call_locked(&mut guard, "send_message", args, None, Some(attempted))
     }
 
     fn call_locked(
@@ -414,6 +429,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         op: &str,
         args: &Map<String, Value>,
         watch_key: Option<&str>,
+        owner_attempt: Option<&mut bool>,
     ) -> Result<Value, MailboxError> {
         let allowed_keys: &[&str] = match op {
             "poll" | "identity" | "list_team" => &[],
@@ -718,7 +734,12 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 req.insert("files".to_string(), Value::Array(Vec::new()));
                 req.insert("idempotency_key".to_string(), Value::from(final_key));
 
-                let result = self.request_checked_locked(state, "send", req)?;
+                let result = if let Some(attempted) = owner_attempt {
+                    *attempted = true;
+                    state.reason.request("send", req)?
+                } else {
+                    self.request_checked_locked(state, "send", req)?
+                };
                 // A failed optional local write must never cause a second send.
                 if let Some((path, envelope)) = archive {
                     crate::sent_history::record(

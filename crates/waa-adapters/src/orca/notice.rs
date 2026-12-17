@@ -21,14 +21,16 @@ pub(super) fn target_hash(policy: &PolicyConfig, binding: &str, key: &str) -> Op
     ))
 }
 
-async fn cli(executable: &Path, action: &str, target: &str) -> Option<Value> {
+// Only spawn failure proves the command never ran. Once spawned, even an
+// immediate nonzero exit can follow a committed operation.
+async fn cli(executable: &Path, action: &str, target: &str) -> std::io::Result<Option<Value>> {
     let mut cmd = Command::new(executable);
     match action {
         "chats" => cmd.args(["bot", "chats", "--bot", target]),
         "show" => cmd.args(["agent", "show", target]),
         "send" => cmd.args(["agent", "send", target, TEXT]),
         "wait" => cmd.args(["agent", "wait", target, "--timeout", "1"]),
-        _ => return None,
+        _ => return Ok(None),
     };
     // Never inherit remote routing, provider secrets or this worker's session.
     cmd.args(["--environment", "local", "--json"])
@@ -42,15 +44,19 @@ async fn cli(executable: &Path, action: &str, target: &str) -> Option<Value> {
             cmd.env(key, value);
         }
     }
-    let output = tokio::time::timeout(Duration::from_secs(10), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    let child = cmd.stdout(Stdio::piped()).spawn()?;
+    let Ok(Ok(output)) =
+        tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await
+    else {
+        return Ok(None);
+    };
     if action != "wait" && !output.status.success() {
-        return None;
+        return Ok(None);
     }
-    let result: Value = serde_json::from_slice(&output.stdout).ok()?;
-    (result["ok"] == true).then(|| result["result"].clone())
+    Ok(serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .filter(|value| value["ok"] == true)
+        .map(|value| value["result"].clone()))
 }
 
 pub(super) struct Delivery {
@@ -105,16 +111,17 @@ impl Delivery {
             if uuid::Uuid::parse_str(&request).is_err() {
                 continue;
             }
-            let Some(result) = cli(executable, "wait", &request).await else {
+            let Ok(Some(result)) = cli(executable, "wait", &request).await else {
                 continue;
             };
             let outcome = match result["status"].as_str() {
                 Some("done") if result["outcome"] == "success" => "answered",
+                Some("done") if result["outcome"].is_null() => "unproven",
                 Some("done" | "refused" | "fenced") => "failed",
                 Some("unproven") => "unproven",
                 _ => continue,
             };
-            outbox.record_turn(&request, outcome)?;
+            outbox.record_turn(&hash, &request, outcome)?;
             audit.record(&AuditEntry::new("local_chat_turn", outcome))?;
         }
         // Probe an unavailable Bot slowly. After an active turn, flush its backlog promptly.
@@ -136,7 +143,7 @@ impl Delivery {
         ) else {
             return Ok(());
         };
-        let Some(list) = cli(executable, "chats", bot).await else {
+        let Ok(Some(list)) = cli(executable, "chats", bot).await else {
             return Ok(());
         };
         let Some(chats) = list["chats"].as_array() else {
@@ -153,7 +160,7 @@ impl Delivery {
             return Ok(());
         }
 
-        let Some(chat) = cli(executable, "show", target).await else {
+        let Ok(Some(chat)) = cli(executable, "show", target).await else {
             return Ok(());
         };
         let Some(places) = chat["places"].as_array() else {
@@ -193,14 +200,22 @@ impl Delivery {
         if claimed.is_empty() {
             return Ok(());
         }
-        let request = cli(executable, "send", target).await.and_then(|r| {
+        let Ok(response) = cli(executable, "send", target).await else {
+            outbox.record_chat_unstarted(&claimed)?;
+            audit.record(&AuditEntry::new("local_chat_notice", "unstarted"))?;
+            return Ok(());
+        };
+        let request = response.and_then(|r| {
             if r["status"] != "accepted"
                 || r["receipt"]["orcaSessionId"].as_str() != target.strip_prefix("orca_session_id:")
             {
                 return None;
             }
             let id = r["receipt"]["requestId"].as_str()?;
-            uuid::Uuid::parse_str(id).ok().map(|_| id.to_owned())
+            uuid::Uuid::parse_str(id)
+                .ok()
+                .filter(|u| !u.is_nil() && u.to_string() == id)
+                .map(|_| id.to_owned())
         });
         if let Some(id) = &request {
             outbox.record_chat_acceptance(&claimed, id)?;
@@ -293,7 +308,7 @@ dir=$(dirname "$0")
 id=00000000-0000-4000-8000-000000000001
 case "$2" in
 chats) echo '{"ok":true,"result":{"bot":"Synthetic","chats":[{"id":"00000000-0000-4000-8000-000000000001","home":false}]}}';;
-show) echo '{"ok":true,"result":{"orcaSessionId":"00000000-0000-4000-8000-000000000001","kind":"chat","places":[{"kind":"chat","orcaSessionId":"00000000-0000-4000-8000-000000000001","state":"working"}]}}';;
+show) if test -e "$dir/unstarted"; then chmod 600 "$0"; fi; echo '{"ok":true,"result":{"orcaSessionId":"00000000-0000-4000-8000-000000000001","kind":"chat","places":[{"kind":"chat","orcaSessionId":"00000000-0000-4000-8000-000000000001","state":"working"}]}}';;
 send) test "$*" = "agent send orca_session_id:$id WAA に本人の確認待ちがあります。 --environment local --json"
 echo 1 >> "$dir/calls"
 test ! -e "$dir/crash"
@@ -325,12 +340,29 @@ esac
         assert_eq!(db.pending_notice_states().unwrap()[&third], "answered");
         db.mark_rejected(&second, None).unwrap();
         assert_eq!(db.list_pending().unwrap().len(), 2);
+        let unstarted = enqueue(&mut db, "unstarted");
+        fs::write(root.join("unstarted"), "").unwrap();
+        delivery.drain(&policy_path).await.unwrap();
+        assert_eq!(db.pending_notice_states().unwrap()[&unstarted], "unstarted");
+        fs::remove_file(root.join("unstarted")).unwrap();
+        fs::set_permissions(&delivery.executable, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("crash"), "").unwrap();
         let fourth = enqueue(&mut db, "fourth");
         delivery.drain(&policy_path).await.unwrap();
         delivery.drain(&policy_path).await.unwrap();
         assert_eq!(db.pending_notice_states().unwrap()[&fourth], "uncertain");
         db.claim_for_sending(&fourth).unwrap();
+        assert_eq!(
+            db.unconfirmed_dm_times(&hash, &own.public_key, "elsewhere")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            db.unconfirmed_dm_times("different", &own.public_key, "elsewhere")
+                .unwrap()
+                .is_empty()
+        );
         let fifth = enqueue(&mut db, "fifth");
         delivery.drain(&policy_path).await.unwrap();
         assert_eq!(db.pending_notice_states().unwrap()[&fifth], "ready");

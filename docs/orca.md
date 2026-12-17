@@ -87,6 +87,7 @@ The daemon coalesces ready items into a single fixed message, `WAA に本人の�
 | Notice state | Owner action |
 | --- | --- |
 | ready | Waiting for the configured local chat or a previous turn. Restore the same chat, CLI and matching configuration. |
+| unstarted | The fixed notification command could not start. Review the item directly. Check the CLI before future notices. |
 | accepted | Orca accepted the fixed notice. The daemon persists the private request ID and resumes agent wait after restart. More arrivals remain separate pending rows and share a subsequent notice. |
 | answered | The associated turn ended successfully. Review each pending item separately. |
 | uncertain, unproven or failed | Check the selected chat and audit locally. Never issue another fresh send for an ambiguous request. Resolve the pending items individually. An uncertain submission holds further notices until the owner resolves that batch. |
@@ -134,6 +135,15 @@ Use `waa orca direct --dir <private-pair-directory>` **only with an already prov
 * The trusted local connection manager owns the directory (0700) and files (0600). It supplies `binding.json`, `policy.toml`, and `target.json` with the pinned `owner`, `key` (registered peer public key), `network`, `address` (base session address), `machine` and `label`. It writes a fresh UUID to `active` on connection, removes it on stop and leaves `disabled` on revocation. Never distribute this directory or place it in a shared project. A changed connection invalidates the old prompt.
 * Choose a pending number to reverify and display that single signed quotation. Enter holds it, `reject` declines it and `reply` starts a human-written reply. Use `new` for a new message independently of any pending item. Only enter non-sensitive single-line text. Check the destination and text, then type the fresh confirmation shown on the terminal. Each console expires after five minutes. Static DLP, the approval outbox and the audit log apply. Bot notification carries only a fixed reminder.
 * If an operation stops after submission, check the other endpoint before starting a new message. Transport acceptance does not imply delivery, review or approval. This console provides no automatic retries. Stopping a connection cannot recall messages already accepted by the transport.
+
+#### Offline pair diagnostics
+
+Run `waa orca direct-status --dir "$PAIR"` for a dedicated pair with its outbox at `owner/outbox.sqlite3`. For a different layout add `--database "$OUTBOX"` using the same pair’s private outbox. The command opens SQLite read-only, needs no network or Bot, and emits counts only. It does not load policy, check connectivity or verify current membership. A missing, locked or inaccessible store can make the check fail. Treat that as unknown.
+
+* `pending` counts unresolved incoming rows across the dedicated store, including old destinations. The notice counts above describe those rows. `unknown` includes missing or unscoped records. The active owner console filters by the current peer and destination, so its list may be shorter.
+* `submitted` counts stored send receipts. `unsent` counts unfinished owner-created drafts with no dispatch claim. These counts are cumulative. They say nothing about peer approval.
+* `send_unknown` includes in-flight submissions, interrupted claims, legacy pending markers and historical sends without usable receipts. Wait for active operations to finish and check again. The active console shows scoped unresolved submission times and distinguishes new messages from replies. Compare with the other owner before composing anything further. Never delete a marker, reset a claim or replay a message to test delivery.
+* Only one direct console per directory can hold a prompt. An interrupted local status-file replacement can resume from the saved approval. Notification attempts with uncertain outcomes stay held. No diagnostic command starts a receiver or retries a send.
 
 #### Optional offline draft for one received message
 

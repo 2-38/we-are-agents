@@ -160,6 +160,11 @@ pub struct EscalationPayload {
 
 /// Transport trait for Mode E2 webhook / Mode E1 local-pull escalation (injectable in tests).
 pub trait EscalationTransport: Send + Sync {
+    /// Only an idempotent local status replacement can safely resume after a crash.
+    fn replaces_local_status(&self) -> bool {
+        false
+    }
+
     fn escalate<'a>(
         &'a self,
         payload: &'a EscalationPayload,
@@ -232,6 +237,10 @@ impl LocalPullEscalator {
 }
 
 impl EscalationTransport for LocalPullEscalator {
+    fn replaces_local_status(&self) -> bool {
+        true
+    }
+
     fn escalate<'a>(
         &'a self,
         payload: &'a EscalationPayload,
@@ -243,8 +252,7 @@ impl EscalationTransport for LocalPullEscalator {
             atomic_write(&self.status_file, &bytes, 0o600)
                 .map_err(|_| OrcaError::fatal("Cannot write local escalation status file"))?;
             eprintln!(
-                "waa orca [local_pull_only]: pending approval {} from {} (tier={}); run `waa orca pending` / `waa orca approve {}`.",
-                payload.approval_id, payload.sender_label, payload.tier, payload.approval_id
+                "waa orca [local_pull_only]: review pending approvals in the owner terminal."
             );
             Ok(())
         })
@@ -1071,10 +1079,15 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             ack_single(mailbox, msg_id);
             continue;
         }
-        // Only a preparing row can reach here. No escalation was attempted yet.
+        // A local status replacement may have been interrupted. A change of
+        // destination must never forward a saved card to another escalation channel.
+        let notice_target = notice::target_hash(policy, journal.binding_digest(), peer_pubkey);
+        let resume_local = notice_target.is_some() && escalator.replaces_local_status();
         if let Some(saved) = outbox.inbound_draft(&operation_id)? {
             if saved.status == waa_policy::OutboxStatus::PendingApproval
                 && saved.peer_pubkey == peer_pubkey
+                && outbox.notice_matches(&saved.approval_id, notice_target.as_deref())?
+                && (notice_target.is_none() || escalator.replaces_local_status())
                 && !policy.resolve_peer(peer_pubkey).tier.is_deny()
             {
                 let card = EscalationPayload {
@@ -1094,7 +1107,9 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                     judge_verdict: saved.judge_verdict,
                     judge_reason_ja: "確認待ちです。".to_string(),
                 };
-                journal.finish(&operation_id, "submitted", None)?;
+                if !resume_local {
+                    journal.finish(&operation_id, "submitted", None)?;
+                }
                 escalator.escalate(&card).await?;
                 report.escalated += 1;
             }
@@ -1103,7 +1118,6 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             ack_single(mailbox, msg_id);
             continue;
         }
-        let notice_target = notice::target_hash(policy, journal.binding_digest(), peer_pubkey);
         let dm_started = Instant::now();
         let dm_link = if telemetry.is_some() {
             detect_transport_link(mailbox, sender_addr)
@@ -1338,10 +1352,19 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                             judge_reason_ja: reason_ja,
                         };
 
-                        journal.finish(&operation_id, "submitted", None)?;
+                        if !resume_local {
+                            journal.finish(&operation_id, "submitted", None)?;
+                        }
                         let esc_res = escalator.escalate(&escalation).await;
-                        let mut entry = AuditEntry::new("outbound_pending_approval", "escalated")
-                            .with_body_hash(&draft_text);
+                        let mut entry = AuditEntry::new(
+                            "outbound_pending_approval",
+                            if esc_res.is_ok() {
+                                "escalated"
+                            } else {
+                                "error"
+                            },
+                        )
+                        .with_body_hash(&draft_text);
                         entry.peer_pubkey = Some(peer_pubkey.to_string());
                         entry.peer_label = Some(resolved_peer.label.clone());
                         entry.tier = Some(resolved_peer.tier.as_str().to_string());
@@ -1366,7 +1389,9 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                                 report.escalated += 1;
                             }
                             Err(err) => {
-                                journal.finish(&operation_id, "unknown", None)?;
+                                if !resume_local {
+                                    journal.finish(&operation_id, "unknown", None)?;
+                                }
                                 return Err(err);
                             }
                         }
@@ -1408,10 +1433,19 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                     judge_reason_ja: record.judge_reason_ja.clone(),
                 };
 
-                journal.finish(&operation_id, "submitted", None)?;
+                if !resume_local {
+                    journal.finish(&operation_id, "submitted", None)?;
+                }
                 let esc_res = escalator.escalate(&escalation).await;
-                let mut entry =
-                    AuditEntry::new("inbound_needs_owner", "escalated").with_body_hash(body);
+                let mut entry = AuditEntry::new(
+                    "inbound_needs_owner",
+                    if esc_res.is_ok() {
+                        "escalated"
+                    } else {
+                        "error"
+                    },
+                )
+                .with_body_hash(body);
                 entry.peer_pubkey = Some(peer_pubkey.to_string());
                 entry.peer_label = Some(resolved_peer.label.clone());
                 entry.tier = Some(resolved_peer.tier.as_str().to_string());
@@ -1433,7 +1467,9 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                         report.escalated += 1;
                     }
                     Err(err) => {
-                        journal.finish(&operation_id, "unknown", None)?;
+                        if !resume_local {
+                            journal.finish(&operation_id, "unknown", None)?;
+                        }
                         if let Some(ref tc) = telemetry {
                             let mut ev = TelemetryEvent::new(
                                 TelemetryComponent::OrcaDaemon,
@@ -3870,6 +3906,24 @@ where
         )));
     }
 
+    if policy.escalation.chat_only && record.group_id.is_none() {
+        // Old direct clients restored ambiguous sends to pending. Also guard
+        // the general TTY approval route against replay of those rows.
+        let parent = policy
+            .path
+            .parent()
+            .ok_or_else(|| OrcaError::fatal("Missing policy directory"))?;
+        let marker = parent.join(format!(
+            "sent-{}",
+            waa_policy::sha256_hex(approval_id.as_bytes())
+        ));
+        if marker.try_exists().unwrap_or(true) {
+            return Err(OrcaError::fatal(
+                "Previous submission unconfirmed. Do not retry.",
+            ));
+        }
+    }
+
     let final_body = override_body
         .or(record.draft_body.as_deref())
         .map(str::trim)
@@ -3914,6 +3968,7 @@ where
         record.idempotency_key.clone()
     };
 
+    let mut attempted = false;
     let send_res: Result<Vec<String>, OrcaError> = if let Some(ref gid) = record.group_id {
         (|| -> Result<Vec<String>, OrcaError> {
             let gate = mailbox.identity_gate().ok_or_else(|| {
@@ -3980,23 +4035,36 @@ where
             }
             send_args.insert("wake".into(), Value::Bool(record.wake));
 
-            let sent = mailbox.call("send_message", &send_args)?;
-            Ok(sent
-                .get("ids")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
+            let sent = mailbox.owner_send_once(&send_args, &mut attempted)?;
+            let ids = sent["ids"]
+                .as_array()
+                .filter(|ids| !ids.is_empty())
+                .ok_or_else(|| OrcaError::recoverable("Missing send receipt. Do not retry."))?;
+            ids.iter()
+                .map(|v| {
+                    v.as_str()
+                        .filter(|id| waa_core::validation::is_valid_message_id(id))
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            OrcaError::recoverable("Invalid send receipt. Do not retry.")
+                        })
                 })
-                .unwrap_or_default())
+                .collect()
         })()
     };
 
     let sent_ids = match send_res {
         Ok(ids) => ids,
         Err(err) => {
-            let _ = outbox.revert_sending_to_pending(approval_id);
+            // The transport may have committed a DM before losing its response.
+            // Preserve the durable claim across restarts and other approval clients.
+            if record.group_id.is_some() || !attempted {
+                outbox.revert_sending_to_pending(approval_id)?;
+            } else {
+                return Err(OrcaError::recoverable(
+                    "DM submission unconfirmed. Check with the recipient before any new send.",
+                ));
+            }
             return Err(err);
         }
     };

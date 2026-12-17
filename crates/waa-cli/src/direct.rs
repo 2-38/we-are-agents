@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, BufRead, IsTerminal, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 use waa_adapters::orca;
@@ -82,7 +82,8 @@ fn config(dir: &Path) -> Result<(Target, String, String, String)> {
         md.is_dir()
             && md.mode() & 0o077 == 0
             && md.uid() == unsafe { libc::geteuid() }
-            && !dir.join("disabled").try_exists()?,
+            && !dir.join("disabled").try_exists()?
+            && !dir.join("revoked.toml").try_exists()?,
     )?;
     let read = |file: &str| read_owner_file(&dir.join(file), true, 65536, "private direct channel");
     let target: Target = serde_json::from_str(&read("target.json")?)?;
@@ -102,11 +103,31 @@ fn config(dir: &Path) -> Result<(Target, String, String, String)> {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod draft;
 
+fn legacy_claim(dir: &Path, id: &str) -> std::path::PathBuf {
+    dir.join(format!("sent-{}", waa_policy::sha256_hex(id.as_bytes())))
+}
+
+fn console_lock(dir: &Path) -> Result<fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(dir)?;
+    // SAFETY: the directory descriptor stays open until this guard drops.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        eprintln!("この組の端末を他で開いていないか確認してください。送信なし。");
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(file)
+}
+
+mod status;
+pub(crate) use status::summary;
+
 pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
     require(!draft_only || cfg!(all(target_os = "linux", target_arch = "x86_64")))?;
     require(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal())?;
     let dir = dir.canonicalize()?;
     let initial = config(&dir)?;
+    // Serialize the entire prompt, including new messages with independent IDs.
+    let _console = console_lock(&dir)?;
     let t = &initial.0;
     let path = dir.join("policy.toml");
     let p = PolicyConfig::load(&path)?;
@@ -148,15 +169,38 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
     check()?;
     let hash = orca::direct_notice_scope(&b, "direct", &p, &t.key).ok_or("scope")?;
     let mut out = OutboxStore::open(&p.outbox_db_path())?;
-    let pending = out.pending_metadata(Some(&hash), |k| k == t.key)?;
+    let mut pending = Vec::new();
+    let states = out.pending_notice_states()?;
+    for (id, time) in out.pending_metadata(Some(&hash), |k| k == t.key)? {
+        if legacy_claim(&dir, &id).try_exists()? {
+            println!("旧版の送信結果不明（受付日時 {time:?}）。再送せず、相手と照合してください。");
+        } else {
+            pending.push((id, time));
+        }
+    }
+    for (time, reply) in out.unconfirmed_dm_times(&hash, &t.key, &t.address)? {
+        println!(
+            "{} 処理中または結果不明 {time:?}。再送せず、相手と照合してください。",
+            if reply { "返信" } else { "新規" }
+        );
+    }
     let audit = AuditLog::open(&p.audit_log_path())?;
     println!(
         "相手 {:?}。本人確認待ち {} 件。本文はこの専用端末だけに表示します。",
         t.label,
         pending.len()
     );
-    for (index, (_, time)) in pending.iter().enumerate() {
-        println!("{}  {time:?}", index + 1);
+    for (index, (id, time)) in pending.iter().enumerate() {
+        let notice = match states.get(id).map(String::as_str) {
+            Some("ready") => "待機",
+            Some("unstarted") => "未起動",
+            Some("accepted") => "受付のみ",
+            Some("answered") => "処理成功",
+            Some("failed") => "処理失敗",
+            Some("uncertain") => "結果不明",
+            _ => "未確認",
+        };
+        println!("{}  {time:?}  固定通知 {notice}", index + 1);
     }
     let choice = line(if draft_only {
         "手元で下書きを試す1件の番号、終了は Enter"
@@ -173,6 +217,10 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
         let n = choice.parse::<usize>()?.checked_sub(1).ok_or("index")?;
         let id = &pending.get(n).ok_or("index")?.0;
         let item = out.get(id)?.ok_or("approval")?;
+        if legacy_claim(&dir, id).try_exists()? {
+            println!("旧版の送信結果が不明です。再送せず相手と照合してください。");
+            return Ok(());
+        }
         require(
             item.group_id.is_none()
                 && item.peer_pubkey == t.key
@@ -280,14 +328,8 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
             .approval_id
         }
     };
-    // No automatic retry after an uncertain submission, even if the adapter restored pending.
-    let claim = dir.join(format!("sent-{}", waa_policy::sha256_hex(id.as_bytes())));
-    fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(claim)?
-        .sync_all()?;
+    // Older clients used a separate marker and could restore an ambiguous send to pending.
+    require(!legacy_claim(&dir, &id).try_exists()?)?;
     audit.record(&AuditEntry::new("owner_direct", "submitting").with_body_hash(&body))?;
     let result = orca::approve_outbox_item(
         &id,
@@ -302,10 +344,22 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
                 && r.peer_pubkey == t.key
                 && r.recipient == t.address
                 && r.group_id.is_none()
+                && r.tier == peer.tier.as_str()
                 && check().is_ok()
         },
-    )?;
-    require(result["approved"] == true)?;
+    );
+    if !matches!(result, Ok(ref value) if value["approved"] == true) {
+        match out.get(&id)?.ok_or("approval")?.status {
+            waa_policy::OutboxStatus::PendingApproval => {
+                println!("送信前に中止しました。未送信です。")
+            }
+            waa_policy::OutboxStatus::ApprovedSent => {
+                println!("送信受付記録あり。再送しないでください。")
+            }
+            _ => println!("送信結果未確認。再送せず、相手と照合してください。"),
+        }
+        return Err("submission stopped".into());
+    }
     println!("送信受付。相手の受信・承認は未確認です。");
     Ok(())
 }

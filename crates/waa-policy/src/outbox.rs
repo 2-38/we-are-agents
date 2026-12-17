@@ -295,6 +295,31 @@ impl OutboxStore {
         }
     }
 
+    /// Owner console only. Scope replies to the original notice and new sends
+    /// to owner-created drafts in the same dedicated outbox.
+    pub fn unconfirmed_dm_times(
+        &self,
+        target: &str,
+        peer: &str,
+        recipient: &str,
+    ) -> Result<Vec<(String, bool)>, PolicyError> {
+        let mut stmt=self.db.prepare("SELECT o.updated_at,o.reply_to IS NOT NULL
+            FROM outbox o LEFT JOIN chat_notices n USING(approval_id)
+            WHERE o.group_id IS NULL AND o.status='sending' AND o.peer_pubkey=?2 AND o.recipient=?3
+            AND (n.target_hash=?1 OR (n.approval_id IS NULL AND o.reply_to IS NULL AND o.idempotency_key GLOB 'owner-*'))
+            ORDER BY o.updated_at").map_err(|_| PolicyError::storage("Cannot prepare submission status"))?;
+        stmt.query_map(params![target, peer, recipient], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .and_then(|rows| rows.collect())
+        .map_err(|_| PolicyError::storage("Cannot read submission status"))
+    }
+
+    pub fn notice_matches(&self, id: &str, target: Option<&str>) -> Result<bool, PolicyError> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM chat_notices WHERE approval_id=?1 AND target_hash IS ?2)",params![id,target],|r|r.get(0))
+            .map_err(|_|PolicyError::storage("Cannot check notice destination"))
+    }
+
     pub fn pending_notice_states(
         &self,
     ) -> Result<std::collections::BTreeMap<String, String>, PolicyError> {
@@ -417,11 +442,24 @@ impl OutboxStore {
             .map_err(|_| PolicyError::storage("Cannot query chat receipts"))
     }
 
-    pub fn record_turn(&self, request: &str, status: &str) -> Result<(), PolicyError> {
+    pub fn record_chat_unstarted(&mut self, ids: &[String]) -> Result<(), PolicyError> {
+        let tx = self
+            .db
+            .transaction()
+            .map_err(|_| PolicyError::storage("Cannot begin chat update"))?;
+        for id in ids {
+            tx.execute("UPDATE chat_notices SET status='unstarted' WHERE approval_id=?1 AND status='uncertain'",[id])
+              .map_err(|_|PolicyError::storage("Cannot record chat launch failure"))?;
+        }
+        tx.commit()
+            .map_err(|_| PolicyError::storage("Cannot commit chat update"))
+    }
+
+    pub fn record_turn(&self, hash: &str, request: &str, status: &str) -> Result<(), PolicyError> {
         self.db
             .execute(
-                "UPDATE chat_notices SET status=?2 WHERE request_id=?1 AND status='accepted'",
-                params![request, status],
+                "UPDATE chat_notices SET status=?2 WHERE request_id=?1 AND target_hash=?3 AND status='accepted'",
+                params![request, status, hash],
             )
             .map_err(|_| PolicyError::storage("Cannot record chat outcome"))?;
         Ok(())

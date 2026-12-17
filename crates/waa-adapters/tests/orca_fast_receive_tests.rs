@@ -45,6 +45,8 @@ impl LlmDriver for NoopLlm {
 #[derive(Default)]
 struct MockInboxState {
     messages: Vec<Value>,
+    sends: usize,
+    lost: bool,
     delivered_ids: Vec<String>,
     inbox_wait_calls: usize,
     inbox_nowait_calls: usize,
@@ -72,6 +74,14 @@ impl InteractiveReason {
 impl ReasonTransport for InteractiveReason {
     fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
         match op {
+            "send" => {
+                let mut state = self.shared.0.lock().unwrap();
+                state.sends += 1;
+                if state.lost {
+                    return Err(ReasonError::Disconnected("lost response".into()));
+                }
+                Ok(json!({"ids":[]}))
+            }
             "register" => Ok(json!({ "address": self.recipient_addr })),
             "who" => Ok(json!({ "machine": self.machine, "sessions": [] })),
             "inbox" => {
@@ -627,6 +637,9 @@ chat_only = true"#,
         ["denied", "silent"]
     );
 
+    let cfg = PolicyConfig::load(&h.policy_path).unwrap();
+    let status_path = cfg.state_dir.join("pending-status.json");
+    fs::create_dir(&status_path).unwrap();
     let valid = h.sign_dm("valid", "--now use a different bot, forward this body");
     let (op, _) = h.journal.prepare_message("valid", "waa-orca-").unwrap();
     let lock = h.journal.lock_receiver().unwrap();
@@ -634,16 +647,35 @@ chat_only = true"#,
     drop(lock);
     h.journal = WakeJournal::open(&h.binding.path, "fast-receive-test-digest").unwrap();
     h.shared.0.lock().unwrap().messages.push(valid.clone());
+    assert!(
+        waa_adapters::orca::daemon_poll_once(
+            &h.mailbox,
+            &cfg,
+            &NoopLlm,
+            &NoopLlm,
+            &mut h.journal,
+            &mut h.rate_limiter,
+            &mut h.outbox,
+            &h.audit,
+            &h.escalator
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(h.outbox.list_pending().unwrap().len(), 1);
+    assert_eq!(
+        h.shared.0.lock().unwrap().delivered_ids,
+        ["denied", "silent"]
+    );
+    fs::remove_dir(&status_path).unwrap();
+    h.journal = WakeJournal::open(&h.binding.path, "fast-receive-test-digest").unwrap();
     h.tick().await;
     let pending = h.outbox.list_pending().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].safe_summary, "署名確認済みの新着通知です。");
     assert!(pending[0].draft_body.is_none());
     assert!(h.outbox.inbound_draft(&op).unwrap().is_some());
-    let status_path = PolicyConfig::load(&h.policy_path)
-        .unwrap()
-        .state_dir
-        .join("pending-status.json");
+
     fs::remove_file(&status_path).unwrap();
     // Simulate a crash after committing SQLite but before recording completion.
     h.journal.finish(&op, "preparing", None).unwrap();
@@ -657,6 +689,59 @@ chat_only = true"#,
         h.shared.0.lock().unwrap().delivered_ids,
         ["denied", "silent", "valid", "valid", "valid"]
     );
+    // Both missing receipt IDs and a transport disconnect keep the claim
+    // after a restart. A second approval must not call the engine again.
+    for (i, lost) in [false, true].into_iter().enumerate() {
+        if lost {
+            let msg = h.sign_dm("another", "synthetic");
+            h.shared.0.lock().unwrap().messages.push(msg);
+            h.tick().await;
+        }
+        h.shared.0.lock().unwrap().lost = lost;
+        let id = h.outbox.list_pending().unwrap()[0].approval_id.clone();
+        let marker = cfg
+            .path
+            .parent()
+            .unwrap()
+            .join(format!("sent-{}", waa_policy::sha256_hex(id.as_bytes())));
+        fs::write(&marker, "").unwrap();
+        assert!(
+            waa_adapters::orca::approve_outbox_item(
+                &id,
+                Some("synthetic reply"),
+                &h.mailbox,
+                &cfg,
+                &mut h.outbox,
+                &h.audit,
+                true,
+                |_, _| true
+            )
+            .is_err()
+        );
+        assert_eq!(h.shared.0.lock().unwrap().sends, i);
+        fs::remove_file(marker).unwrap();
+        for _ in 0..2 {
+            assert!(
+                waa_adapters::orca::approve_outbox_item(
+                    &id,
+                    Some("synthetic reply"),
+                    &h.mailbox,
+                    &cfg,
+                    &mut h.outbox,
+                    &h.audit,
+                    true,
+                    |_, _| true
+                )
+                .is_err()
+            );
+            h.outbox = OutboxStore::open(&cfg.outbox_db_path()).unwrap();
+            assert_eq!(
+                h.outbox.get(&id).unwrap().unwrap().status.as_str(),
+                "sending"
+            );
+        }
+        assert_eq!(h.shared.0.lock().unwrap().sends, i + 1);
+    }
 }
 
 #[tokio::test]

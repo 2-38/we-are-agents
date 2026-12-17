@@ -1,6 +1,7 @@
 //! Explicit, owner-only suggestion. There is deliberately no send path here.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     fs::File,
     io::{Read, Seek},

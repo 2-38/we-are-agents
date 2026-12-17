@@ -341,6 +341,14 @@ enum UpdateCommands {
 
 #[derive(Debug, Subcommand)]
 enum OrcaCommands {
+    /// Count DM and notice states offline in a dedicated pair. No message content or IDs.
+    DirectStatus {
+        #[arg(long)]
+        dir: PathBuf,
+        /// Explicit outbox location (defaults to owner/outbox.sqlite3 under --dir).
+        #[arg(long)]
+        database: Option<PathBuf>,
+    },
     /// Review one verified DM or write a new one on an owner-only, pinned pair.
     Direct {
         /// Suggest one local, unsent reply on supported Linux hosts. Requires pinned offline files.
@@ -1042,6 +1050,13 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
         Commands::Orca { command } => match command {
+            OrcaCommands::DirectStatus { dir, database } => {
+                let value = direct::summary(&dir, database.as_deref()).map_err(|_| {
+                    "Direct status unavailable. Check storage and registration.".to_string()
+                })?;
+                println!("{value}");
+                Ok(0)
+            }
             OrcaCommands::Direct { dir, draft_only } => {
                 direct::run(&dir, draft_only).map_err(|_| {
                     if draft_only { return "下書きを中止しました。対応環境、期限と許可を確認するか手入力してください。送信はありません。".to_string(); }
