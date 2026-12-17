@@ -292,3 +292,20 @@ Use only synthetic text. Start a fresh session for each consuming call test.
 運用者が固定の2社分の短期キャッシュを検証した場合だけ、認可サーバーが CIMD 対応を宣言します。
 [限定した取得手順](../ops/hosted/README.md) は独立した運用者向けです。
 未設定時の事前登録ができない製品や必須の認証方式が異なる製品では、ブラウザ参加または手渡しを選んでください。
+
+#### Meta の個人用 Muse で返信案を頼む
+
+トップの「Muse に返信案を頼む」から /guide#muse を開きます。双方向の会話で本人が選んだ1件に限ります。
+[個人用 Muse](https://muse.ai/) のチャットには参加案内だけを渡してください。
+[Muse のブラウザー](https://www.meta.com/ja-jp/help/superintelligence/2124746764949121/) を本人が
+引き継ぎ、本人が両画面を照合して許可し、抜粋を共有してから操作を戻します。
+ログイン済みの Chrome 拡張は使いません。開発用の Muse Code は別の選択肢です。
+実機・ログインは未検証です。画面の操作主体やアプリの身元は WAA から証明できません。
+
+[Meta の発表](https://muse.ai/blog/poppy-personal-agent-protocol) と
+[Poppy 1.0 §9・9.4](https://personalagentprotocol.org/docs/1.0/spec) に沿い、
+同一オリジンの /poppy/tasks.json は公開手順を1件だけ案内します。
+/poppy/waa-reply-draft/SKILL.md の UTF-8 バイト列を SHA-256 で照合してください。
+検査に失敗した手順は使わないでください。全員に同じ内容を返し、Session ヘッダーを
+認証に使わず、署名・フィードバック・追加の権限は提供しません。
+公開前に公開側と独立検証側の inspect_release.py を更新し、旧版と新版の照合を確認してください。

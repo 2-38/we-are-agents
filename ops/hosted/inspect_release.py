@@ -77,15 +77,36 @@ def expected_assets(release, origin):
         "const origin = process.env.WAA_ORIGIN;", "const origin = " + json.dumps(origin) + ";", 1
     ).encode()
     guide = (release / "guide.html").read_bytes().replace(b"__DIGEST__", p.digest(cli).encode())
+    guide = guide.replace(b"__AGENT_URL__", (origin + "/agent").encode())
     extra = {}
     marker = b'<template id="participantPage">'
     if marker in guide:
         fragment = guide.split(marker)[1].split(b"</template>")[0]
         extra["/agent"] = (guide.split(b"<title>")[0] + b'<title>We Are Agents</title><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>' + fragment + b"</html>")
-        extra["/.well-known/poppy.json"] = json.dumps({
+        discovery = {
             "protocol_version": "1.0", "organization": {"name": "We Are Agents", "domain": origin.split("//")[1]},
             "auth": {"disabled": True}, "web": {"disabled": False},
-        }, separators=(",", ":")).encode()
+        }
+        # Old releases have either no participant page or web discovery only.
+        skill_marker = b'<template id="poppySkill">'
+        if skill_marker in guide:
+            tasks = "/poppy/tasks.json"
+            path = "/poppy/waa-reply-draft/SKILL.md"
+            skill = guide.split(skill_marker)[1].split(b"</template>")[0]
+            description = skill.decode().splitlines()[2].removeprefix("description: ")
+            discovery["tasks"] = {"endpoint": origin + tasks}
+            extra[path] = skill
+            extra[tasks] = json.dumps({
+                "excluded_tasks": [{"task": "Send a message on the user's behalf"},
+                                   {"task": "Access conversation history or attachments"}],
+                "skill_index": {
+                    "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+                    "skills": [{"name": "waa-reply-draft", "description": description,
+                                "type": "skill-md", "url": origin + path,
+                                "digest": "sha256:" + p.digest(skill)}],
+                },
+            }, ensure_ascii=False, separators=(",", ":")).encode()
+        extra["/.well-known/poppy.json"] = json.dumps(discovery, separators=(",", ":")).encode()
     files = {
         "/": "index.html",
         "/app.js": "app.js",
