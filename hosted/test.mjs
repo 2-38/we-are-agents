@@ -1,3 +1,4 @@
+import { probe } from "./probe.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -123,6 +124,17 @@ test("isolated hosted service", async (t) => {
   await page.click("#end");
   await guest.getByText("最初に戻る").waitFor();
   await verifyMcp(t, page);
+  await probe(browser, origin);
+  assert.equal(
+    (
+      await page.request.post(origin + "/api/endprobe", {
+        headers: { Origin: origin },
+        data: {},
+      })
+    ).status(),
+    400,
+  );
+  assert.equal(await page.locator("#keys div").count(), 1);
 });
 import { identity, channel, encode, ticketHash } from "./channel.js";
 async function verifyRooms(page) {

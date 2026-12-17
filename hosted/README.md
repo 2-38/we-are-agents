@@ -85,3 +85,13 @@ test "$(sqlite3 "$backup" 'pragma integrity_check')" = ok
 ```
 
 復元は外部公開を止めて systemctl stop waa-hosted を実行し、既存の /var/lib/waa-hosted を WAL 含め別名で退避します。新しい同名ディレクトリを所有者・グループ waa-hosted、0700 で作り、検証済みバックアップを service.sqlite として同所有者、0600 で配置します。元の監査鍵、Origin と失効状態を確認してから再起動します。更新時も先にバックアップし、停止中に /opt/waa-hosted を新しい展開先と入れ替え、unit を再適用してください。監査鍵の再作成は不要です。
+
+## 公開後の仮想認証器テスト
+
+この版のサーバーを配備後、検証端末のソースディレクトリで npm ci --ignore-scripts と npx --no-install playwright install chromium を実行します。公開経路を検証する場合だけ明示的に次を実行してください。
+
+```sh
+WAA_ORIGIN=https://weareagents.2-38.com node probe.mjs
+```
+
+既存プロファイルと分離した Chromium の仮想認証器で、検証専用の登録、ログアウト、再ログイン、削除、削除済みパスキーの拒否を確認します。通常登録には切り替えません。検証登録は Bot 作成や参加者としての認証には使えません。削除 API は対象 ID を受け取らず、作成時に専用テーブルへ記録された検証アカウント自身の直近のログインだけを許可します。中断時は15分後の定期処理で検証用アカウントと鍵を削除します。監査記録は通常どおり残ります。

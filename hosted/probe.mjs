@@ -1,0 +1,82 @@
+import { chromium } from "playwright";
+import { pathToFileURL } from "node:url";
+export async function probe(browser, origin) {
+  const page = await browser.newPage();
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "usb",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    await page.goto(origin);
+    if (page.url() !== origin + "/") throw Error();
+    await page.evaluate(async () => {
+      const post = async (action, data = {}) => {
+        const response = await fetch("/api/" + action, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(data),
+        });
+        if (!response.ok) throw Error();
+        return response.json();
+      };
+      const auth = async (mode) => {
+        const { id, options } = await post("begin", { mode });
+        const start =
+          mode === "probe"
+            ? SimpleWebAuthnBrowser.startRegistration
+            : SimpleWebAuthnBrowser.startAuthentication;
+        const response = await start({ optionsJSON: options });
+        await post("finish", { id, response });
+        if ((await post("me")).probe !== true) throw Error();
+      };
+      try {
+        await auth("probe");
+        await post("logout");
+        await auth("login");
+      } finally {
+        if ((await post("me")).probe === true) await post("endprobe");
+      }
+      if ((await post("me")).name) throw Error();
+      const { id, options } = await post("begin", { mode: "login" });
+      const response = await SimpleWebAuthnBrowser.startAuthentication({
+        optionsJSON: options,
+      });
+      let rejected = false;
+      try {
+        await post("finish", { id, response });
+      } catch {
+        rejected = true;
+      }
+      if (!rejected) throw Error();
+    });
+  } finally {
+    await page.close();
+  }
+}
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const origin = process.env.WAA_ORIGIN;
+  if (!origin?.startsWith("https://") || new URL(origin).origin !== origin)
+    throw Error("Set WAA_ORIGIN to the HTTPS origin");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    await probe(browser, origin);
+    console.log(
+      "PASS: verification-only registration, login, cleanup and revocation",
+    );
+  } catch {
+    console.error(
+      "Probe failed. Check deployment version. Temporary keys expire in 15 minutes.",
+    );
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+}
