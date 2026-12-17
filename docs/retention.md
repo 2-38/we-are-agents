@@ -49,7 +49,7 @@ ExecStart=/usr/bin/python3 -B /opt/waa/integrations/storage/retention.py /srv/wa
 
 TMPDIR と SQLITE_TMPDIR は M/state に固定されます。暗号化 swap または swap 無効、コアダンプ無効を確認します。マウント中の同一 UID・root、ファイルサイズや更新時刻、削除・巻き戻し・ファイル丸ごとの置換は保護範囲外です。暗号文のブロック認証は完全な改ざん検知台帳ではありません。
 
-- 個別送信は [viewer の手順](../integrations/viewer/README.md) で選択します。個別受信の保管が必要な場合、対象の direct に received を追加し、`python3 -B "$R/integrations/storage/capture.py" "$C" "$M" state/config.json` を初回および定期的に実行します。署名・台帳を照合した対象だけを保存します。初回取り込み前に上流から消えた行、保留・承認対象、未設定の相手は取得できません。元 DB の時刻（ミリ秒）を使用します。
+- 個別送信は [viewer の手順](viewer.md) で選択します。個別受信の保管が必要な場合、対象の direct に received を追加し、`python3 -B "$R/integrations/storage/capture.py" "$C" "$M" state/config.json` を初回および定期的に実行します。署名・台帳を照合した対象だけを保存します。初回取り込み前に上流から消えた行、保留・承認対象、未設定の相手は取得できません。元 DB の時刻（ミリ秒）を使用します。
 - 以下を対象ファイルごとに日次タイマーで実行します。既定は件数確認のみ。削除権限を別途得てから `prune --apply groups ...` のように指定します。種別は groups、sent、received、audit、outbox、collector。UTC の実行時刻から180×86400秒を引いた境界を含めて保持し、それより古い対象を次の実行で消します。collector の長期設定を使う場合は代わりに同じ日数で waa telemetry prune を使います。監査は新バージョンの writer とロックを共有し、破損行があれば置換せず失敗します。旧 writer は停止が必要です。
 
 ```sh

@@ -1,60 +1,40 @@
+"""Python reference reader kept for integrations/storage/capture.py.
+
+The viewer itself is the Rust crate crates/waa-viewer (`waa viewer serve`); its tests,
+including golden parity with this module, live there.
+"""
 import base64
 import hashlib
-import http.client
 import json
 import os
 import sqlite3
 import tempfile
-import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
 
-from archive import create
 from history import history, readonly
-from viewer import Server, issue
 
 
-class ViewerTest(unittest.TestCase):
+def create(scope):
+    """The sent-archive schema of `waa viewer archive` (waa_mailbox::sent_history::create)."""
+    fields = ("binding", "session", "adapter", "network", "local_key", "local", "peer")
+    os.close(os.open(scope["sent"], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    with closing(sqlite3.connect(scope["sent"])) as db:
+        db.executescript("""
+            CREATE TABLE scope(binding TEXT,session TEXT,adapter TEXT,network TEXT,
+                               public_key TEXT,sender TEXT,recipient TEXT);
+            CREATE TABLE sent(id TEXT PRIMARY KEY,envelope TEXT NOT NULL,sent_at INTEGER NOT NULL);
+        """)
+        db.execute("INSERT INTO scope VALUES (?,?,?,?,?,?,?)", [scope[k] for k in fields])
+        db.commit()
+
+
+class HistoryTest(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.root = Path(root.name).resolve()
-
-    def test_auth_and_routes(self):
-        code = self.root / "login"
-        server = Server({"port": 0}, code)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-
-        def request(path, status, body="", token="", method="POST", **extra):
-            headers = {"X-WAA-Viewer": "1", "Authorization": "Bearer " + token, **extra}
-            with closing(http.client.HTTPConnection(server.host)) as conn:
-                conn.request(method, path, body, headers)
-                res = conn.getresponse()
-                self.assertEqual(res.status, status)
-                self.assertIn("no-store", res.getheader("Cache-Control"))
-                self.assertIn("frame-ancestors 'none'", res.getheader("Content-Security-Policy"))
-                return res.read()
-
-        request("/", 200, method="GET")
-        request("/../history.py", 404, method="GET")
-        request("/history", 401)
-        request("/history", 403, Host="example.invalid")
-        request("/login", 403, Origin="https://example.invalid")
-        request("/login", 403, **{"X-WAA-Viewer": ""})
-        old = issue(code)
-        os.utime(code, (1, 1))
-        request("/login", 401, old)
-        new = issue(code)
-        token = json.loads(request("/login", 200, new))
-        request("/login", 401, new)
-        payload = json.loads(request("/history", 200, token=token))
-        self.assertEqual(payload["rooms"], [])
-        request("/history", 204, token=token, **{"X-Revision": payload["revision"]})
-        request("/logout", 204, token=token)
-        request("/history", 401, token=token)
 
     def test_group_scope_and_readonly(self):
         db = self.root / "groups"

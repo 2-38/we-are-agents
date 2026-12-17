@@ -1,0 +1,448 @@
+{
+ "config": {
+  "groups": "groups.sqlite3",
+  "group_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "names": {
+   "ops": "運用",
+   "unused": "未使用"
+  },
+  "direct": [
+   {
+    "name": "アリス",
+    "network": "net-α",
+    "local": "me",
+    "peer": "alice",
+    "peer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+    "ledger": "alice.ledger.sqlite3",
+    "inbox": "alice.inbox.sqlite3",
+    "received": "alice.received.sqlite3",
+    "sent": "alice.sent.sqlite3",
+    "local_key": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "self_name": "わたし",
+    "binding": "/binding.json",
+    "session": "session",
+    "adapter": "pi"
+   },
+   {
+    "name": "ボブ",
+    "network": "net-β",
+    "local": "me",
+    "peer": "bob",
+    "peer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+    "ledger": "bob.ledger.sqlite3",
+    "inbox": "bob.inbox.sqlite3"
+   },
+   {
+    "name": "キャロル",
+    "network": "net-β",
+    "local": "me",
+    "peer": "carol",
+    "peer_key": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+    "ledger": "bob.ledger.sqlite3",
+    "inbox": "bob.inbox.sqlite3"
+   }
+  ]
+ },
+ "history": [
+  {
+   "id": "3983ecc976145017220c634d",
+   "name": "運用",
+   "subtitle": "グループ · main",
+   "messages": [
+    {
+     "time": 1772472600000,
+     "author": "fd814e0fbad0ddc1f17b8318",
+     "label": "Bob 🛠",
+     "mine": false,
+     "body": "deploy ✅ \"quoted\" \\ backslash"
+    },
+    {
+     "time": 1772472600000,
+     "author": "97ec317750aabc0d6f03bd2c",
+     "label": "me",
+     "mine": true,
+     "body": "同じ時刻と turn_seq は rowid 順"
+    }
+   ]
+  },
+  {
+   "id": "afd542d5832c5238dc463f3a",
+   "name": "制作チーム",
+   "subtitle": "グループ · デザイン🎨",
+   "messages": [
+    {
+     "time": 1772323200000,
+     "author": "97ec317750aabc0d6f03bd2c",
+     "label": "わたし",
+     "mine": true,
+     "body": "ロゴ案を共有します 🎨"
+    },
+    {
+     "time": 1772323200250,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "<script>alert(1)</script> は文字列のまま"
+    },
+    {
+     "time": 1772323200250,
+     "author": "fd814e0fbad0ddc1f17b8318",
+     "label": "参加者",
+     "mine": false,
+     "body": "空のラベル"
+    },
+    {
+     "time": 1772323201000,
+     "author": "fd814e0fbad0ddc1f17b8318",
+     "label": "参加者",
+     "mine": false,
+     "body": "NULL のラベル"
+    },
+    {
+     "time": 1772323201000,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "同じ時刻 (+09:00)"
+    }
+   ]
+  },
+  {
+   "id": "de2bf0704fcd0faabaa1efc5",
+   "name": "制作チーム",
+   "subtitle": "グループ · 進行",
+   "messages": [
+    {
+     "time": 1772323199999,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "別スレッド\n改行あり"
+    }
+   ]
+  },
+  {
+   "id": "f46eb0e72c5ec87c49e41963",
+   "name": "🚀launch",
+   "subtitle": "グループ · t",
+   "messages": [
+    {
+     "time": 1768467600123,
+     "author": "182dce6723596312d319bf19",
+     "label": "キャロル",
+     "mine": false,
+     "body": "小文字 t の区切り"
+    },
+    {
+     "time": 1768471200500,
+     "author": "182dce6723596312d319bf19",
+     "label": "キャロル",
+     "mine": false,
+     "body": "  行区切りと  DEL"
+    }
+   ]
+  },
+  {
+   "id": "70fc0c011de4aebe6b7a5d5b",
+   "name": "ボブ",
+   "subtitle": "個別 · 検証済みの受信のみ",
+   "messages": [
+    {
+     "time": 1768471200500,
+     "author": "fd814e0fbad0ddc1f17b8318",
+     "label": "ボブ",
+     "mine": false,
+     "body": "受信のみのスコープ"
+    }
+   ]
+  },
+  {
+   "id": "50d1d932e314bdcea915ef5b",
+   "name": "アリス",
+   "subtitle": "個別 · 保存済みの送受信",
+   "messages": [
+    {
+     "time": 1767225600500,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "保存済みの受信"
+    },
+    {
+     "time": 1767225601000,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "こんにちは 👋"
+    },
+    {
+     "time": 1767225601500,
+     "author": "97ec317750aabc0d6f03bd2c",
+     "label": "わたし",
+     "mine": true,
+     "body": "送信 1"
+    },
+    {
+     "time": 1767225602000,
+     "author": "97ec317750aabc0d6f03bd2c",
+     "label": "わたし",
+     "mine": true,
+     "body": "REAL の送信時刻"
+    },
+    {
+     "time": 1767225602500.5,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "REAL の sent_at"
+    },
+    {
+     "time": 1767225603000,
+     "author": "a69694e2bba796500dcba2f2",
+     "label": "アリス",
+     "mine": false,
+     "body": "絵文字 🧪 と \"引用\""
+    },
+    {
+     "time": 1767225604000,
+     "author": "97ec317750aabc0d6f03bd2c",
+     "label": "わたし",
+     "mine": true,
+     "body": "最後のメッセージ"
+    }
+   ]
+  }
+ ],
+ "digests": [
+  {
+   "fields": [
+    "net-α",
+    "me",
+    "alice",
+    "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+   ],
+   "digest": "50d1d932e314bdcea915ef5b"
+  },
+  {
+   "fields": [
+    "制作チーム",
+    "デザイン🎨"
+   ],
+   "digest": "afd542d5832c5238dc463f3a"
+  },
+  {
+   "fields": [
+    "🚀launch",
+    "t"
+   ],
+   "digest": "f46eb0e72c5ec87c49e41963"
+  },
+  {
+   "fields": [
+    ""
+   ],
+   "digest": "055539df4a0b804c58caf46c"
+  },
+  {
+   "fields": [],
+   "digest": "4f53cda18c2baa0c0354bb5f"
+  },
+  {
+   "fields": [
+    "\u0000\u001f ퟿￿"
+   ],
+   "digest": "ebc0b8cc9696e0db0a499961"
+  },
+  {
+   "fields": [
+    "\"quoted\" \\ back/slash"
+   ],
+   "digest": "f73b571e90f0030ad1ce51ac"
+  },
+  {
+   "fields": [
+    "é",
+    "😀",
+    "𝄞"
+   ],
+   "digest": "e80174fa35a5c03646e8e09a"
+  },
+  {
+   "fields": [
+    "tab\tnewline\ncr\r",
+    "\b\f"
+   ],
+   "digest": "e7e7f2a286fc7b14665e2893"
+  }
+ ],
+ "canonical": [
+  {
+   "payload": {
+    "version": 1,
+    "public_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+    "network_id": "net-α",
+    "sender": "alice",
+    "recipient": "me",
+    "nonce": "n",
+    "body": "こんにちは 👋"
+   },
+   "json": "{\"body\":\"こんにちは 👋\",\"network_id\":\"net-α\",\"nonce\":\"n\",\"public_key\":\"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394\",\"recipient\":\"me\",\"sender\":\"alice\",\"version\":1}"
+  },
+  {
+   "payload": {
+    "b": [
+     1,
+     -2,
+     0,
+     true,
+     false,
+     null,
+     "x"
+    ],
+    "a": {
+     "z": "\u0000\u001f ",
+     "y": "\"\\/"
+    },
+    "": 1,
+    "😀": 2,
+    "é": 3,
+    "Z": 4,
+    "a1": 5,
+    "": 6
+   },
+   "json": "{\"\":6,\"Z\":4,\"a\":{\"y\":\"\\\"\\\\/\",\"z\":\"\\u0000\\u001f \"},\"a1\":5,\"b\":[1,-2,0,true,false,null,\"x\"],\"é\":3,\"\":1,\"😀\":2}"
+  },
+  {
+   "payload": {
+    "body": "<script>&'</script>",
+    "nested": {
+     "deep": {
+      "list": [
+       {
+        "k": "v"
+       },
+       []
+      ]
+     }
+    },
+    "max": 9223372036854775807,
+    "min": -9223372036854775808
+   },
+   "json": "{\"body\":\"<script>&'</script>\",\"max\":9223372036854775807,\"min\":-9223372036854775808,\"nested\":{\"deep\":{\"list\":[{\"k\":\"v\"},[]]}}}"
+  }
+ ],
+ "timestamps": [
+  {
+   "text": "2026-01-01T00:00:00Z",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01t00:00:00Z",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01 00:00:00Z",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01T00:00:00.5Z",
+   "ms": 1767225600500
+  },
+  {
+   "text": "2026-01-01T00:00:00,5Z",
+   "ms": 1767225600500
+  },
+  {
+   "text": "2026-01-01T00:00:00.1234567Z",
+   "ms": 1767225600123
+  },
+  {
+   "text": "2026-01-01T09:00:00+09:00",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2025-12-31T15:00:00-09:00",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01T00:00:00+23:59",
+   "ms": 1767139260000
+  },
+  {
+   "text": "2024-02-29T00:00:00Z",
+   "ms": 1709164800000
+  },
+  {
+   "text": "0001-01-01T00:00:00Z",
+   "ms": -62135596800000
+  },
+  {
+   "text": "9999-12-31T23:59:59.999999Z",
+   "ms": 253402300800000
+  },
+  {
+   "text": "1969-12-31T23:59:59.999Z",
+   "ms": -1
+  },
+  {
+   "text": "1970-01-01T00:00:00.0005Z",
+   "ms": 0
+  },
+  {
+   "text": "1969-12-31T23:59:59.9995Z",
+   "ms": 0
+  },
+  {
+   "text": "2026-01-01T00:00:00.Z",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01T09:00:00+0900",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01T09:00:00+09",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01T00:00Z",
+   "ms": 1767225600000
+  },
+  {
+   "text": "2026-01-01T00:00:00+09:00:30",
+   "ms": 1767193170000
+  },
+  {
+   "text": "2026-01-01T00:00:00",
+   "ms": null
+  },
+  {
+   "text": "2026-01-01",
+   "ms": null
+  },
+  {
+   "text": "2026-01-01T00:00:00z",
+   "ms": null
+  },
+  {
+   "text": "2026-02-29T00:00:00Z",
+   "ms": null
+  },
+  {
+   "text": "2026-01-01T24:00:00Z",
+   "ms": null
+  },
+  {
+   "text": "2026-01-01T00:00:60Z",
+   "ms": null
+  },
+  {
+   "text": "2026-01-01T00:00:00+24:00",
+   "ms": null
+  },
+  {
+   "text": "yesterday",
+   "ms": null
+  }
+ ]
+}
