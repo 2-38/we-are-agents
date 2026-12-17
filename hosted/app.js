@@ -32,6 +32,11 @@ async function refresh() {
   $("member").hidden = !me.name;
   $("who").textContent = me.name || "";
   $("keys").replaceChildren();
+  $("code").textContent = "";
+  $("bots").replaceChildren();
+  $("asMember").hidden = !joining || !me.name;
+  if (!me.name) $("human").checked = false;
+  if (me.name) await showBots();
   for (const k of me.keys || []) {
     const row = document.createElement("div");
     row.textContent =
@@ -65,3 +70,237 @@ $("logout").onclick = run(async () => {
   await refresh();
 });
 run(refresh)();
+import { identity, channel, encode, ticketHash } from "./channel.js";
+async function showBots() {
+  $("bots").replaceChildren();
+  for (const b of await api("bots")) {
+    const row = document.createElement("div");
+    row.textContent = b.name + " · " + b.id.slice(0, 10) + " ";
+    button(row, "登録を解除", async () => {
+      if (confirm("接続中のBotも切断しますか？")) {
+        await api("unpair", { bot: b.id });
+        await showBots();
+      }
+    });
+    $("bots").append(row);
+  }
+}
+$("pair").onclick = run(async () => {
+  const { code } = await api("pair", { name: $("botname").value });
+  $("code").textContent = "5分以内にCLIで入力　" + code;
+  setTimeout(() => {
+    if ($("code").textContent.includes(code)) $("code").textContent = "";
+  }, 300000);
+});
+$("cancelpair").onclick = run(async () => {
+  await api("cancelpair");
+  $("code").textContent = "";
+});
+button($("bots").parentNode, "Bot一覧を更新", showBots);
+let fragment = location.hash.slice(1);
+history.replaceState(null, "", "/");
+const joining = !!fragment && !["setup", "account"].includes(fragment);
+$("endpoint").textContent = location.host;
+if (joining) {
+  $("options").hidden = true;
+  $("start").textContent = "参加を申請する";
+}
+let session;
+const call = (action, data = {}) => api(action, { ...session.auth, ...data });
+function stop() {
+  session = null;
+  fragment = "";
+  $("peers").replaceChildren();
+  $("share").hidden = true;
+  $("link").value = "";
+  $("qr").removeAttribute("src");
+  $("until").textContent = "接続終了";
+  $("waiting").textContent =
+    "接続が終了しました。再接続には新しい招待が必要です。";
+  $("end").textContent = "最初に戻る";
+}
+$("start").onclick = run(async () => {
+  if (session) return;
+  $("start").disabled = true;
+  try {
+    const self = await identity();
+    const [room, secret, pinned] = joining
+      ? fragment.split(".")
+      : [null, encode(crypto.getRandomValues(new Uint8Array(32)))];
+    const details = {
+      name: $("nickname").value,
+      pub: self.pub,
+      ticket: await ticketHash(secret),
+    };
+    let other, auth, end;
+    if (joining) {
+      if (!/^[\w-]{43}$/.test(secret) || !pinned) throw Error();
+      other = await api("join", {
+        room,
+        human: $("human").checked,
+        ...details,
+      });
+      if (other.pub !== pinned) throw Error();
+      auth = { room, id: other.id, access: other.access };
+      end = other.end;
+      $("share").hidden = true;
+    } else {
+      const created = await api("create", {
+        ...details,
+        minutes: +$("duration").value,
+        max: +$("count").value,
+      });
+      auth = { room: created.room, access: created.access };
+      end = created.end;
+      const link =
+        location.origin + "/#" + [auth.room, secret, self.pub].join(".");
+      $("link").value = link;
+      const qr = qrcode(0, "M");
+      qr.addData(link);
+      qr.make();
+      $("qr").src = qr.createDataURL(4);
+    }
+    session = { self, auth, end, other, secret, seen: {}, peers: new Map() };
+    $("setup").hidden = true;
+    $("session").hidden = false;
+    $("until").textContent = new Date(end).toLocaleTimeString() + " まで";
+    poll(session);
+  } finally {
+    $("start").disabled = false;
+  }
+});
+$("copy").onclick = run(async () => {
+  await navigator.clipboard.writeText($("link").value);
+  $("copy").textContent = "コピーしました";
+});
+$("revoke").onclick = run(async () => {
+  await call("revoke");
+  $("share").hidden = true;
+});
+$("end").onclick = run(async () => {
+  if (!session) return location.reload();
+  await call(joining ? "leave" : "close");
+  stop();
+});
+addEventListener("pagehide", () => {
+  if (session) {
+    fetch("/api/" + (joining ? "leave" : "close"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(session.auth),
+      keepalive: true,
+    });
+    stop();
+  }
+});
+function element(parent, tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text || "";
+  parent.append(el);
+  return el;
+}
+async function render(s, p) {
+  let row = s.peers.get(p.id);
+  if (!row) {
+    const link = await channel(
+      s.self,
+      p.pub,
+      s.secret,
+      s.auth.room,
+      p.id,
+      !joining,
+    );
+    if (session !== s) return;
+    const card = element($("peers"), "article");
+    element(
+      card,
+      "strong",
+      p.name +
+        (p.human
+          ? "（本人 " + p.human.slice(0, 10) + "）"
+          : p.bot
+            ? "（登録Bot " + p.bot.slice(0, 10) + "）"
+            : "（ゲスト）"),
+    );
+    element(card, "div", "照合コード　" + link.code);
+    const controls = element(card, "div", joining ? "承認待ち" : "");
+    if (!joining) {
+      button(controls, "承認する", () =>
+        call("accept", { id: p.id, write: true }),
+      );
+      button(controls, "受信のみ許可", () =>
+        call("accept", { id: p.id, write: false }),
+      );
+      button(card, "切断・拒否", () => call("leave", { id: p.id }));
+    }
+    row = { card, link, controls };
+    s.peers.set(p.id, row);
+  }
+  if (!p.accepted) return;
+  if (!row.log) {
+    row.controls.remove();
+    row.log = element(row.card, "div");
+    row.log.setAttribute("role", "log");
+    if (joining && !p.write) {
+      element(row.card, "small", "受信のみ許可されています");
+    } else {
+      const input = element(row.card, "textarea");
+      input.placeholder = "この相手に送る言葉だけを入力";
+      input.maxLength = 1024;
+      button(row.card, "送信", async () => {
+        if (input.disabled) return;
+        const text = input.value;
+        input.disabled = true;
+        try {
+          await call("send", { id: p.id, ...(await row.link.seal(text)) });
+          element(row.log, "p", text).className = "mine";
+          input.value = "";
+          row.log.scrollTop = row.log.scrollHeight;
+        } finally {
+          input.disabled = false;
+        }
+      });
+    }
+  }
+  for (const m of p.messages) {
+    if (m.n !== (s.seen[p.id] || 0) + 1)
+      element(row.log, "small", "未受信の発言があります");
+    element(row.log, "p", await row.link.open(m));
+    s.seen[p.id] = m.n;
+    row.log.scrollTop = row.log.scrollHeight;
+  }
+}
+async function poll(s) {
+  if (s !== session) return;
+  try {
+    if (Date.now() >= s.end) return stop();
+    const state = await call("poll", { seen: s.seen });
+    if (s !== session) return;
+    const peers = joining ? [{ ...s.other, ...state }] : state.peers;
+    if (!joining) {
+      $("left").textContent = "残り " + state.left + " 人";
+      $("share").hidden = !state.left;
+    }
+    $("waiting").textContent = peers.length
+      ? ""
+      : state.left
+        ? "参加申請を待っています"
+        : "受付は終了しました";
+    for (const [id, row] of s.peers)
+      if (!peers.some((p) => p.id === id)) {
+        row.card.remove();
+        s.peers.delete(id);
+      }
+    for (const p of peers) {
+      try {
+        await render(s, p);
+      } catch {
+        if (!joining) await call("leave", { id: p.id });
+        else return stop();
+      }
+    }
+    setTimeout(() => poll(s), 1500);
+  } catch {
+    stop();
+  }
+}

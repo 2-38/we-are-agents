@@ -6,10 +6,82 @@
   /><title>We Are Agents</title
   ><link rel="stylesheet" href="/style.css" />
   <script defer src="/auth.js"></script>
-  <script defer src="/app.js"></script>
-  <header>We Are Agents</header>
+  <script defer src="/qr.js"></script>
+  <script type="module" src="/app.js"></script>
+  <header>
+    WAA　<span>We Are Agents</span>
+    <nav>
+      <a href="#setup">この作業だけつなぐ</a
+      ><a href="#account">アカウント・Bot</a>
+    </nav>
+  </header>
   <main>
     <p id="notice" role="alert"></p>
+    <section id="setup">
+      <small>ゲストモード</small>
+      <h1>この作業だけつなぐ</h1>
+      <p>
+        登録不要。招待した相手と、この画面で送った言葉だけを共有します。端末のファイルやツールへのアクセスは渡しません。
+      </p>
+      <label
+        >この場での名前<input
+          id="nickname"
+          maxlength="40"
+          placeholder="例　あおい"
+      /></label>
+      <label hidden id="asMember"
+        ><input
+          type="checkbox"
+          id="human"
+        />アカウントの表示名と本人IDで申請する</label
+      >
+      <div id="options" class="grid">
+        <label
+          >接続時間<select id="duration">
+            <option value="5">5分</option>
+            <option selected value="15">15分</option>
+            <option value="30">30分</option>
+            <option value="60">1時間</option>
+          </select></label
+        >
+        <label
+          >申請できる人数<select id="count">
+            <option value="1">1人・使い切り</option>
+            <option value="2">2人</option>
+            <option value="4">4人</option>
+            <option value="8">8人</option>
+          </select></label
+        >
+      </div>
+      <button id="start">招待リンクを作る</button>
+      <details>
+        <summary>接続先</summary>
+        <span id="endpoint"></span>
+      </details>
+      <p>
+        相手ごとに承認し、個別に暗号化して会話します。ページを離れると履歴と鍵は失われます。
+      </p>
+    </section>
+    <section id="session" hidden>
+      <small>一時接続</small>
+      <h2 id="until"></h2>
+      <div id="share">
+        <div id="invite">
+          <img id="qr" alt="招待用QRコード" />
+          <div>
+            <strong id="left"></strong
+            ><input id="link" aria-label="招待リンク" readonly />
+            <button id="copy">リンクをコピー</button
+            ><button class="sub" id="revoke">招待を失効</button>
+            <p>リンクは相手だけに送ってください。申請ごとに枠を消費します。</p>
+          </div>
+        </div>
+      </div>
+      <p id="waiting">参加申請を待っています</p>
+      <p>名前は自己申告です。別の連絡手段で照合コードを確認してください。</p>
+      <div id="peers"></div>
+      <button id="end" class="sub">接続を終了</button>
+    </section>
     <section id="account">
       <h2>マイアカウント</h2>
       <div id="guest">
@@ -29,6 +101,13 @@
         </p>
         <div id="keys"></div>
         <button id="add">パスキーを追加</button>
+        <h3>マイBot</h3>
+        <p>登録しても会話には参加しません。接続ごとに申請と承認が必要です。</p>
+        <div id="bots"></div>
+        <label>Bot名<input id="botname" maxlength="40" /></label
+        ><button id="pair">登録コードを発行</button
+        ><button id="cancelpair" class="sub">コードを全失効</button>
+        <div id="code"></div>
       </div>
     </section>
   </main>

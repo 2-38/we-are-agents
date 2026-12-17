@@ -68,4 +68,122 @@ test("isolated hosted service", async (t) => {
   await page.click("#login");
   await page.waitForSelector("#member");
   assert.equal(await page.locator("#keys div").count(), 1);
+  await verifyRooms(page);
+  const guest = await browser.newPage({
+    viewport: { width: 375, height: 750 },
+  });
+  guest.setDefaultTimeout(7000);
+  await page.fill("#nickname", "招待者");
+  await page.click("#start");
+  await page.waitForSelector("#qr");
+  const link = await page.inputValue("#link");
+  await guest.goto(link).catch(() => {
+    throw Error("navigation failed");
+  });
+  await guest.fill("#nickname", "ゲスト");
+  await guest.click("#start");
+  await guest.getByText("承認待ち").waitFor();
+  assert.equal(await guest.evaluate(() => location.hash.length), 0);
+  assert.equal(await guest.locator("textarea").count(), 0);
+  assert.ok(
+    await guest.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.getByText("承認する").click();
+  await guest.fill("textarea", "こんにちは");
+  await guest.getByText("送信", { exact: true }).click();
+  await page.getByText("こんにちは").waitFor();
+  await page.fill("textarea", "受信しました");
+  await page.getByText("送信", { exact: true }).click();
+  await guest.getByText("受信しました").waitFor();
+  await page.click("#end");
+  await guest.getByText("最初に戻る").waitFor();
 });
+import { identity, channel, encode, ticketHash } from "./channel.js";
+async function verifyRooms(page) {
+  const api = async (action, b = {}) => {
+    const r = await page.request.post(origin + "/api/" + action, {
+      headers: { Origin: origin },
+      data: b,
+    });
+    if (!r.ok()) throw Error("request rejected");
+    return r.json();
+  };
+  const self = await identity(),
+    guest = await identity();
+  const secret = encode(crypto.getRandomValues(new Uint8Array(32)));
+  const ticket = await ticketHash(secret);
+  const { room, access } = await api("create", {
+    name: "a",
+    pub: self.pub,
+    ticket,
+    max: 4,
+    minutes: 5,
+  });
+  const host = { room, access };
+  const join = { room, ticket, pub: guest.pub };
+  const human = await api("join", { ...join, human: true });
+  const person = { room, id: human.id, access: human.access };
+  await assert.rejects(api("accept", person));
+  await assert.rejects(api("send", { ...person, n: 1, box: ticket }));
+  await api("accept", { ...host, id: human.id, write: true });
+  const bind = async () => {
+    const pair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign", "verify"],
+    );
+    const pub = encode(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const { code } = await api("pair", { name: "bot" });
+    const { bot } = await api("bind", { code, pub });
+    await assert.rejects(api("bind", { code, pub: self.pub }));
+    const { challenge } = await api("proof", { bot });
+    const signature = encode(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        pair.privateKey,
+        new TextEncoder().encode(
+          JSON.stringify(["waa-bot-v1", challenge, room, guest.pub]),
+        ),
+      ),
+    );
+    const args = { ...join, challenge, signature, bot };
+    const auth = await api("join", args);
+    await assert.rejects(api("join", args));
+    return { bot, room, id: auth.id, access: auth.access };
+  };
+  const bot = await bind();
+  assert.equal((await api("poll", bot)).accepted, false);
+  await api("accept", { ...host, id: bot.id, write: false });
+  await assert.rejects(api("send", { ...bot, n: 1, box: ticket }));
+  const second = await bind();
+  assert.equal((await api("poll", second)).accepted, false);
+  await api("unpair", { bot: bot.bot });
+  await assert.rejects(api("poll", bot));
+  await api("revoke", host);
+  await assert.rejects(api("join", { ...join, human: true }));
+  const a = await channel(self, guest.pub, secret, room, person.id, true);
+  const b = await channel(guest, self.pub, secret, room, person.id, false);
+  const msg = await b.seal("test");
+  await api("send", { ...person, ...msg });
+  await assert.rejects(api("send", { ...person, ...msg }));
+  const delivered = (await api("poll", host)).peers.find(
+    (x) => x.id === person.id,
+  ).messages[0];
+  await assert.rejects(a.open({ ...delivered, n: 2 }));
+  assert.ok((await a.open(delivered)) === "test");
+  await assert.rejects(a.open(delivered));
+  await api("close", host);
+  await assert.rejects(api("poll", person));
+  const single = await api("create", {
+    name: "a",
+    pub: self.pub,
+    ticket,
+    max: 1,
+    minutes: 5,
+  });
+  const one = { ...join, room: single.room, human: true };
+  await api("join", one);
+  await assert.rejects(api("join", one));
+}

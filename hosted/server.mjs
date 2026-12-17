@@ -1,3 +1,4 @@
+import { rooms } from "./rooms.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -81,7 +82,12 @@ function logoutAll(owner) {
 function login(res, owner) {
   check(sessions.size < 5000);
   const secret = token();
-  sessions.set(hash(secret), { owner, end: now() + 8 * 3600000, auth: now() });
+  sessions.set(hash(secret), {
+    id: hash(secret),
+    owner,
+    end: now() + 8 * 3600000,
+    auth: now(),
+  });
   res.setHeader(
     "Set-Cookie",
     cookie +
@@ -232,12 +238,28 @@ async function api(action, b, req, res, ip) {
     audit(p.mode, user);
     return {};
   }
-  check(false);
+  return dispatch(action, b, s, ip);
 }
+const dispatch = rooms({
+  live: (s) => s.end > now() && sessions.get(s.id) === s,
+  db,
+  sql,
+  check,
+  token,
+  hash,
+  name,
+  limit,
+  now,
+  minute,
+  audit,
+  fresh,
+});
 const assets = new Map();
 for (const [path, file, type] of [
   ["/", "index.html", "text/html"],
   ["/app.js", "app.js", "text/javascript"],
+  ["/channel.js", "channel.js", "text/javascript"],
+  ["/qr.js", "node_modules/qrcode-generator/dist/qrcode.js", "text/javascript"],
   ["/style.css", "style.css", "text/css"],
   [
     "/auth.js",
@@ -260,6 +282,7 @@ const server = http.createServer(
     try {
       check(req.headers.host === host);
       const ip = req.headers["cf-connecting-ip"] || "local";
+      check(typeof ip === "string" && ip.length <= 64);
       limit("all", 12000);
       limit("ip" + ip, 600);
       const asset = assets.get(req.url);

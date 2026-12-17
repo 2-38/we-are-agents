@@ -9,7 +9,7 @@
   "dependencies": {
     "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^14.2.1",
-    "qrcode": "^1.5.4"
+    "qrcode-generator": "^2.0.4"
   },
   "devDependencies": {
     "playwright": "^1.66.0",

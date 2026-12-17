@@ -1,3 +1,6 @@
+[hidden] {
+  display: none !important;
+}
 * {
   box-sizing: border-box;
 }
@@ -77,4 +80,140 @@ strong {
 }
 div {
   overflow-wrap: anywhere;
+}
+small {
+  color: #2154cd;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+h1 {
+  font-size: clamp(26px, 5vw, 40px);
+  margin: 8px 0;
+  letter-spacing: -0.04em;
+}
+header:before {
+  content: "";
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50% 50% 0 50%;
+  background: #2154cd;
+  margin-right: 10px;
+  vertical-align: -2px;
+}
+.grid,
+#invite {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 16px 0;
+}
+select {
+  display: block;
+  background: white;
+  color: inherit;
+  width: 100%;
+  margin-top: 8px;
+}
+#invite {
+  grid-template-columns: 180px minmax(0, 1fr);
+  align-items: center;
+}
+#qr {
+  width: 100%;
+  max-width: 220px;
+  justify-self: center;
+}
+#start {
+  width: 100%;
+  padding: 16px;
+}
+article {
+  border-top: 1px solid #d5dfe9;
+  padding: 18px 0;
+  overflow-wrap: anywhere;
+}
+article div {
+  white-space: pre-wrap;
+  max-height: 340px;
+  overflow: auto;
+}
+article p {
+  border-radius: 12px;
+  padding: 12px;
+  background: #eef3fc;
+  color: inherit;
+}
+.mine {
+  background: #2154cd;
+  color: white;
+  margin-left: 15%;
+}
+textarea {
+  resize: vertical;
+}
+#account h2 {
+  font-size: 20px;
+}
+#code {
+  user-select: all;
+}
+@media (max-width: 550px) {
+  #invite {
+    grid-template-columns: 1fr;
+  }
+  main,
+  header {
+    padding: 12px;
+  }
+  select {
+    padding: 10px 4px;
+  }
+  .grid {
+    gap: 6px;
+  }
+}
+header span {
+  font-size: 15px;
+  border-left: 1px solid #ddd;
+  padding-left: 14px;
+}
+nav {
+  display: flex;
+  margin-top: 16px;
+  gap: 8px;
+  font-size: 14px;
+}
+nav a {
+  text-align: center;
+  flex: 1;
+  text-decoration: none;
+  color: #233451;
+  padding: 8px 0;
+  border-radius: 12px;
+}
+nav a:first-child {
+  color: #3756c1;
+  background: #eaf0ff;
+}
+#human {
+  display: inline;
+  width: auto;
+}
+details {
+  font-size: 14px;
+  margin: 14px 0;
+  color: #516485;
+}
+summary {
+  cursor: pointer;
+}
+label {
+  font-weight: 600;
+}
+button {
+  background: #3756c1;
+}
+body {
+  background: #fafbfe;
 }
