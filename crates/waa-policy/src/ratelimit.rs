@@ -82,6 +82,47 @@ impl RateLimiter {
         global_limit_per_hour: u32,
         now_ms: i64,
     ) -> Result<(), PolicyError> {
+        self.record(
+            peer_bucket,
+            peer_limit_per_hour,
+            peer_burst,
+            global_limit_per_hour,
+            now_ms,
+            None,
+        )
+    }
+
+    pub fn check_inbound(
+        &mut self,
+        peer_bucket: &str,
+        peer_limit_per_hour: u32,
+        peer_burst: u32,
+        global_limit_per_hour: u32,
+        operation: &str,
+    ) -> Result<(), PolicyError> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        self.record(
+            peer_bucket,
+            peer_limit_per_hour,
+            peer_burst,
+            global_limit_per_hour,
+            now_ms,
+            Some(operation),
+        )
+    }
+
+    fn record(
+        &mut self,
+        peer_bucket: &str,
+        peer_limit_per_hour: u32,
+        peer_burst: u32,
+        global_limit_per_hour: u32,
+        now_ms: i64,
+        operation: Option<&str>,
+    ) -> Result<(), PolicyError> {
         let hour_cutoff = now_ms - HOUR_MS;
         let burst_cutoff = now_ms - BURST_WINDOW_MS;
 
@@ -97,6 +138,23 @@ impl RateLimiter {
                     params![hour_cutoff],
                 )
                 .map_err(|_| PolicyError::storage("Cannot prune rate limit table"))?;
+
+            // The operation marker expires with the two debits and rolls back on refusal.
+            if let Some(op) = operation {
+                let key = format!("dm:{peer_bucket}:{op}");
+                if self
+                    .db
+                    .execute(
+                        "INSERT INTO rate_events(bucket,ts_ms)
+                    SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM rate_events WHERE bucket=?1)",
+                        params![key, now_ms],
+                    )
+                    .map_err(|_| PolicyError::storage("Cannot reserve inbound operation"))?
+                    == 0
+                {
+                    return Ok(());
+                }
+            }
 
             let global_count: i64 = self
                 .db

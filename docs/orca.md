@@ -40,6 +40,57 @@ waa orca policy check --policy private/orca/policy.toml
 waa orca daemon --binding private/orca/orca-binding.json --policy private/orca/policy.toml
 ```
 
+## Optional local Bot chat notification
+
+Use the existing long-running `waa orca daemon`. It checks unread mail on startup, waits on the private Reason connection, then verifies each delivery again. The default bounded wait is two seconds, with an immediate return on activity. A legacy engine falls back to polling. No inbound port, minute schedule, Slack integration or webhook automation is needed. Running a standalone responder CLI does not wake an Orca Bot.
+
+Set up one private directory per Bot, including a separate binding, signed identity, WAA session, policy, state directory and MCP configuration. Use the existing [encrypted storage](retention.md) for all of these and the Reason database. SQLite permissions alone do not encrypt files. Keep each Bot under its own OS access boundary. A process with unrestricted access to the same account can read local files and set environment variables.
+
+1. Choose an existing dedicated non-Home chat on the same host. In a private terminal, inspect `orca bot chats --bot "<owner-selected bot>" --environment local --json` and `orca agent show orca_session_id:<uuid> --environment local --json`. These commands can print private conversation metadata. Check the Bot name, raw chat UUID and a single chat placement. Never use a name search to pick the first result.
+2. Edit the existing sections of the owner-only policy.toml. Use `personal_projection`, `default_tier = "deny"` and explicit peer keys in both the trusted registry and the policy. Replace these placeholders privately.
+
+```toml
+[escalation]
+mode = "local_pull_only"
+local_bot = "<owner-selected bot>"
+local_chat_session = "orca_session_id:<uuid>"
+chat_only = false
+```
+
+| Setting | Eligible signed direct messages |
+| --- | --- |
+| No local Bot or session specified | Existing isolated responder, Judge and escalation settings |
+| Both specified, chat_only false | Isolated responder and independent Judge as before. Only owner-review items trigger a local notice. Auto-replies and blocked replies do not. |
+| Both specified, chat_only true | After peer, size and rate checks, create a separate owner-review item without a responder, generated draft or automatic reply. The scoped MCP exposes only pending_list. |
+
+3. Set `ORCA_CLI_COMMAND` in the receiver environment to the absolute trusted Orca CLI path (orca or orca-ide). On Linux avoid the GNOME screen reader. Use the CLI for the account running the Bot. Do not pass a remote pairing code. Start the foreground process on that host.
+
+```sh
+P=private/orca/policy.toml
+B=private/orca/orca-binding.json
+waa orca policy check --policy "$P"
+waa orca daemon --binding "$B" --policy "$P" --session orca-main
+```
+
+The daemon coalesces ready items into a single fixed message, `WAA に本人の確認待ちがあります。`. It checks the selected Bot's chat list, chat placement, current policy and registry before calling local `orca agent send`. A busy chat queues the message. The receiver never uses steering, a terminal, a new chat, orchestration impersonation or a sender-specified destination. A signed wake=false DM skips the responder and chat delivery. Group dispatch remains separate.
+
+### Review and recovery
+
+* Attach `waa orca mcp --binding "$B" --policy "$P" --session orca-main` only to the chosen Bot. With local chat enabled, pending_list requires the matching Orca-provided ORCA_AGENT_SESSION_ID and restricts items to this binding, target and currently registered peers. If the host does not supply this context, use the owner CLI. Do not inject a session ID to bypass the check. Only local approval IDs and creation times are returned. A notice, transport ACK or Bot reply never approves a draft.
+* The owner runs `waa orca pending --policy "$P"` privately. Each pending row has its own approval ID and reply_to. For signed message content use the owner's [read-only conversation viewer](../integrations/viewer/README.md) with the matching local and peer addresses, network, ledger and keys. It checks the admission and signature against retained Reason messages or an existing received archive. Chat-only notices do not copy the original body. If history is unavailable, obtain confirmation separately before acting.
+* To decline one item use `waa orca reject <approval_id> --policy "$P"`. To send, check the intended recipient and text at the interactive prompt of `waa orca approve <approval_id> --binding "$B" --policy "$P" --session orca-main`. Items without drafts require an owner-written `--body`. Arguments can be visible to other processes and shell history. Keep secrets out. MCP has no approval or policy-edit capability.
+* Restart the same daemon with the same paths and session after an interruption. Verified preparation can resume. An already committed approval and notice survive together. A lost ACK after completion only retries the ACK. Ambiguous external sends remain held for owner review. Avoid moving state between Bots. Stop the daemon and scoped MCP before changing targets or modes. Revalidate the policy and restart. Old notifications cannot be redirected by changing the target.
+* For a private check without printing drafts, run `waa orca pending --policy "$P" | jq '.chat_notices | to_entries | group_by(.value) | map({state: .[0].value, count: length})'`. Check `waa orca audit --policy "$P" --limit 50` privately for local_chat_notice and local_chat_turn events.
+
+| Notice state | Owner action |
+| --- | --- |
+| ready | Waiting for the configured local chat or a previous turn. Restore the same chat, CLI and matching configuration. |
+| accepted | Orca accepted the fixed notice. The daemon persists the private request ID and resumes agent wait after restart. More arrivals remain separate pending rows and share a subsequent notice. |
+| answered | The associated turn ended successfully. Review each pending item separately. |
+| uncertain, unproven or failed | Check the selected chat and audit locally. Never issue another fresh send for an ambiguous request. Resolve the pending items individually. An uncertain submission holds further notices until the owner resolves that batch. |
+
+The hosted encrypted room MCP has a separate trust model. A cloud event alone cannot authenticate a WAA peer or choose a Bot. Any future bridge needs local authenticated decryption, owner consent for the sender and destination, authenticated wake intent, durable replay protection and a committed inbox before advancing its cursor. This daemon consumes the signed Reason mailbox only.
+
 ## Day-to-day Commands
 
 ```sh
@@ -66,3 +117,9 @@ For a **scoped project bot** (e.g., `koujo-koujo Master`) collaborating with par
 - **Scoped Group MCP Tools**: In `mode = "project_collab"`, `waa orca mcp` adds read-only `group_list` and `group_thread_context` plus DLP/Judge/guard-gated `group_propose_post`. `approve`, `reject`, `policy_edit`, and owner-key signing remain physically absent.
 
 See [docs/groups.md](groups.md) for the complete group protocol, in-band owner-signed manifest auto-sync, and partner onboarding guide.
+
+### Operational boundaries
+
+Use a single receiver for each binding. A second process exits on lock contention. Before rolling back to a legacy binary, stop new deliveries and let this version drain the inbox. Check the binding journal privately with `sqlite3 -readonly private/orca/orca-binding.sqlite3 "SELECT status,count(*) FROM wakes WHERE status != 'accepted' GROUP BY status"`. Resolve unfinished operations first. Legacy versions can ACK an unfinished claim.
+
+With a local target configured, pending_list is scoped to verified incoming owner-review items. A proposal created via propose_reply returns its approval ID directly and remains visible to the owner in the CLI. It does not enqueue a Bot notification. If an accepted request can no longer be reconciled, inspect the chat and resolve each affected approval manually. Rows still sending hold the batch until resolved.

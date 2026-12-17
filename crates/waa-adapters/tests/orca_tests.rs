@@ -160,6 +160,25 @@ fn orca_init_policy_check_mcp_anti_self_approval_and_non_tty_refusal() {
         "reason_ja": "安全です"
     })));
     let rt = tokio::runtime::Runtime::new().unwrap();
+    let restricted_path = init_dir.join("restricted.toml");
+    write_0600(
+        &restricted_path,
+        &pol_txt.replace(
+            "mode = \"orca_needs_you\"",
+            r#"mode = "local_pull_only"
+local_bot = "Synthetic"
+local_chat_session = "orca_session_id:00000000-0000-4000-8000-000000000001"
+chat_only = true"#,
+        ),
+    );
+    let restricted = create_orca_mcp_server(
+        Arc::clone(&mailbox),
+        restricted_path,
+        judge.clone(),
+        rt.handle().clone(),
+    )
+    .unwrap();
+    assert_eq!(restricted.tool_names(), vec!["pending_list"]);
     let server = create_orca_mcp_server(
         Arc::clone(&mailbox),
         policy_path.clone(),
@@ -222,6 +241,14 @@ fn orca_init_policy_check_mcp_anti_self_approval_and_non_tty_refusal() {
         responses[2]["result"]["structuredContent"]["pending"][0]["approval_id"],
         apr_id
     );
+    assert_eq!(
+        responses[2]["result"]["structuredContent"]["pending"][0]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(responses[2]["result"]["structuredContent"]["pending"][0]["created_at"].is_string());
     assert_eq!(
         responses[3]["result"]["structuredContent"]["published"],
         true

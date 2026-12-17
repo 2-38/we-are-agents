@@ -1,3 +1,4 @@
+mod notice;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::future::Future;
 use std::io::{self, IsTerminal, Read, Write};
@@ -81,7 +82,7 @@ impl OrcaPollMode {
 
 const ORCA_MCP_INSTRUCTIONS: &str = "Scoped owner-bot tools for We Are Agents (Plan 1: Knowledge Projection + Two-Stage Outbox). \
      Use projection_write to publish tier-scoped public summaries and coarse availability only (gated by DLP and independent Judge). \
-     Use pending_list to inspect owner-approval items with sanitized summaries. \
+     Use pending_list to inspect owner-approval items with local IDs and timestamps. \
      Use propose_reply to submit a reply draft through static DLP and the independent Judge. \
      Approval of pending outbox drafts and editing policy.toml are intentionally unavailable from MCP; only the owner can approve in an interactive terminal.";
 
@@ -755,6 +756,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
 ) -> Result<DaemonTickReport, OrcaError> {
     let dlp = DlpScanner::from_policy(policy)?;
     let telemetry = policy.telemetry_client().ok().flatten();
+    let _receiver = journal.lock_receiver()?;
     let inbox = mailbox.call("check_inbox", &Map::new())?;
     let messages = inbox
         .get("messages")
@@ -942,20 +944,25 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             .and_then(Value::as_str)
             .unwrap_or("unknown");
 
-        // Durable claim BEFORE any LLM call or external side effect.
-        let claimed = journal
-            .claim(&[msg_id.to_string()], "waa-orca-")
-            .map_err(|e| OrcaError::fatal(e.to_string()))?;
-        let Some((operation_id, _)) = claimed else {
-            // Already handled in an earlier run; ensure it is ACKed if still sitting in inbox.
-            ack_single(mailbox, msg_id);
-            continue;
-        };
+        let (operation_id, status) = journal.prepare_message(msg_id, "waa-orca-")?;
+        match status.as_str() {
+            "accepted" => {
+                ack_single(mailbox, msg_id);
+                continue;
+            }
+            "preparing" => {}
+            _ => {
+                // A send or worker dispatch may have succeeded. Keep it unread for review.
+                report.quarantined_unread += 1;
+                continue;
+            }
+        }
 
         report.processed += 1;
 
         // Dispatch `waa-group-v1:` messages through the dedicated Group Collaboration Pipeline.
         if msg.get("protocol").and_then(Value::as_str) == Some("waa-group-v1") {
+            journal.finish(&operation_id, "submitted", None)?;
             let msg_started = Instant::now();
             let link = if telemetry.is_some() {
                 detect_transport_link(mailbox, sender_addr)
@@ -1020,6 +1027,51 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             continue;
         }
 
+        if msg.get("wake").and_then(Value::as_bool) != Some(true) {
+            audit.record(
+                &AuditEntry::new("inbound_no_wake", "recorded_only").with_body_hash(body),
+            )?;
+            journal.finish(
+                &operation_id,
+                "accepted",
+                Some(&json!({"outcome":"no_wake"})),
+            )?;
+            ack_single(mailbox, msg_id);
+            continue;
+        }
+        // Only a preparing row can reach here. No escalation was attempted yet.
+        if let Some(saved) = outbox.inbound_draft(&operation_id)? {
+            if saved.status == waa_policy::OutboxStatus::PendingApproval
+                && saved.peer_pubkey == peer_pubkey
+                && !policy.resolve_peer(peer_pubkey).tier.is_deny()
+            {
+                let card = EscalationPayload {
+                    schema: ESCALATION_SCHEMA.to_string(),
+                    approval_id: saved.approval_id,
+                    sender_owner_id: sender_owner_id.to_string(),
+                    sender_label: saved.peer_label,
+                    tier: saved.tier,
+                    action: if saved.draft_body.is_some() {
+                        "REPLY"
+                    } else {
+                        "NEEDS_OWNER"
+                    }
+                    .to_string(),
+                    safe_summary: sanitize_summary(&saved.safe_summary, "peer", &dlp),
+                    draft_preview: None,
+                    judge_verdict: saved.judge_verdict,
+                    judge_reason_ja: "確認待ちです。".to_string(),
+                };
+                journal.finish(&operation_id, "submitted", None)?;
+                escalator.escalate(&card).await?;
+                report.escalated += 1;
+            }
+            audit.record(&AuditEntry::new("inbound_recovered", "saved"))?;
+            journal.finish(&operation_id, "accepted", Some(&json!({"outcome":"saved"})))?;
+            ack_single(mailbox, msg_id);
+            continue;
+        }
+        let notice_target = notice::target_hash(policy, journal.binding_digest(), peer_pubkey);
         let dm_started = Instant::now();
         let dm_link = if telemetry.is_some() {
             detect_transport_link(mailbox, sender_addr)
@@ -1037,7 +1089,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             entry.peer_label = Some(resolved_peer.label.clone());
             entry.tier = Some("deny".to_string());
             let _ = audit.record(&entry);
-            let _ = journal.finish(&operation_id, "accepted", Some(&json!({"outcome": "deny"})));
+            journal.finish(&operation_id, "accepted", Some(&json!({"outcome": "deny"})))?;
             ack_single(mailbox, msg_id);
             report.blocked_or_denied += 1;
             continue;
@@ -1051,11 +1103,11 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             entry.peer_label = Some(resolved_peer.label.clone());
             entry.tier = Some(resolved_peer.tier.as_str().to_string());
             let _ = audit.record(&entry);
-            let _ = journal.finish(
+            journal.finish(
                 &operation_id,
                 "accepted",
                 Some(&json!({"outcome": "oversize"})),
-            );
+            )?;
             ack_single(mailbox, msg_id);
             report.blocked_or_denied += 1;
             continue;
@@ -1068,45 +1120,56 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                 resolved_peer.tier.as_str()
             ))
         })?;
-        if let Err(rate_err) = rate_limiter.check_and_record(
+        if let Err(rate_err) = rate_limiter.check_inbound(
             peer_pubkey,
             tier_cfg.rate_limit_per_hour,
             tier_cfg.effective_burst(),
             policy.global_wake_limit_per_hour,
+            &operation_id,
         ) {
+            if !matches!(rate_err, PolicyError::RateLimited(_)) {
+                return Err(rate_err.into());
+            }
             let mut entry =
                 AuditEntry::new("inbound_rate_limited", rate_err.to_string()).with_body_hash(body);
             entry.peer_pubkey = Some(peer_pubkey.to_string());
             entry.peer_label = Some(resolved_peer.label.clone());
             entry.tier = Some(resolved_peer.tier.as_str().to_string());
             let _ = audit.record(&entry);
-            let _ = journal.finish(
+            journal.finish(
                 &operation_id,
                 "accepted",
                 Some(&json!({"outcome": "rate_limited"})),
-            );
+            )?;
             ack_single(mailbox, msg_id);
             report.blocked_or_denied += 1;
             continue;
         }
 
-        // Load ONLY this peer's tier projection (other tiers are physically excluded).
-        let projection_json = ProjectionStore::load_tier(policy, resolved_peer.tier)?;
+        let resp_out = if policy.escalation.chat_only {
+            waa_policy::ResponderOutput {
+                action: ResponderAction::NeedsOwner,
+                draft_reply: None,
+                safe_summary: "署名確認済みの新着通知です。".to_string(),
+            }
+        } else {
+            // Load ONLY this peer's tier projection (other tiers are physically excluded).
+            let projection_json = ProjectionStore::load_tier(policy, resolved_peer.tier)?;
 
-        // Layer 2a: Tool-Zero Responder / Triage LLM.
-        let responder_input = ResponderInput {
-            peer_label: resolved_peer.label.clone(),
-            peer_owner_id: sender_owner_id.to_string(),
-            tier_name: resolved_peer.tier,
-            tier_description: tier_cfg.description.clone(),
-            projection_json,
-            allowed_topics: resolved_peer.allowed_topics.clone(),
-            peer_rules: resolved_peer.rules.clone(),
-            peer_message: body.to_string(),
+            // Layer 2a: Tool-Zero Responder / Triage LLM.
+            let responder_input = ResponderInput {
+                peer_label: resolved_peer.label.clone(),
+                peer_owner_id: sender_owner_id.to_string(),
+                tier_name: resolved_peer.tier,
+                tier_description: tier_cfg.description.clone(),
+                projection_json,
+                allowed_topics: resolved_peer.allowed_topics.clone(),
+                peer_rules: resolved_peer.rules.clone(),
+                peer_message: body.to_string(),
+            };
+            let timeout = Duration::from_secs(policy.llm.timeout_secs);
+            run_responder(responder_driver, &responder_input, &dlp, timeout).await
         };
-        let timeout = Duration::from_secs(policy.llm.timeout_secs);
-        let resp_out = run_responder(responder_driver, &responder_input, &dlp, timeout).await;
-
         let idempotency_key = format!("waa-orca-reply-{msg_id}");
 
         match resp_out.action {
@@ -1148,11 +1211,11 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                         entry.rule_refs = violated_rules;
                         entry.latency_ms = Some(latency_ms);
                         let _ = audit.record(&entry);
-                        let _ = journal.finish(
+                        journal.finish(
                             &operation_id,
                             "accepted",
                             Some(&json!({"outcome": "blocked"})),
-                        );
+                        )?;
                         ack_single(mailbox, msg_id);
                         report.blocked_or_denied += 1;
                     }
@@ -1169,6 +1232,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                         send_args.insert("wake".into(), Value::Bool(true));
                         send_args.insert("idempotency_key".into(), Value::from(idempotency_key));
 
+                        journal.finish(&operation_id, "submitted", None)?;
                         match mailbox.call("send_message", &send_args) {
                             Ok(_) => {
                                 let mut entry = AuditEntry::new("outbound_auto_sent", "sent")
@@ -1180,16 +1244,16 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                                 entry.confidence = Some(confidence.as_str().to_string());
                                 entry.latency_ms = Some(latency_ms);
                                 let _ = audit.record(&entry);
-                                let _ = journal.finish(
+                                journal.finish(
                                     &operation_id,
                                     "accepted",
                                     Some(&json!({"outcome": "auto_sent"})),
-                                );
+                                )?;
                                 ack_single(mailbox, msg_id);
                                 report.auto_replied += 1;
                             }
                             Err(err) => {
-                                let _ = journal.finish(&operation_id, "unknown", None);
+                                journal.finish(&operation_id, "unknown", None)?;
                                 return Err(OrcaError::from(err));
                             }
                         }
@@ -1201,21 +1265,25 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                         reason_ja,
                         latency_ms,
                     } => {
-                        let record = outbox.create_pending(NewOutboxDraft {
-                            peer_pubkey: peer_pubkey.to_string(),
-                            peer_label: resolved_peer.label.clone(),
-                            tier: resolved_peer.tier.as_str().to_string(),
-                            recipient: sender_addr.to_string(),
-                            reply_to: Some(msg_id.to_string()),
-                            wake: true,
-                            idempotency_key,
-                            safe_summary: resp_out.safe_summary.clone(),
-                            draft_body: Some(draft_text.clone()),
-                            judge_verdict: verdict.as_str().to_string(),
-                            judge_confidence: confidence.as_str().to_string(),
-                            judge_reason_ja: reason_ja.clone(),
-                            violated_rules: violated_rules.clone(),
-                        })?;
+                        let record = outbox.create_inbound_pending(
+                            NewOutboxDraft {
+                                peer_pubkey: peer_pubkey.to_string(),
+                                peer_label: resolved_peer.label.clone(),
+                                tier: resolved_peer.tier.as_str().to_string(),
+                                recipient: sender_addr.to_string(),
+                                reply_to: Some(msg_id.to_string()),
+                                wake: true,
+                                idempotency_key,
+                                safe_summary: resp_out.safe_summary.clone(),
+                                draft_body: Some(draft_text.clone()),
+                                judge_verdict: verdict.as_str().to_string(),
+                                judge_confidence: confidence.as_str().to_string(),
+                                judge_reason_ja: reason_ja.clone(),
+                                violated_rules: violated_rules.clone(),
+                            },
+                            &operation_id,
+                            notice_target.as_deref(),
+                        )?;
 
                         let preview: String =
                             sanitize_summary(&draft_text, &resolved_peer.label, &dlp)
@@ -1235,6 +1303,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                             judge_reason_ja: reason_ja,
                         };
 
+                        journal.finish(&operation_id, "submitted", None)?;
                         let esc_res = escalator.escalate(&escalation).await;
                         let mut entry = AuditEntry::new("outbound_pending_approval", "escalated")
                             .with_body_hash(&draft_text);
@@ -1250,19 +1319,19 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
 
                         match esc_res {
                             Ok(()) => {
-                                let _ = journal.finish(
+                                journal.finish(
                                     &operation_id,
                                     "accepted",
                                     Some(&json!({
                                         "outcome": "escalated",
                                         "approval_id": record.approval_id,
                                     })),
-                                );
+                                )?;
                                 ack_single(mailbox, msg_id);
                                 report.escalated += 1;
                             }
                             Err(err) => {
-                                let _ = journal.finish(&operation_id, "unknown", None);
+                                journal.finish(&operation_id, "unknown", None)?;
                                 return Err(err);
                             }
                         }
@@ -1270,22 +1339,26 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                 }
             }
             ResponderAction::NeedsOwner => {
-                let record = outbox.create_pending(NewOutboxDraft {
-                    peer_pubkey: peer_pubkey.to_string(),
-                    peer_label: resolved_peer.label.clone(),
-                    tier: resolved_peer.tier.as_str().to_string(),
-                    recipient: sender_addr.to_string(),
-                    reply_to: Some(msg_id.to_string()),
-                    wake: true,
-                    idempotency_key,
-                    safe_summary: resp_out.safe_summary.clone(),
-                    draft_body: None,
-                    judge_verdict: "NEEDS_OWNER".to_string(),
-                    judge_confidence: JudgeConfidence::High.as_str().to_string(),
-                    judge_reason_ja: "公開スナップショット範囲外のためオーナー確認が必要です。"
-                        .to_string(),
-                    violated_rules: Vec::new(),
-                })?;
+                let record = outbox.create_inbound_pending(
+                    NewOutboxDraft {
+                        peer_pubkey: peer_pubkey.to_string(),
+                        peer_label: resolved_peer.label.clone(),
+                        tier: resolved_peer.tier.as_str().to_string(),
+                        recipient: sender_addr.to_string(),
+                        reply_to: Some(msg_id.to_string()),
+                        wake: true,
+                        idempotency_key,
+                        safe_summary: resp_out.safe_summary.clone(),
+                        draft_body: None,
+                        judge_verdict: "NEEDS_OWNER".to_string(),
+                        judge_confidence: JudgeConfidence::High.as_str().to_string(),
+                        judge_reason_ja: "公開スナップショット範囲外のためオーナー確認が必要です。"
+                            .to_string(),
+                        violated_rules: Vec::new(),
+                    },
+                    &operation_id,
+                    notice_target.as_deref(),
+                )?;
 
                 let escalation = EscalationPayload {
                     schema: ESCALATION_SCHEMA.to_string(),
@@ -1300,6 +1373,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                     judge_reason_ja: record.judge_reason_ja.clone(),
                 };
 
+                journal.finish(&operation_id, "submitted", None)?;
                 let esc_res = escalator.escalate(&escalation).await;
                 let mut entry =
                     AuditEntry::new("inbound_needs_owner", "escalated").with_body_hash(body);
@@ -1312,19 +1386,19 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
 
                 match esc_res {
                     Ok(()) => {
-                        let _ = journal.finish(
+                        journal.finish(
                             &operation_id,
                             "accepted",
                             Some(&json!({
                                 "outcome": "needs_owner",
                                 "approval_id": record.approval_id,
                             })),
-                        );
+                        )?;
                         ack_single(mailbox, msg_id);
                         report.escalated += 1;
                     }
                     Err(err) => {
-                        let _ = journal.finish(&operation_id, "unknown", None);
+                        journal.finish(&operation_id, "unknown", None)?;
                         if let Some(ref tc) = telemetry {
                             let mut ev = TelemetryEvent::new(
                                 TelemetryComponent::OrcaDaemon,
@@ -2577,6 +2651,7 @@ pub async fn run_daemon_session_loop<R: ReasonTransport + 'static>(
         wait_secs,
         shutdown,
         &mut ignored,
+        None,
     )
     .await
 }
@@ -2599,6 +2674,7 @@ async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
     wait_secs: u64,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
     any_poll_succeeded: &mut bool,
+    notices: Option<&tokio::sync::Notify>,
 ) -> Result<bool, OrcaError> {
     let mut effective_mode = poll_mode;
     let mut last_woke_on_activity = false;
@@ -2610,6 +2686,15 @@ async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
         }
         // Reload policy.toml on each poll cycle so owner revocations/edits take effect immediately.
         let fresh_policy = PolicyConfig::load(policy_path)?;
+        if fresh_policy.outbox_db_path() != outbox.path() {
+            return Err(OrcaError::fatal(
+                "Restart the receiver after changing state_dir",
+            ));
+        }
+        let fresh_escalator = notices
+            .map(|_| build_escalator(&fresh_policy))
+            .transpose()?;
+        let escalator = fresh_escalator.as_deref().unwrap_or(escalator);
         let fresh_worker_dispatcher = build_worker_dispatcher(&fresh_policy)?;
         let report = daemon_poll_once_with_collab(
             mailbox.as_ref(),
@@ -2626,6 +2711,11 @@ async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
             fresh_worker_dispatcher.as_ref(),
         )
         .await?;
+        if report.escalated > 0
+            && let Some(wake) = notices
+        {
+            wake.notify_one();
+        }
         *any_poll_succeeded = true;
         if once || *shutdown.borrow() {
             return Ok(true);
@@ -2721,19 +2811,63 @@ pub async fn run_daemon_with_mode(
         ));
     }
     let policy = PolicyConfig::load(policy_path)?;
-    let driver = build_driver_from_policy(&policy)?;
-    let escalator = build_escalator(&policy)?;
-    let _ = build_worker_dispatcher(&policy)?;
+    let wake = tokio::sync::Notify::new();
+    let receiver = receive(&binding, &policy, session, once, poll_mode, &wake);
+    if policy.escalation.local_chat_session.is_none() {
+        return receiver.await;
+    }
+    let executable = std::env::var_os("ORCA_CLI_COMMAND")
+        .map(std::path::PathBuf::from)
+        .filter(|p| {
+            p.is_absolute()
+                && matches!(
+                    p.file_name().and_then(|n| n.to_str()),
+                    Some("orca" | "orca-ide")
+                )
+        })
+        .ok_or_else(|| {
+            OrcaError::fatal("Local chat requires an absolute ORCA_CLI_COMMAND for Orca")
+        })?;
+    let delivery = notice::Delivery {
+        binding: orca_journal_digest(&binding, session, &policy),
+        identity: binding.identity.clone().unwrap(),
+        executable,
+    };
+    if once {
+        let result = receiver.await;
+        delivery.drain(policy_path).await?;
+        return result;
+    }
+    tokio::select! {
+        result = receiver => result,
+        result = delivery.watch(policy_path, &wake) => result,
+    }
+}
+
+async fn receive(
+    binding: &MailboxBinding,
+    policy: &PolicyConfig,
+    session: &str,
+    once: bool,
+    poll_mode: OrcaPollMode,
+    wake: &tokio::sync::Notify,
+) -> Result<(), OrcaError> {
+    let policy_path = &policy.path;
+    let driver = if policy.escalation.chat_only {
+        waa_policy::OrcaConnectedLlmDriver::new(Vec::new())
+    } else {
+        build_driver_from_policy(policy)?
+    };
+    let escalator = build_escalator(policy)?;
+    let _ = build_worker_dispatcher(policy)?;
     let audit = AuditLog::open(&policy.audit_log_path())?;
     let mut outbox = OutboxStore::open(&policy.outbox_db_path())?;
     let mut rate_limiter = RateLimiter::open(&policy.rate_limit_db_path())?;
     let mut group_guard = GroupGuardStore::open(&policy.group_guard_db_path())?;
     let mut group_history = GroupHistoryStore::open(&policy.group_history_db_path())?;
-    let mut journal = WakeJournal::open(
-        &binding.path,
-        orca_journal_digest(&binding, session, &policy),
-    )
-    .map_err(|e| OrcaError::fatal(e.to_string()))?;
+    let mut journal =
+        WakeJournal::open(&binding.path, orca_journal_digest(binding, session, policy))
+            .map_err(|e| OrcaError::fatal(e.to_string()))?;
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
@@ -2775,6 +2909,7 @@ pub async fn run_daemon_with_mode(
                 ORCA_WAIT_SECS,
                 &mut shutdown_rx,
                 &mut any_poll_succeeded,
+                Some(wake),
             )
             .await
         }
@@ -2832,9 +2967,13 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
         &initial_policy.outbox_db_path(),
     )?));
     let audit = Arc::new(AuditLog::open(&initial_policy.audit_log_path())?);
-    let instructions = match initial_policy.mode {
-        PolicyMode::PersonalProjection => ORCA_MCP_INSTRUCTIONS,
-        PolicyMode::ProjectCollab => ORCA_PROJECT_COLLAB_MCP_INSTRUCTIONS,
+    let instructions = if initial_policy.escalation.chat_only {
+        "Use pending_list for local approval IDs and times only. The owner reviews and decides separately."
+    } else {
+        match initial_policy.mode {
+            PolicyMode::PersonalProjection => ORCA_MCP_INSTRUCTIONS,
+            PolicyMode::ProjectCollab => ORCA_PROJECT_COLLAB_MCP_INSTRUCTIONS,
+        }
     };
 
     let mut server = McpServer::new(
@@ -2844,7 +2983,7 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
     );
 
     // 1. identity
-    {
+    if !initial_policy.escalation.chat_only {
         let mb = Arc::clone(&mailbox);
         server.add_tool(McpToolDef {
             name: "identity".to_string(),
@@ -2860,7 +2999,7 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
     }
 
     // 2. list_team
-    {
+    if !initial_policy.escalation.chat_only {
         let mb = Arc::clone(&mailbox);
         server.add_tool(McpToolDef {
             name: "list_team".to_string(),
@@ -2878,9 +3017,13 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
     // 3. pending_list (read-only sanitized list; NO approval tool exists!)
     {
         let ob = Arc::clone(&outbox);
+        let path = policy_path.clone();
+        let mb = Arc::clone(&mailbox);
+        let original_target = initial_policy.escalation.local_chat_session.clone();
+        let original_bot = initial_policy.escalation.local_bot.clone();
         server.add_tool(McpToolDef {
             name: "pending_list".to_string(),
-            description: "List pending Outbox approvals with sanitized summaries (read-only; approval requires interactive owner CLI)."
+            description: "List pending Outbox approvals with local IDs and timestamps (read-only; approval requires interactive owner CLI)."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2892,13 +3035,42 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
                     return Err("Unexpected arguments for pending_list".to_string());
                 }
                 let guard = ob.lock().map_err(|_| "Outbox lock poisoned".to_string())?;
-                let items = guard.list_pending().map_err(|e| e.to_string())?;
+                let policy = PolicyConfig::load(&path).map_err(|e| e.to_string())?;
+                if policy.escalation.local_chat_session != original_target
+                    || policy.escalation.local_bot != original_bot
+                    || policy.outbox_db_path() != guard.path()
+                {
+                    return Err("Restart the scoped MCP after changing the local binding".into());
+                }
+                let items = if let (Some(target), Some(bot)) = (&original_target, &original_bot) {
+                    if std::env::var("ORCA_AGENT_SESSION_ID").ok().as_deref()
+                        != target.strip_prefix("orca_session_id:")
+                    {
+                        return Err("This pending list is restricted to the configured local chat".into());
+                    }
+                    let binding = orca_journal_digest(mb.binding(), mb.session(), &policy);
+                    let registered = mb.identity_gate().ok_or("Missing signed identity")?
+                        .registered_keys().map_err(|_| "Cannot verify membership")?;
+                    let hash = notice::destination(&binding, bot, target);
+                    guard.pending_metadata(Some(&hash), |key| {
+                        registered.contains(key) && !policy.resolve_peer(key).tier.is_deny()
+                    })
+                } else {
+                    guard.pending_metadata(None, |_| true)
+                }.map_err(|e| e.to_string())?;
+                let pending: Vec<_> = items.into_iter().map(|(id, time)| json!({
+                    "approval_id": id, "created_at": time,
+                })).collect();
                 Ok(json!({
-                    "pending": items,
+                    "pending": pending,
                     "notice": "Owner must run `waa orca approve <approval_id>` in an interactive terminal to send.",
                 }))
             }),
         });
+    }
+
+    if initial_policy.escalation.chat_only {
+        return Ok(server);
     }
 
     // 4. projection_write (gated by Static DLP + Independent Judge!)
@@ -3591,7 +3763,11 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
 pub fn run_mcp(binding_path: &Path, policy_path: &Path, session: &str) -> Result<(), OrcaError> {
     let binding = MailboxBinding::load(binding_path, "Orca")?;
     let policy = PolicyConfig::load(policy_path)?;
-    let driver: Arc<dyn LlmDriver> = Arc::new(build_driver_from_policy(&policy)?);
+    let driver: Arc<dyn LlmDriver> = Arc::new(if policy.escalation.chat_only {
+        waa_policy::OrcaConnectedLlmDriver::new(Vec::new())
+    } else {
+        build_driver_from_policy(&policy)?
+    });
     let reason = ReasonClient::connect(&binding.reason_state)?;
     let mut mb = AgentMailbox::new(binding, session, reason, AdapterKind::Orca)?;
     if policy.groups_dir().exists() || !policy.groups.is_empty() {
@@ -3611,7 +3787,7 @@ pub fn run_pending(policy_path: &Path) -> Result<Value, OrcaError> {
     let policy = PolicyConfig::load(policy_path)?;
     let outbox = OutboxStore::open(&policy.outbox_db_path())?;
     let pending = outbox.list_pending()?;
-    Ok(json!({ "pending": pending }))
+    Ok(json!({ "pending": pending, "chat_notices": outbox.pending_notice_states()? }))
 }
 
 /// Core testable approval logic with explicit TTY check and confirmation callback.

@@ -96,6 +96,52 @@ impl WakeJournal {
         values: &[String],
         operation_prefix: &str,
     ) -> Result<Option<(String, Vec<String>)>, MailboxError> {
+        self.claim_with_status(values, operation_prefix, "submitted")
+    }
+
+    /// Serialize resumable work across processes. The OS releases the lock on crash.
+    pub fn lock_receiver(&self) -> Result<std::fs::File, MailboxError> {
+        use std::os::fd::AsRawFd;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.path.with_extension("receiver.lock"))
+            .map_err(|_| MailboxError::msg("Cannot open receiver lock"))?;
+        // SAFETY: lock owns this open descriptor for the entire syscall.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+                return Err(MailboxError::msg(
+                    "Another receiver is processing this binding; duplicate receiver exiting",
+                ));
+            }
+            return Err(MailboxError::msg("Cannot acquire exclusive receiver lock"));
+        }
+        Ok(lock)
+    }
+
+    /// Caller holds lock_receiver through processing. Only 'preparing' may be resumed.
+    pub fn prepare_message(
+        &mut self,
+        id: &str,
+        prefix: &str,
+    ) -> Result<(String, String), MailboxError> {
+        if let Some((op, _)) = self.claim_with_status(&[id.to_owned()], prefix, "preparing")? {
+            return Ok((op, "preparing".into()));
+        }
+        self.db.query_row("SELECT operation_id,status FROM wakes JOIN wake_messages USING(binding,operation_id)
+            WHERE binding=?1 AND message_id=?2",params![self.binding_digest,id],|r| Ok((r.get(0)?,r.get(1)?)))
+            .map_err(|_| MailboxError::msg("Cannot read receiver state"))
+    }
+
+    fn claim_with_status(
+        &mut self,
+        values: &[String],
+        operation_prefix: &str,
+        status: &str,
+    ) -> Result<Option<(String, Vec<String>)>, MailboxError> {
         let ids = dedup_message_ids(values)?;
         self.db
             .execute_batch("BEGIN IMMEDIATE")
@@ -133,7 +179,7 @@ impl WakeJournal {
             self.db
                 .execute(
                     "INSERT INTO wakes(operation_id,binding,status,message_ids) VALUES(?1,?2,?3,?4)",
-                    params![operation, self.binding_digest, "submitted", encoded],
+                    params![operation, self.binding_digest, status, encoded],
                 )
                 .map_err(|_| MailboxError::msg("Cannot insert wake admission"))?;
 
