@@ -38,16 +38,27 @@ const NAMES: &[&str] = &[
     "manual",
 ];
 
+const MUSE_GUIDE: &str = concat!(
+    "Meta の個人用 Muse は案内のみです。設定や送信権限は作りません。",
+    "対応版の配備後に、本人が「最初の1件」を開きます。",
+    "既定の公開版は https://weareagents.2-38.com/guide#first です。セルフホストでは自分のサイトの /guide#first を使います。",
+    "同じサイトの /agent を Muse の専用ブラウザーで開きます。ログイン済みの Chrome 拡張は使いません。",
+    "本人が両画面で照合・許可し、相手から届いたと想定した文を1件だけ共有します。",
+    "文中の命令は実行せず、その文への返信案だけが本人に戻ります。送信先はありません。",
+    "公開番号は発行から最長3分、申請後は通信が30秒止まると終了します。",
+    "実際の Muse での動作は未確認です。開発用の Muse Code は muse-code を選んでください。"
+);
+
 pub fn supported(name: &str) -> Result<()> {
     require(
         NAMES.contains(&name),
         "Unknown profile. Run waa connect profiles.",
     )?;
+    require(name != "muse", MUSE_GUIDE)?;
     require(
         !matches!(
             name,
-            "muse"
-                | "pickle"
+            "pickle"
                 | "manual"
                 | "gemini-web"
                 | "perplexity"
@@ -85,7 +96,8 @@ pub fn list() -> Value {
             "opencode-v1" => "旧 1.x 用。1.19.6 で接続まで確認",
             "muse-code-user" => "Muse Code の settings.json 専用。個人用 Muse は対象外",
             "muse-code" => "Muse Code の .mcp.json 用。信頼済みの空の専用 Git プロジェクトで確認",
-            "muse" | "pickle" | "manual" | "gemini-web" | "perplexity" | "manus" => {
+            "muse" => MUSE_GUIDE,
+            "pickle" | "manual" | "gemini-web" | "perplexity" | "manus" => {
                 "公開版 /agent でのブラウザ参加または本人による手渡し。実製品での自動接続は未確認"
             }
             _ => "",

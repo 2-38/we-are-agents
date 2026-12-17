@@ -43,6 +43,8 @@ pub enum Commands {
     /// List client names and support boundaries
     Profiles,
     /// Create a NEW private directory. Prints a settings fragment, never installs it.
+    /// For guidance only, use --profile muse without any local settings.
+    /// Local profiles require --dir, --binding, --policy, --peer and --from.
     Setup {
         #[arg(long)]
         profile: String,
@@ -50,17 +52,17 @@ pub enum Commands {
         #[arg(long)]
         project_id: Option<String>,
         #[arg(long)]
-        dir: PathBuf,
+        dir: Option<PathBuf>,
         #[arg(long)]
-        binding: PathBuf,
+        binding: Option<PathBuf>,
         #[arg(long)]
-        policy: PathBuf,
+        policy: Option<PathBuf>,
         /// One enrolled peer label from policy.toml
         #[arg(long)]
-        peer: String,
+        peer: Option<String>,
         /// Owner-selected owner/session@machine address
         #[arg(long)]
-        from: String,
+        from: Option<String>,
         /// Enable owner-only terminal replies after DLP, Judge and individual confirmation
         #[arg(long)]
         allow_replies: bool,
@@ -550,7 +552,16 @@ fn execute(command: Commands) -> Result<()> {
             from,
             allow_replies,
         } => {
+            // Guidance-only profiles must never resolve local paths or create a link.
             profiles::supported(&profile)?;
+            let (Some(dir), Some(binding), Some(policy), Some(peer), Some(from)) =
+                (dir, binding, policy, peer, from)
+            else {
+                return Err(Stop(
+                    "Local setup requires --dir, --binding, --policy, --peer and --from.",
+                )
+                .into());
+            };
             private_dir(
                 dir.parent()
                     .ok_or(Stop("Choose a new directory under private storage."))?,
