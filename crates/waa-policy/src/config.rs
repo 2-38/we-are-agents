@@ -1070,12 +1070,31 @@ impl PolicyConfig {
             .map_err(|_| PolicyError::config("Invalid projection_file path"))
     }
 
+    /// Reservation requires a readable deny list whenever one is configured.
+    /// Keep optional-file handling for callers outside automated work.
+    pub fn permits_worker_text(&self, body: &str, brief: &str, summary: &str) -> bool {
+        if body.len() > self.max_inbound_bytes {
+            return false;
+        }
+        self.read_forbidden_substrings(true)
+            .and_then(|terms| crate::dlp::DlpScanner::new(&self.dlp, terms))
+            .is_ok_and(|scanner| {
+                [body, brief, summary]
+                    .into_iter()
+                    .all(|s| scanner.scan(s).is_ok())
+            })
+    }
+
     pub fn forbidden_substrings(&self) -> Result<Vec<String>, PolicyError> {
+        self.read_forbidden_substrings(false)
+    }
+
+    fn read_forbidden_substrings(&self, required: bool) -> Result<Vec<String>, PolicyError> {
         let Some(rel) = &self.dlp.forbidden_substrings_file else {
             return Ok(Vec::new());
         };
         let path = join_without_deref_leaf(&self.base_dir, rel)?;
-        if path.symlink_metadata().is_err() {
+        if !required && path.symlink_metadata().is_err() {
             return Ok(Vec::new());
         }
         let text = read_owner_file(

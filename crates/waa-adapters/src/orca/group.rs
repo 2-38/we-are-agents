@@ -423,7 +423,15 @@ pub(super) async fn receive<R: ReasonTransport>(
         } => {
             // A failed recheck consumes the request just like revocation. Record a
             // fixed outcome and ACK, so restoring authority cannot replay old work.
-            if !worker_still_allowed(mailbox, policy, &incoming, admitted_manifest.as_deref()) {
+            if !worker_still_allowed(
+                mailbox,
+                policy,
+                &incoming,
+                admitted_manifest.as_deref(),
+                dlp,
+                &sanitized_task_brief,
+                &safe_summary,
+            ) {
                 let mut entry = AuditEntry::new(
                     "group_worker_blocked_manifest_changed",
                     "blocked_sender_revoked_or_paused",
@@ -747,6 +755,9 @@ fn worker_still_allowed<R: ReasonTransport>(
     policy: &PolicyConfig,
     incoming: &GroupHistoryEntry,
     admitted: Option<&GroupManifest>,
+    dlp: &DlpScanner,
+    brief: &str,
+    summary: &str,
 ) -> bool {
     let (Some(gate), Some(admitted)) = (mailbox.identity_gate(), admitted) else {
         return false;
@@ -764,6 +775,12 @@ fn worker_still_allowed<R: ReasonTransport>(
         || fresh.state_dir != policy.state_dir
         || fresh.project_collab != policy.project_collab
         || Some(group) != policy.groups.get(group_id)
+        || (policy.dlp.forbidden_substrings_file.is_some()
+            && fresh.dlp.forbidden_substrings_file.is_none())
+        || [incoming.body.as_str(), brief, summary]
+            .into_iter()
+            .any(|s| dlp.scan(s).is_err())
+        || !fresh.permits_worker_text(&incoming.body, brief, summary)
     {
         return false;
     }

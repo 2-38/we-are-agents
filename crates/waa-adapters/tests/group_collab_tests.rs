@@ -216,6 +216,13 @@ enum DuringTriage {
     DisableWorker,
     MissingPolicy,
     EnableWorker,
+    OtherGroup,
+    NewLimit,
+    DenyBrief,
+    DenySummary,
+    DenyMessage,
+    MissingDlp,
+    InvalidDlp,
     Join,
 }
 
@@ -240,6 +247,37 @@ fn worker_rechecks_both_members_and_owner_permission_after_triage() {
     ] {
         project_scenario(Some(change));
     }
+}
+
+#[test]
+fn worker_allows_unrelated_group_change() {
+    project_scenario(Some(DuringTriage::OtherGroup));
+}
+
+#[test]
+fn worker_rechecks_inbound_limit() {
+    project_scenario(Some(DuringTriage::NewLimit));
+}
+
+#[test]
+fn worker_rechecks_task_brief() {
+    project_scenario(Some(DuringTriage::DenyBrief));
+}
+
+#[test]
+fn worker_rechecks_safe_summary() {
+    project_scenario(Some(DuringTriage::DenySummary));
+}
+
+#[test]
+fn worker_rechecks_peer_message() {
+    project_scenario(Some(DuringTriage::DenyMessage));
+}
+
+#[test]
+fn worker_requires_configured_dlp_file() {
+    project_scenario(Some(DuringTriage::MissingDlp));
+    project_scenario(Some(DuringTriage::InvalidDlp));
 }
 
 fn project_scenario(change: Option<DuringTriage>) {
@@ -435,7 +473,7 @@ manifest_request_cooldown_secs = 1
         "risk_flags": [],
         "draft_reply": null,
         "sanitized_task_brief": "Add lot_number column to CSV export in TSUQREA/koujo-koujo and open a Draft PR.",
-        "safe_summary": "Add lot_number column to CSV export"
+        "safe_summary": "Synthetic export summary"
     }));
     let escalator = SpyEscalator::default();
     let dispatcher = SpyWorkerDispatcher::default();
@@ -507,7 +545,29 @@ manifest_request_cooldown_secs = 1
             _ => None,
         };
         let policy_text = pol_txt.clone();
+        let deny_file = policy.base_dir.join("dlp-deny.txt");
         *triage_llm.on_complete.lock().unwrap() = Some(Box::new(move || match case {
+            OtherGroup => {
+                write_0600(
+                    &config,
+                    &format!("{policy_text}\n[groups.grp_other]\nenabled = false\n"),
+                );
+                assert!(
+                    PolicyConfig::load(&config)
+                        .unwrap()
+                        .groups
+                        .contains_key("grp_other")
+                );
+            }
+            NewLimit => write_0600(
+                &config,
+                &policy_text.replace("max_inbound_bytes = 16384", "max_inbound_bytes = 1"),
+            ),
+            DenyBrief => write_0600(&deny_file, "lot_number"),
+            DenySummary => write_0600(&deny_file, "Synthetic export summary"),
+            DenyMessage => write_0600(&deny_file, "ロット番号列"),
+            MissingDlp => fs::remove_file(deny_file).unwrap(),
+            InvalidDlp => fs::write(deny_file, [0xff]).unwrap(),
             Missing => fs::remove_file(path).unwrap(),
             UnsafePermissions => {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap()
@@ -571,7 +631,7 @@ manifest_request_cooldown_secs = 1
 
     let tick1 = poll();
     if let Some(case) = change {
-        let allowed = case == Join;
+        let allowed = matches!(case, Join | OtherGroup);
         assert_eq!(tick1.auto_replied, usize::from(allowed), "{case:?}");
         assert_eq!(
             dispatcher.jobs.lock().unwrap().len(),
@@ -587,6 +647,7 @@ manifest_request_cooldown_secs = 1
         }
         // Restore the synthetic sources so replay tests the journal, not signature failure.
         write_0600(&policy_path, &pol_txt);
+        write_0600(&policy.base_dir.join("dlp-deny.txt"), "");
         pbot_gate_init.group_store().save(&initial).unwrap();
         assert_eq!(reason.state.lock().unwrap().acked, ["r-1"]);
         reason.push_inbox(json!({ "id": "r-1", "wake": true, "reply_to": null, "body": msg1_env }));
@@ -647,7 +708,15 @@ manifest_request_cooldown_secs = 1
                     .count(),
                 1
             );
-            assert!(!audit.to_string().contains("synthetic-invalid-manifest"));
+            let log = audit.to_string();
+            for text in [
+                "synthetic-invalid-manifest",
+                "lot_number",
+                "Synthetic export summary",
+                "ロット番号列",
+            ] {
+                assert!(!log.contains(text));
+            }
         }
         return;
     }
