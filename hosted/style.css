@@ -247,3 +247,37 @@ body {
 #results p {
   white-space: pre-wrap;
 }
+a {
+  color: #254cae;
+  text-underline-offset: 4px;
+}
+.guide,
+footer {
+  font-size: 14px;
+  margin: 0 0 16px;
+  line-height: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.download {
+  background: #3756c1;
+  color: white;
+  display: inline-block;
+  border-radius: 12px;
+  padding: 12px 20px;
+  text-decoration: none;
+  font-weight: 600;
+}
+pre,
+code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+pre {
+  padding: 16px;
+  border-radius: 12px;
+  background: #edf2fb;
+  user-select: all;
+}

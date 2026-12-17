@@ -1,3 +1,4 @@
+import { bridgeTest } from "./bridge-test.mjs";
 import { probe } from "./probe.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -139,6 +140,7 @@ test("isolated hosted service", async (t) => {
   await verifyVault(page, guest, code);
   await verifyMcp(t, page);
   await probe(browser, origin);
+  await bridgeTest(browser, origin);
   assert.equal(
     (
       await page.request.post(origin + "/api/finish", {

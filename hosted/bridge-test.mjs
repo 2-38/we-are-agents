@@ -1,0 +1,69 @@
+import { clientSource } from "./download.mjs";
+import { chromium } from "playwright";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+
+export async function bridgeTest(browser, origin) {
+  const dir = mkdtempSync(tmpdir() + "/waa-bridge-");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  let child;
+  try {
+    await page.goto(origin + "/guide");
+    assert.equal(await page.locator("a[download]").count(), 1);
+    const response = await page.request.get(origin + "/waa-session.mjs");
+    const source = await response.body();
+    assert.ok(
+      response.ok() &&
+        source.equals(Buffer.from(clientSource(origin))) &&
+        response.headers()["content-disposition"].includes("attachment") &&
+        (await page.textContent("body")).includes(
+          createHash("sha256").update(source).digest("hex"),
+        ),
+    );
+    const path = dir + "/waa-session.mjs";
+    writeFileSync(path, source, { mode: 0o600 });
+    await page.goto(origin);
+    await page.fill("#nickname", "動作確認用");
+    await page.selectOption("#duration", "5");
+    await page.click("#start");
+    await page.waitForSelector("#qr");
+    child = spawn("python3", ["bridge_test.py", path, process.execPath], {
+      stdio: ["pipe", "ignore", "inherit"],
+    });
+    const result = once(child, "exit");
+    child.stdin.on("error", () => {});
+    child.stdin.write((await page.inputValue("#link")) + "\n");
+    await page.getByText("承認する").click();
+    await page.fill("textarea", "ブラウザからの動作確認");
+    await page.getByText("送信", { exact: true }).click();
+    await page.getByText("端末からの動作確認").waitFor();
+    child.stdin.end("close\n");
+    assert.equal((await result)[0], 0);
+  } finally {
+    child?.kill();
+    if (await page.isVisible("#end")) await page.click("#end").catch(() => {});
+    await page.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const origin = process.env.WAA_ORIGIN;
+  if (!origin?.startsWith("https://") || new URL(origin).origin !== origin)
+    throw Error("Expected HTTPS origin");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    await bridgeTest(browser, origin);
+    console.log("PASS: browser and isolated CLI/MCP bridge");
+  } catch {
+    console.error("Bridge verification failed");
+    process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+}

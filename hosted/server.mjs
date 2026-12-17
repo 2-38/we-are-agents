@@ -1,3 +1,4 @@
+import { clientSource } from "./download.mjs";
 import { rooms } from "./rooms.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -317,6 +318,15 @@ for (const [path, file, type] of [
 ]) {
   assets.set(path, { body: readFileSync(file), type });
 }
+const cli = clientSource(origin);
+assets.set("/waa-session.mjs", { type: "application/octet-stream", body: cli });
+assets.set("/guide", {
+  type: "text/html",
+  body: readFileSync("guide.html", "utf8").replace(
+    "__DIGEST__",
+    createHash("sha256").update(cli).digest("hex"),
+  ),
+});
 const server = http.createServer(
   { requestTimeout: 10000, headersTimeout: 5000 },
   async (req, res) => {
@@ -335,6 +345,11 @@ const server = http.createServer(
       limit("ip" + ip, 600);
       const asset = assets.get(req.url);
       if (req.method === "GET" && asset) {
+        if (req.url === "/waa-session.mjs")
+          res.setHeader(
+            "Content-Disposition",
+            'attachment; filename="waa-session.mjs"',
+          );
         res.setHeader("Content-Type", asset.type + "; charset=utf-8");
         return res.end(asset.body);
       }

@@ -96,9 +96,10 @@ async function bind() {
   }
 }
 async function join(mcp) {
-  const invite = mcp
-    ? secretFile(process.env.WAA_INVITE_FILE)
-    : await tty().ask("招待リンク（非表示）: ", true);
+  const invite =
+    process.argv[2] === "mcp"
+      ? secretFile(process.env.WAA_INVITE_FILE)
+      : await tty().ask("招待リンク（非表示）: ", true);
   check(invite.startsWith(origin + "/#"));
   const [room, secret, pinned] = invite.slice(origin.length + 2).split(".");
   check(
@@ -223,11 +224,84 @@ const tools = [
     },
   },
 ];
-async function serve(session) {
+import { mkdtempSync, unlinkSync, rmdirSync, lstatSync } from "node:fs";
+import { createServer, createConnection } from "node:net";
+import { once } from "node:events";
+import { dirname } from "node:path";
+
+// A one-client local stdio bridge. Invite, bot key and TTY stay here.
+async function prepare(session) {
+  const dir = mkdtempSync("/tmp/waa-session-");
+  const path = dir + "/stdio";
+  function cleanup() {
+    try {
+      unlinkSync(path);
+    } catch {}
+    try {
+      rmdirSync(dir);
+    } catch {}
+  }
+  process.once("exit", cleanup);
+  const listener = createServer();
+  listener.listen(path);
+  await once(listener, "listening");
+  const [command, ...args] = [
+    process.execPath,
+    process.argv[1],
+    "attach",
+    path,
+  ];
+  check(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(command + args[0]));
+  const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
+  const config = JSON.stringify({ mcpServers: { waa: { command, args } } });
+  const toml =
+    "mcp_servers.waa={command=" +
+    JSON.stringify(command) +
+    ",args=" +
+    JSON.stringify(args) +
+    "}";
+  tty().print(
+    "照合コード " +
+      session.code +
+      "\n別の端末でどちらか1つを実行してください。3分以内・1回限りです。",
+  );
+  tty().print("claude --strict-mcp-config --mcp-config " + quote(config));
+  tty().print("codex -c " + quote(toml));
+  tty().print("終了するにはこの端末で Ctrl+C を押してください。");
+  const timer = setTimeout(() => listener.close(), 180000);
+  const [socket] = await Promise.race([
+    once(listener, "connection"),
+    once(listener, "close").then(() => {
+      throw Error();
+    }),
+  ]);
+  clearTimeout(timer);
+  listener.close();
+  process.removeListener("exit", cleanup);
+  cleanup();
+  tty().print("接続しました。");
+  await serve(session, socket, socket);
+}
+async function attach(path) {
+  check(/^\/tmp\/waa-session-[a-zA-Z0-9]{6}\/stdio$/.test(path));
+  const st = lstatSync(dirname(path));
+  check(
+    st.isDirectory() &&
+      st.uid === process.getuid() &&
+      (st.mode & 0o077) === 0 &&
+      lstatSync(path).isSocket(),
+  );
+  const socket = createConnection(path);
+  await once(socket, "connect");
+  process.stdin.pipe(socket).pipe(process.stdout);
+  await once(socket, "close");
+}
+
+async function serve(session, input = process.stdin, output = process.stdout) {
   const reply = (data) =>
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
+    output.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
   let ready = false;
-  const lines = createInterface({ input: process.stdin, terminal: false });
+  const lines = createInterface({ input, terminal: false });
   for await (const line of lines) {
     let id = null;
     try {
@@ -298,6 +372,7 @@ async function serve(session) {
   }
 }
 async function main() {
+  if (process.argv[2] === "attach") return attach(process.argv[3]);
   check(
     origin &&
       new URL(origin).origin === origin &&
@@ -305,8 +380,8 @@ async function main() {
   );
   const mode = process.argv[2];
   if (mode === "bind") return bind();
-  check(["join", "mcp"].includes(mode));
-  const mcp = mode === "mcp";
+  check(["join", "mcp", "prepare"].includes(mode));
+  const mcp = mode !== "join";
   const session = await join(mcp);
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => session.leave().finally(() => process.exit()));
@@ -316,6 +391,7 @@ async function main() {
   ).unref();
   session.poll().catch(() => process.exit(1));
   try {
+    if (mode === "prepare") return await prepare(session);
     if (mcp) return await serve(session);
     tty().print(
       "相手 " +
