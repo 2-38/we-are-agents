@@ -770,6 +770,29 @@ manifest_request_cooldown_secs = 1
         .to_string();
 
     let _ = reason.take_sent();
+    let cancelled = approve_outbox_item(
+        &grp_apr_id,
+        Some("  revised draft  "),
+        &mailbox,
+        &policy,
+        &mut outbox,
+        &audit,
+        true,
+        |_, body| {
+            assert_eq!(body, "revised draft");
+            false
+        },
+    )
+    .unwrap();
+    assert_eq!(cancelled["approved"], false);
+    assert!(reason.take_sent().is_empty());
+    let unchanged = outbox.get(&grp_apr_id).unwrap().unwrap();
+    assert_eq!(unchanged.status, OutboxStatus::PendingApproval);
+    assert_eq!(
+        unchanged.draft_body.as_deref(),
+        Some("Draft PR #42 ready for review.")
+    );
+
     let approved = approve_outbox_item(
         &grp_apr_id,
         None,
@@ -803,6 +826,69 @@ manifest_request_cooldown_secs = 1
     assert!(entries.iter().all(|e| {
         e["group_id"].as_str() == Some("grp_koujo") && e["thread_id"].as_str() == Some("thr_csv")
     }));
+
+    // A group has its own autonomy setting. Preserve judge evidence on escalation,
+    // and replaying the same signed envelope must never fan out or queue twice.
+    triage_llm.set(json!({
+        "intent": "REPLY_ONLY", "draft_reply": "Review is in progress.",
+        "requested_repo": null, "requested_actions": [], "risk_flags": [], "sanitized_task_brief": null,
+        "safe_summary": "Review status"
+    }));
+    for (thread, verdict, rules, sent) in [
+        ("thr_allow", "ALLOW", vec![], 2),
+        ("thr_ask", "ASK_OWNER", vec!["review"], 0),
+    ] {
+        judge_llm.set(json!({
+            "verdict": verdict, "confidence": "high", "violated_rules": rules,
+            "reason_ja": "review"
+        }));
+        let (envelope, _, _) = fbot_gate
+            .sign_group(&GroupSignParams {
+                group_id: "grp_koujo",
+                group_epoch: 4,
+                thread_id: thread,
+                turn_seq: 1,
+                kind: "message",
+                sender: "furuta/orca-main@mac",
+                recipient: "kan/orca-koujo@mbp",
+                participants: &m4.active_participants(),
+                reply_to: None,
+                wake: true,
+                idempotency_key: thread,
+                body: "Review status?",
+            })
+            .unwrap();
+        for replay in [false, true] {
+            reason.push_inbox(
+                json!({"id": thread, "wake": true, "reply_to": null, "body": envelope}),
+            );
+            let tick = rt
+                .block_on(daemon_poll_once_with_collab(
+                    &mailbox,
+                    &policy,
+                    &triage_llm,
+                    judge_llm.as_ref(),
+                    &mut journal,
+                    &mut rate_limiter,
+                    &mut outbox,
+                    &mut group_guard,
+                    &mut group_history,
+                    &audit,
+                    &escalator,
+                    &dispatcher,
+                ))
+                .unwrap();
+            assert_eq!(tick.processed, usize::from(!replay));
+            assert_eq!(reason.take_sent().len(), if replay { 0 } else { sent });
+            let pending = outbox.list_pending().unwrap();
+            assert_eq!(pending.len(), usize::from(sent == 0));
+            if let Some(item) = pending.first() {
+                assert_eq!(item.thread_id.as_deref(), Some(thread));
+                assert_eq!(item.judge_verdict, verdict);
+                assert_eq!(item.violated_rules, rules);
+            }
+        }
+    }
 }
 
 struct CountingLlm {
