@@ -1,0 +1,549 @@
+use std::fs;
+use std::future::Future;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use waa_adapters::orca::{
+    DEFAULT_ORCA_SESSION, LocalPullEscalator, OrcaPollMode, run_daemon_session_loop,
+};
+use waa_core::{ReasonError, ReasonTransport};
+use waa_identity::{IdentityGate, initialize_identity};
+use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
+use waa_policy::{
+    AuditLog, GroupGuardStore, GroupHistoryStore, LlmDriver, LlmDriverError, OutboxStore,
+    PolicyConfig, RateLimiter, default_policy_toml,
+};
+
+struct NoopLlm;
+
+impl LlmDriver for NoopLlm {
+    fn name(&self) -> &str {
+        "noop-llm"
+    }
+
+    fn complete_json<'a>(
+        &'a self,
+        _system_prompt: &'a str,
+        _user_prompt: &'a str,
+        _json_schema: &'a Value,
+        _timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, LlmDriverError>> + Send + 'a>> {
+        Box::pin(async {
+            Ok(json!({
+                "action": "NEEDS_OWNER",
+                "safe_summary": "test summary"
+            }))
+        })
+    }
+}
+
+#[derive(Default)]
+struct MockInboxState {
+    messages: Vec<Value>,
+    delivered_ids: Vec<String>,
+    inbox_wait_calls: usize,
+    inbox_nowait_calls: usize,
+    reject_wait_secs_protocol: bool,
+    disconnect_on_wait: bool,
+    hold_wait_duration: Option<Duration>,
+}
+
+struct InteractiveReason {
+    shared: Arc<(Mutex<MockInboxState>, Condvar)>,
+    recipient_addr: String,
+    machine: String,
+}
+
+impl InteractiveReason {
+    fn new(shared: Arc<(Mutex<MockInboxState>, Condvar)>) -> Self {
+        Self {
+            shared,
+            recipient_addr: "kan/orca-main".to_string(),
+            machine: "local-box".to_string(),
+        }
+    }
+}
+
+impl ReasonTransport for InteractiveReason {
+    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+        match op {
+            "register" => Ok(json!({ "address": self.recipient_addr })),
+            "who" => Ok(json!({ "machine": self.machine, "sessions": [] })),
+            "inbox" => {
+                let wait_secs = fields.get("wait_secs").and_then(Value::as_u64).unwrap_or(0);
+                let (lock, cvar) = &*self.shared;
+                let mut state = lock.lock().unwrap();
+                if wait_secs > 0 {
+                    state.inbox_wait_calls += 1;
+                    if state.disconnect_on_wait {
+                        return Err(ReasonError::Disconnected(
+                            "simulated disconnect during wait".to_string(),
+                        ));
+                    }
+                    if state.reject_wait_secs_protocol {
+                        return Err(ReasonError::Protocol(
+                            "unsupported wait_secs parameter".to_string(),
+                        ));
+                    }
+                    if let Some(hold) = state.hold_wait_duration {
+                        let (_guard, _) = cvar.wait_timeout(state, hold).unwrap();
+                        return Ok(json!({ "messages": [], "text": "" }));
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(wait_secs.min(2));
+                    while state.messages.is_empty() {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        let (next, res) = cvar.wait_timeout(state, remaining).unwrap();
+                        state = next;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                } else {
+                    state.inbox_nowait_calls += 1;
+                }
+                let msgs = state.messages.clone();
+                Ok(json!({ "messages": msgs, "text": "" }))
+            }
+            "delivered" => {
+                let (lock, _) = &*self.shared;
+                let mut state = lock.lock().unwrap();
+                if let Some(ids) = fields.get("ids").and_then(Value::as_array) {
+                    for id in ids.iter().filter_map(Value::as_str) {
+                        state.delivered_ids.push(id.to_string());
+                        state
+                            .messages
+                            .retain(|m| m.get("id").and_then(Value::as_str) != Some(id));
+                    }
+                }
+                Ok(json!({ "ok": true }))
+            }
+            _ => Ok(json!({ "ok": true })),
+        }
+    }
+}
+
+fn write_0600(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+struct TestHarness {
+    _tmp: tempfile::TempDir,
+    policy_path: std::path::PathBuf,
+    binding: MailboxBinding,
+    peer_gate: IdentityGate,
+    shared: Arc<(Mutex<MockInboxState>, Condvar)>,
+    mailbox: Arc<AgentMailbox<InteractiveReason>>,
+    journal: WakeJournal,
+    rate_limiter: RateLimiter,
+    outbox: OutboxStore,
+    group_guard: GroupGuardStore,
+    group_history: GroupHistoryStore,
+    audit: AuditLog,
+    escalator: LocalPullEscalator,
+}
+
+impl TestHarness {
+    fn new() -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("waa-orca-fast-")
+            .tempdir()
+            .unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+
+        let own_dir = root.join("own-id");
+        let peer_dir = root.join("peer-id");
+        let own_info = initialize_identity(&own_dir, "kan", "Kan", "Orca", None).unwrap();
+        let reg_path = own_dir.join("team.json");
+        let peer_info =
+            initialize_identity(&peer_dir, "taro", "Taro", "Pi", Some(&reg_path)).unwrap();
+        let mut reg: Value = serde_json::from_str(&fs::read_to_string(&reg_path).unwrap()).unwrap();
+        reg["agents"][&peer_info.public_key] = json!({
+            "owner_id": peer_info.owner_id,
+            "owner_name": peer_info.owner_name,
+            "agent_name": peer_info.agent_name,
+        });
+        reg["agents"][&own_info.public_key] = json!({
+            "owner_id": own_info.owner_id,
+            "owner_name": own_info.owner_name,
+            "agent_name": own_info.agent_name,
+        });
+        fs::write(&reg_path, serde_json::to_string_pretty(&reg).unwrap()).unwrap();
+        fs::copy(&reg_path, peer_dir.join("team.json")).unwrap();
+
+        let peer_gate = IdentityGate::from_file(&peer_dir.join("profile.json")).unwrap();
+
+        let cfg_dir = root.join("orca-cfg");
+        fs::create_dir_all(cfg_dir.join("state")).unwrap();
+        fs::create_dir_all(cfg_dir.join("projections")).unwrap();
+        fs::create_dir_all(cfg_dir.join("groups")).unwrap();
+        let policy_path = cfg_dir.join("policy.toml");
+        // Default tier is `deny`: verified signed messages are cleanly denied & ACKed with zero LLM calls!
+        let pol_text = default_policy_toml(&[], Some("Test Bot"));
+        write_0600(&policy_path, &pol_text);
+
+        let reason_state = root.join("reason-state");
+        fs::create_dir_all(&reason_state).unwrap();
+        let binding_path = cfg_dir.join("orca-binding.json");
+        write_0600(
+            &binding_path,
+            &serde_json::to_string_pretty(&json!({
+                "reason_state": reason_state.to_string_lossy(),
+                "workspace": cfg_dir.to_string_lossy(),
+                "identity": own_dir.join("profile.json").to_string_lossy(),
+            }))
+            .unwrap(),
+        );
+        let binding = MailboxBinding::load(&binding_path, "Orca").unwrap();
+        let policy = PolicyConfig::load(&policy_path).unwrap();
+
+        let shared = Arc::new((Mutex::new(MockInboxState::default()), Condvar::new()));
+        let reason = InteractiveReason::new(Arc::clone(&shared));
+        let mailbox = Arc::new(
+            AgentMailbox::new(
+                binding.clone(),
+                DEFAULT_ORCA_SESSION,
+                reason,
+                AdapterKind::Orca,
+            )
+            .unwrap(),
+        );
+        mailbox.register().unwrap();
+
+        let journal =
+            WakeJournal::open(&binding.path, "fast-receive-test-digest".to_string()).unwrap();
+        let rate_limiter = RateLimiter::open(&policy.rate_limit_db_path()).unwrap();
+        let outbox = OutboxStore::open(&policy.outbox_db_path()).unwrap();
+        let group_guard = GroupGuardStore::open(&policy.group_guard_db_path()).unwrap();
+        let group_history = GroupHistoryStore::open(&policy.group_history_db_path()).unwrap();
+        let audit = AuditLog::open(&policy.audit_log_path()).unwrap();
+        let escalator = LocalPullEscalator::new(&policy.state_dir);
+
+        Self {
+            _tmp: tmp,
+            policy_path,
+            binding,
+            peer_gate,
+            shared,
+            mailbox,
+            journal,
+            rate_limiter,
+            outbox,
+            group_guard,
+            group_history,
+            audit,
+            escalator,
+        }
+    }
+
+    fn sign_dm(&self, id: &str, body: &str) -> Value {
+        let signed_body = self
+            .peer_gate
+            .sign(
+                body,
+                "taro/pi-main",
+                "kan/orca-main@local-box",
+                None,
+                true,
+                &format!("idem-{id}"),
+            )
+            .unwrap();
+        json!({
+            "id": id,
+            "from": "taro/pi-main",
+            "to": "kan/orca-main",
+            "body": signed_body,
+            "wake": true,
+        })
+    }
+}
+
+#[tokio::test]
+async fn fast_wait_wakes_immediately_verifies_signature_and_explicitly_acks() {
+    let mut h = TestHarness::new();
+    let msg = h.sign_dm("msg_fast_1", "hello fast wake");
+    let shared = Arc::clone(&h.shared);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+
+    // Inject a signed message 50ms after daemon starts waiting, then trigger shutdown once ACKed.
+    let injector = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let injected_at = Instant::now();
+        {
+            let (lock, cvar) = &*shared;
+            let mut st = lock.lock().unwrap();
+            st.messages.push(msg);
+            cvar.notify_all();
+        }
+        // Poll until explicitly ACKed (should take < 300ms, NOT 2000ms legacy sleep!).
+        loop {
+            let acked = {
+                let (lock, _) = &*shared;
+                lock.lock()
+                    .unwrap()
+                    .delivered_ids
+                    .contains(&"msg_fast_1".to_string())
+            };
+            if acked {
+                let elapsed = injected_at.elapsed();
+                let _ = shutdown_tx.send(true);
+                return elapsed;
+            }
+            if injected_at.elapsed() > Duration::from_secs(2) {
+                let _ = shutdown_tx.send(true);
+                return injected_at.elapsed();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+
+    let _ = &h.binding;
+    let res = run_daemon_session_loop(
+        Arc::clone(&h.mailbox),
+        &h.policy_path,
+        &NoopLlm,
+        &h.escalator,
+        &mut h.journal,
+        &mut h.rate_limiter,
+        &mut h.outbox,
+        &mut h.group_guard,
+        &mut h.group_history,
+        &h.audit,
+        false,
+        OrcaPollMode::Wait,
+        Duration::from_secs(2),
+        2,
+        &mut shutdown_rx,
+    )
+    .await
+    .unwrap();
+    assert!(res);
+
+    let ack_elapsed = injector.await.unwrap();
+    let (lock, _) = &*h.shared;
+    let st = lock.lock().unwrap();
+    assert_eq!(st.delivered_ids, vec!["msg_fast_1"]);
+    assert!(
+        st.inbox_wait_calls >= 1,
+        "expected bounded wait_secs call to be used"
+    );
+    assert!(
+        ack_elapsed < Duration::from_millis(800),
+        "expected fast wake well under 2s legacy interval, got {:?}",
+        ack_elapsed
+    );
+}
+
+#[tokio::test]
+async fn quarantined_unread_message_prevents_spin_and_still_delivers_valid_messages() {
+    let mut h = TestHarness::new();
+    // Place an unsigned (quarantined) message in inbox that remains un-ACKed by design.
+    {
+        let (lock, _) = &*h.shared;
+        lock.lock().unwrap().messages.push(json!({
+            "id": "msg_unsigned_q",
+            "from": "mallory/spoof",
+            "to": "kan/orca-main",
+            "body": "unsigned spoof body",
+            "wake": true,
+        }));
+    }
+
+    let valid_msg = h.sign_dm("msg_valid_alongside_q", "legit signed message");
+    let shared = Arc::clone(&h.shared);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        {
+            let (lock, cvar) = &*shared;
+            lock.lock().unwrap().messages.push(valid_msg);
+            cvar.notify_all();
+        }
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let res = run_daemon_session_loop(
+        Arc::clone(&h.mailbox),
+        &h.policy_path,
+        &NoopLlm,
+        &h.escalator,
+        &mut h.journal,
+        &mut h.rate_limiter,
+        &mut h.outbox,
+        &mut h.group_guard,
+        &mut h.group_history,
+        &h.audit,
+        false,
+        OrcaPollMode::Wait,
+        Duration::from_millis(120),
+        2,
+        &mut shutdown_rx,
+    )
+    .await
+    .unwrap();
+    assert!(res);
+
+    let (lock, _) = &*h.shared;
+    let st = lock.lock().unwrap();
+    // Zero spin: wait_secs must NOT be called while quarantined_unread > 0, and total polls stay bounded!
+    assert_eq!(
+        st.inbox_wait_calls, 0,
+        "must not invoke wait_secs while un-ACKed quarantined messages exist"
+    );
+    assert!(
+        st.inbox_nowait_calls <= 6,
+        "expected bounded poll count without CPU spin, got {}",
+        st.inbox_nowait_calls
+    );
+    // Valid message was still verified & ACKed; quarantined message remained un-ACKed!
+    assert_eq!(st.delivered_ids, vec!["msg_valid_alongside_q"]);
+    assert_eq!(st.messages.len(), 1);
+    assert_eq!(st.messages[0]["id"], "msg_unsigned_q");
+}
+
+#[tokio::test]
+async fn protocol_error_on_wait_secs_automatically_falls_back_to_legacy_polling() {
+    let mut h = TestHarness::new();
+    {
+        let (lock, _) = &*h.shared;
+        lock.lock().unwrap().reject_wait_secs_protocol = true;
+    }
+
+    let msg = h.sign_dm("msg_after_fallback", "delivered after legacy fallback");
+    let shared = Arc::clone(&h.shared);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        {
+            let (lock, cvar) = &*shared;
+            lock.lock().unwrap().messages.push(msg);
+            cvar.notify_all();
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let res = run_daemon_session_loop(
+        Arc::clone(&h.mailbox),
+        &h.policy_path,
+        &NoopLlm,
+        &h.escalator,
+        &mut h.journal,
+        &mut h.rate_limiter,
+        &mut h.outbox,
+        &mut h.group_guard,
+        &mut h.group_history,
+        &h.audit,
+        false,
+        OrcaPollMode::Wait,
+        Duration::from_millis(80),
+        2,
+        &mut shutdown_rx,
+    )
+    .await
+    .unwrap();
+    assert!(res);
+
+    let (lock, _) = &*h.shared;
+    let st = lock.lock().unwrap();
+    assert_eq!(
+        st.inbox_wait_calls, 1,
+        "should fall back to legacy after first protocol rejection"
+    );
+    assert_eq!(st.delivered_ids, vec!["msg_after_fallback"]);
+}
+
+#[tokio::test]
+async fn disconnect_during_wait_propagates_recoverable_error_for_reconnect() {
+    let mut h = TestHarness::new();
+    {
+        let (lock, _) = &*h.shared;
+        lock.lock().unwrap().disconnect_on_wait = true;
+    }
+
+    let (_shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let err = run_daemon_session_loop(
+        Arc::clone(&h.mailbox),
+        &h.policy_path,
+        &NoopLlm,
+        &h.escalator,
+        &mut h.journal,
+        &mut h.rate_limiter,
+        &mut h.outbox,
+        &mut h.group_guard,
+        &mut h.group_history,
+        &h.audit,
+        false,
+        OrcaPollMode::Wait,
+        Duration::from_millis(100),
+        2,
+        &mut shutdown_rx,
+    )
+    .await
+    .expect_err("expected recoverable disconnect error");
+
+    assert!(
+        err.is_recoverable(),
+        "disconnect during wait must be recoverable for outer backoff loop: {err}"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_signal_interrupts_wait_promptly() {
+    let mut h = TestHarness::new();
+    {
+        let (lock, _) = &*h.shared;
+        lock.lock().unwrap().hold_wait_duration = Some(Duration::from_millis(1500));
+    }
+
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let shared = Arc::clone(&h.shared);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let started = Instant::now();
+    let res = run_daemon_session_loop(
+        Arc::clone(&h.mailbox),
+        &h.policy_path,
+        &NoopLlm,
+        &h.escalator,
+        &mut h.journal,
+        &mut h.rate_limiter,
+        &mut h.outbox,
+        &mut h.group_guard,
+        &mut h.group_history,
+        &h.audit,
+        false,
+        OrcaPollMode::Wait,
+        Duration::from_secs(2),
+        2,
+        &mut shutdown_rx,
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+
+    // Unblock background blocking thread cleanly before test teardown.
+    let (_, cvar) = &*shared;
+    cvar.notify_all();
+
+    assert!(res);
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "shutdown should interrupt wait promptly, took {:?}",
+        elapsed
+    );
+}
