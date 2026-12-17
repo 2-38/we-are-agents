@@ -564,6 +564,7 @@ test(
         await confirm(agent);
         const share = owner.getByRole("button", { name: "この1件だけを共有" });
         await share.waitFor();
+        assert.equal(await owner.getByText("不一致のため中止").count(), 0);
         assert.equal(await agent.locator("blockquote").count(), 0);
         await share.click();
         await agent

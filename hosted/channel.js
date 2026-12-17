@@ -1228,7 +1228,10 @@ function firstDraft() {
       state.textContent =
         "";
     get("reviewFirst").hidden = get("firstResult").hidden = true;
-    get("compose").hidden = get("numberStep").hidden = false;
+    get("compose").hidden =
+      get("numberStep").hidden =
+      get("firstHelp").hidden =
+        false;
     panel.replaceChildren();
   }
   get("clearFirst").onclick = () => {
@@ -1287,6 +1290,7 @@ function firstDraft() {
         get("reviewFirst").hidden = true;
         get("questionPreview").textContent = "";
         get("draftFirst").textContent = text;
+        get("firstHelp").hidden = true;
         get("firstResult").hidden = false;
         state.textContent = "返信案が届きました。連携は終了しました。";
       },
@@ -1459,8 +1463,7 @@ export function participant(panel, owner) {
           ? "この画面の参加を中止しました。"
           : "参加終了。期限切れ・取消・通信エラーの場合は新しい番号からやり直してください。",
     ).setAttribute("role", "status");
-    if (!owner && !submitted)
-      el("a", "参加ページに戻って新しい番号を作る").href = "/agent";
+    if (!owner && !submitted) el("a", "新しい番号でやり直す").href = "/agent";
   }
   const active = () => !done && panel.isConnected && (!owner || owner.active());
   function action(text, fn) {
@@ -1520,11 +1523,14 @@ export function participant(panel, owner) {
         state.textContent =
           "本人が操作を引き継ぎ、両画面のコードを直接確認してください。不一致や確認できない場合は取り消します。";
         if (x.personal) {
-          el(
+          const warning = el(
             "p",
             "最初の1件。送信先はありません。本人が両方で許可して共有後に AI に操作を戻します。片方の通信が30秒止まると終了します。",
           );
-          action("不一致のため中止", () => close("cancel"));
+          warning.className = "compareOnly";
+          action("不一致のため中止", () => close("cancel")).classList.add(
+            "compareOnly",
+          );
         }
         if (x.personal && !owner) document.getElementById("number")?.remove();
         action("一致を確認して許可", async () => {
@@ -1535,7 +1541,8 @@ export function participant(panel, owner) {
       }
       if (confirmed && x.ready && !ready) {
         ready = true;
-        panel.querySelector(".comparison")?.remove();
+        for (const cue of panel.querySelectorAll(".comparison,.compareOnly"))
+          cue.remove();
         state.textContent = owner
           ? "この1件が外部 AI に渡ります。保存・課金される場合があります。"
           : "本人が選ぶ1件を待っています。";
