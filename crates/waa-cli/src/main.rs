@@ -307,6 +307,9 @@ enum OrcaCommands {
         policy: PathBuf,
         #[arg(long)]
         run: bool,
+        /// Only test this one synthetic input on the explicitly configured HTTP driver.
+        #[arg(long,requires="run",value_parser=["image","frames","mp4"])]
+        media: Option<String>,
     },
     /// Detect installed Orca agents and generate starter owner-only policy.toml + orca-binding.json
     Init {
@@ -1009,18 +1012,33 @@ fn run(cli: Cli) -> Result<i32, String> {
                 println!("{out}");
                 Ok(0)
             }
-            OrcaCommands::Diagnose { policy, run } => {
+            OrcaCommands::Diagnose { policy, run, media } => {
                 use std::io::IsTerminal;
                 use waa_policy::{build_driver_from_policy, diagnosis};
                 let config = waa_policy::PolicyConfig::load(&policy).map_err(|e| e.to_string())?;
                 let active = build_driver_from_policy(&config).map_err(|e| e.to_string())?;
-                let report = if run && diagnosis::can_run(&active) {
+                let probe = media
+                    .as_deref()
+                    .map(waa_policy::llm::media::Input::parse)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let report = if run
+                    && diagnosis::can_run(&active)
+                    && probe.is_none_or(|kind| kind.supported(&config))
+                {
                     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
                         return Err("AI 診断には本人の端末確認が必要です。".into());
                     }
-                    eprintln!(
-                        "設定済みの各接続先に合成課題を最大 7 件ずつ送ります。外部送信と課金が発生する可能性があります。実行する場合は YES と入力してください。"
-                    );
+                    if let Some(kind) = probe {
+                        eprintln!(
+                            "指定した HTTP 接続先に合成課題（{}）を 1 件送ります。外部送信と課金が発生する可能性があります。実行する場合だけ YES と入力してください。",
+                            kind.label()
+                        );
+                    } else {
+                        eprintln!(
+                            "設定済みの各接続先に合成課題を最大 7 件ずつ送ります。外部送信と課金が発生する可能性があります。実行する場合は YES と入力してください。"
+                        );
+                    }
                     let mut answer = String::new();
                     std::io::stdin()
                         .read_line(&mut answer)
@@ -1030,7 +1048,14 @@ fn run(cli: Cli) -> Result<i32, String> {
                     }
                     tokio::runtime::Runtime::new()
                         .map_err(|e| e.to_string())?
-                        .block_on(diagnosis::run(&config, &active))
+                        .block_on(async {
+                            match probe {
+                                Some(kind) => {
+                                    waa_policy::llm::media::run(&config, &active, kind).await
+                                }
+                                None => diagnosis::run(&config, &active).await,
+                            }
+                        })
                         .map_err(|e| e.to_string())?
                 } else {
                     diagnosis::status(&config, &active)

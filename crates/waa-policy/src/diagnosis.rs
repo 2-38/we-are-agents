@@ -197,13 +197,15 @@ pub fn status(p: &PolicyConfig, active: &OrcaConnectedLlmDriver) -> Value {
     } else {
         "確認は合成課題の範囲のみです。権限や送信条件は変わりません。"
     };
-    json!({
-        "text":text,"decision":decision,"image":Mark::Unknown,"video":Mark::Unknown,
+    let mut report = json!({
+        "text":text,"decision":decision,
         "checked_at_unix":result.map(|r|r.checked_at),
         "notice":note, "checks":details,
         "needs_owner":text!=Mark::Passed || decision!=Mark::Passed,
-        "media_notice":"テキスト専用接続のため画像・動画の理解は未確認です。人によるファイル転送は可能です。"
-    })
+        "media_notice":"画像、静止画列、MP4 の判定は独立です。合成課題の範囲だけを示し、送受信の権限に影響しません。"
+    });
+    crate::llm::media::append_status(p, active, &mut report);
+    report
 }
 
 fn score(value: Result<Value, LlmDriverError>, expected: &str) -> Outcome {
