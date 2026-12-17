@@ -92,6 +92,8 @@ struct InMemoryReasonState {
     machine: String,
     inbox: Vec<Value>,
     sent: Vec<(String, String, bool)>,
+    sent_idempotency: Vec<(String, String, Option<String>)>,
+    fail_targets: std::collections::HashSet<String>,
     acked: Vec<String>,
 }
 
@@ -141,8 +143,34 @@ impl ReasonTransport for InMemoryReason {
             }
             "send" => {
                 let to = fields["to"].as_str().unwrap().to_string();
+                if st.fail_targets.contains(&to) {
+                    return Err(ReasonError::Disconnected(format!(
+                        "simulated send failure to {to}"
+                    )));
+                }
                 let body = fields["body"].as_str().unwrap().to_string();
                 let wake = fields["wake"].as_bool().unwrap_or(false);
+                let idem = fields
+                    .get("idempotency_key")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                // Enforce Reason's idempotency invariant in-memory: same (to, idem) with a
+                // different payload MUST be rejected just like the real Reason daemon.
+                if let Some(ref k) = idem
+                    && let Some((_, prev_body, _)) =
+                        st.sent_idempotency.iter().find(|(prev_to, _, prev_k)| {
+                            prev_to == &to && prev_k.as_deref() == Some(k.as_str())
+                        })
+                {
+                    if prev_body != &body {
+                        return Err(ReasonError::Protocol(
+                            "idempotency key reused with different payload".to_string(),
+                        ));
+                    }
+                    st.sent.push((to.clone(), body, wake));
+                    return Ok(json!({ "ids": [format!("sent-idem-{to}")] }));
+                }
+                st.sent_idempotency.push((to.clone(), body.clone(), idem));
                 st.sent.push((to, body, wake));
                 Ok(json!({ "ids": [format!("sent-{}", st.sent.len())] }))
             }
@@ -1540,4 +1568,281 @@ fn quarantine_rollback_audit_deduplicated_same_batch_sync_and_wake_false() {
             .any(|e| e["event"].as_str() == Some("group_message_no_wake")
                 && e["outcome"].as_str() == Some("recorded_only"))
     );
+}
+
+#[test]
+fn group_post_partial_failure_interleaved_post_and_retry_no_duplicate() {
+    let temp = tempfile::Builder::new()
+        .prefix("waa-grp-partial-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    let owner_dir = root.join("id-owner");
+    let peer_a_dir = root.join("id-peer-a");
+    let peer_b_dir = root.join("id-peer-b");
+    let owner_pub = initialize_identity(&owner_dir, "kan", "Kan", "Kan Owner", None)
+        .unwrap()
+        .public_key;
+    let reg_path = owner_dir.join("team.json");
+    let peer_a_pub = initialize_identity(&peer_a_dir, "pa", "Peer A", "Bot A", Some(&reg_path))
+        .unwrap()
+        .public_key;
+    let peer_b_pub = initialize_identity(&peer_b_dir, "pb", "Peer B", "Bot B", Some(&reg_path))
+        .unwrap()
+        .public_key;
+
+    let mut reg: Value = serde_json::from_str(&fs::read_to_string(&reg_path).unwrap()).unwrap();
+    reg["agents"][&peer_a_pub] =
+        json!({ "owner_id": "pa", "owner_name": "Peer A", "agent_name": "Bot A" });
+    reg["agents"][&peer_b_pub] =
+        json!({ "owner_id": "pb", "owner_name": "Peer B", "agent_name": "Bot B" });
+    fs::write(&reg_path, serde_json::to_string_pretty(&reg).unwrap()).unwrap();
+
+    let orca_owner = root.join("orca-owner");
+    run_init_with_mode(
+        &orca_owner,
+        Some("Owner"),
+        PolicyMode::ProjectCollab,
+        Some("ORG/repo"),
+    )
+    .unwrap();
+    let owner_groups = orca_owner.join("groups");
+
+    let mut owner_gate = IdentityGate::from_file(&owner_dir.join("profile.json")).unwrap();
+    owner_gate.set_groups_dir(owner_groups.clone());
+    owner_gate
+        .create_group(
+            "grp_partial",
+            "Partial Group",
+            "kan/owner@host",
+            Some("Kan"),
+        )
+        .unwrap();
+    owner_gate
+        .add_group_member(
+            "grp_partial",
+            GroupMember {
+                public_key: peer_a_pub,
+                address: "pa/orca-main@host-a".to_string(),
+                owner_id: "pa".to_string(),
+                owner_name: "Peer A".to_string(),
+                agent_name: "Bot A".to_string(),
+                role: GroupRole::PartnerBot,
+                label: Some("Bot A".to_string()),
+            },
+        )
+        .unwrap();
+    owner_gate
+        .add_group_member(
+            "grp_partial",
+            GroupMember {
+                public_key: peer_b_pub,
+                address: "pb/orca-main@host-b".to_string(),
+                owner_id: "pb".to_string(),
+                owner_name: "Peer B".to_string(),
+                agent_name: "Bot B".to_string(),
+                role: GroupRole::PartnerBot,
+                label: Some("Bot B".to_string()),
+            },
+        )
+        .unwrap();
+    let export_file = root.join("grp_partial.json");
+    owner_gate
+        .export_group("grp_partial", &export_file)
+        .unwrap();
+
+    let mut peer_a_gate = IdentityGate::from_file(&peer_a_dir.join("profile.json")).unwrap();
+    peer_a_gate.set_groups_dir(root.join("groups-a"));
+    peer_a_gate.import_group(&export_file, &owner_pub).unwrap();
+
+    let mut peer_b_gate = IdentityGate::from_file(&peer_b_dir.join("profile.json")).unwrap();
+    peer_b_gate.set_groups_dir(root.join("groups-b"));
+    peer_b_gate.import_group(&export_file, &owner_pub).unwrap();
+
+    let sender_reason = InMemoryReason::new("kan/owner@host", "host");
+    let sender_binding = MailboxBinding {
+        path: root.join("owner-binding.json"),
+        reason_state: root.join("rn"),
+        workspace: root.join("ws"),
+        identity: Some(owner_dir.join("profile.json")),
+    };
+    let sender_mb = AgentMailbox::new(
+        sender_binding,
+        "group-cli",
+        sender_reason.clone(),
+        AdapterKind::Orca,
+    )
+    .unwrap()
+    .with_groups_dir(owner_groups.clone());
+    sender_mb.register().unwrap();
+
+    // 1. Post 1 partially fails: Peer A succeeds, Peer B fails!
+    sender_reason
+        .state
+        .lock()
+        .unwrap()
+        .fail_targets
+        .insert("pb/orca-main@host-b".to_string());
+    let p1_partial = run_post_with_mailbox(
+        &owner_gate,
+        &sender_mb,
+        "grp_partial",
+        None,
+        "Post 1 (partial failure then retry)",
+        None,
+        false,
+        None,
+        Some("idem-partial-p1"),
+    )
+    .unwrap();
+    assert_eq!(p1_partial["ok"], false);
+    assert_eq!(p1_partial["partial_failure"], true);
+    let thread_id = p1_partial["fanout"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p1_logical_id = p1_partial["fanout"]["logical_msg_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sent_p1_first = sender_reason.take_sent();
+    assert_eq!(sent_p1_first.len(), 1);
+    assert_eq!(sent_p1_first[0].0, "pa/orca-main@host-a");
+
+    // 2. Peer B recovers, and an interleaved Post 2 is posted to the SAME thread (turn_seq = 2).
+    sender_reason.state.lock().unwrap().fail_targets.clear();
+    let p2 = run_post_with_mailbox(
+        &owner_gate,
+        &sender_mb,
+        "grp_partial",
+        Some(&thread_id),
+        "Post 2 (interleaved)",
+        None,
+        false,
+        None,
+        Some("idem-interleaved-p2"),
+    )
+    .unwrap();
+    assert_eq!(p2["ok"], true);
+    let p2_logical_id = p2["fanout"]["logical_msg_id"].as_str().unwrap().to_string();
+    let sent_p2 = sender_reason.take_sent();
+    assert_eq!(sent_p2.len(), 2);
+
+    // 3. Retry Post 1 with the SAME idempotency_key AFTER interleaved Post 2!
+    // Must reuse turn_seq = 1 (byte-for-byte identical envelope for Peer A, delivers to Peer B).
+    let p1_retry = run_post_with_mailbox(
+        &owner_gate,
+        &sender_mb,
+        "grp_partial",
+        Some(&thread_id),
+        "Post 1 (partial failure then retry)",
+        None,
+        false,
+        None,
+        Some("idem-partial-p1"),
+    )
+    .unwrap();
+    assert_eq!(p1_retry["ok"], true);
+    assert_eq!(p1_retry["partial_failure"], false);
+    assert_eq!(p1_retry["fanout"]["logical_msg_id"], p1_logical_id);
+    let sent_p1_retry = sender_reason.take_sent();
+    assert_eq!(sent_p1_retry.len(), 2);
+    let p1_for_a_retry = sent_p1_retry
+        .iter()
+        .find(|(to, _, _)| to == "pa/orca-main@host-a")
+        .unwrap();
+    let p1_for_b_retry = sent_p1_retry
+        .iter()
+        .find(|(to, _, _)| to == "pb/orca-main@host-b")
+        .unwrap();
+    assert_eq!(
+        p1_for_a_retry.1, sent_p1_first[0].1,
+        "Retried envelope for Peer A must be byte-for-byte identical even after interleaved Post 2"
+    );
+
+    // 4. Verify Peer A receiver side: even if a duplicate copy of Post 1 arrives with a new msg_id,
+    // group_admissions quarantines it as `replayed_message` so Peer A processes Post 1 ONLY ONCE.
+    let p2_for_a = sent_p2
+        .iter()
+        .find(|(to, _, _)| to == "pa/orca-main@host-a")
+        .unwrap();
+    let peer_a_inbox = json!({
+        "text": "RAW",
+        "messages": [
+            { "id": "a-p1-first", "wake": false, "reply_to": null, "body": sent_p1_first[0].1 },
+            { "id": "a-p2", "wake": false, "reply_to": null, "body": p2_for_a.1 },
+            { "id": "a-p1-dup", "wake": false, "reply_to": null, "body": p1_for_a_retry.1 }
+        ]
+    });
+    let filtered_a = peer_a_gate
+        .filter_inbox(&peer_a_inbox, "pa/orca-main@host-a", Some("host-a"))
+        .unwrap();
+    let a_msgs = filtered_a["messages"].as_array().unwrap();
+    let a_quar = filtered_a["quarantined"].as_array().unwrap();
+    assert_eq!(
+        a_msgs.len(),
+        2,
+        "Peer A must admit Post 1 once and Post 2 once"
+    );
+    assert_eq!(a_msgs[0]["logical_msg_id"], p1_logical_id);
+    assert_eq!(a_msgs[0]["turn_seq"], 1);
+    assert_eq!(a_msgs[1]["logical_msg_id"], p2_logical_id);
+    assert_eq!(a_msgs[1]["turn_seq"], 2);
+    assert_eq!(a_quar.len(), 1);
+    assert_eq!(a_quar[0]["id"], "a-p1-dup");
+    assert_eq!(a_quar[0]["reason"], "replayed_message");
+
+    // 5. Verify Peer B receiver side: receives Post 2 first, then retried Post 1 (turn_seq = 1);
+    // both verify cleanly and sort chronologically [Post 1 (turn_seq=1), Post 2 (turn_seq=2)].
+    let p2_for_b = sent_p2
+        .iter()
+        .find(|(to, _, _)| to == "pb/orca-main@host-b")
+        .unwrap();
+    let peer_b_inbox = json!({
+        "text": "RAW",
+        "messages": [
+            { "id": "b-p2", "wake": false, "reply_to": null, "body": p2_for_b.1 },
+            { "id": "b-p1-retry", "wake": false, "reply_to": null, "body": p1_for_b_retry.1 }
+        ]
+    });
+    let filtered_b = peer_b_gate
+        .filter_inbox(&peer_b_inbox, "pb/orca-main@host-b", Some("host-b"))
+        .unwrap();
+    let b_msgs = filtered_b["messages"].as_array().unwrap();
+    assert_eq!(b_msgs.len(), 2);
+    assert!(filtered_b["quarantined"].as_array().unwrap().is_empty());
+
+    let mut hist_b = GroupHistoryStore::open(&root.join("hist-b.sqlite3")).unwrap();
+    for m in b_msgs {
+        hist_b
+            .record(&GroupHistoryEntry {
+                group_id: "grp_partial".to_string(),
+                thread_id: m["thread_id"].as_str().unwrap().to_string(),
+                turn_seq: m["turn_seq"].as_u64().unwrap(),
+                logical_msg_id: m["logical_msg_id"].as_str().unwrap().to_string(),
+                group_epoch: m["group_epoch"].as_u64().unwrap(),
+                sender_pubkey: m["verified_identity"]["public_key"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                sender_address: m["from"].as_str().unwrap().to_string(),
+                sender_role: m["verified_identity"]["role"].as_str().unwrap().to_string(),
+                sender_label: "Kan".to_string(),
+                kind: "message".to_string(),
+                reply_to: None,
+                wake: false,
+                body: m["body"].as_str().unwrap().to_string(),
+                recorded_at: "2026-12-17T06:00:00Z".to_string(),
+            })
+            .unwrap();
+    }
+    let ordered_b = hist_b
+        .list_messages("grp_partial", Some(&thread_id), 10)
+        .unwrap();
+    assert_eq!(ordered_b.len(), 2);
+    assert_eq!(ordered_b[0].logical_msg_id, p1_logical_id);
+    assert_eq!(ordered_b[0].turn_seq, 1);
+    assert_eq!(ordered_b[1].logical_msg_id, p2_logical_id);
+    assert_eq!(ordered_b[1].turn_seq, 2);
 }
