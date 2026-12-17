@@ -165,6 +165,21 @@ let token = "",
   hit = 0,
   loading = false;
 const rooms = () => (isSample ? demo : live);
+// /history sends facts (kind, thread, scope, label: null) and leaves wording to the client.
+// This screen still renders pre-worded rooms, so word them once per changed response.
+const adapt = (list) =>
+  list.map((r) => ({
+    ...r,
+    subtitle:
+      r.kind === "group"
+        ? "グループ · " + r.thread
+        : r.scope === "archived"
+          ? "個別 · 保存済みの送受信"
+          : "個別 · 検証済みの受信のみ",
+    messages: r.messages.map((m) =>
+      m.label == null ? { ...m, label: m.mine ? "自分" : "参加者" } : m,
+    ),
+  }));
 const people = (r) =>
   Array.from(new Map(r.messages.map((m) => [m.author, m])).values());
 const clock = (t) =>
@@ -483,7 +498,7 @@ async function update() {
     if (res.status === 204) return;
     const data = await res.json();
     if (token !== before) return;
-    live = data.rooms;
+    live = adapt(data.rooms);
     revision = data.revision;
     if (!isSample) {
       const current = live.find((r) => r.id === room?.id);

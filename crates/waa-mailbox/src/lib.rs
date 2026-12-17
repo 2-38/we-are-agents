@@ -16,4 +16,4 @@ pub use mailbox::{
 pub use mcp_server::{
     McpServer, McpToolDef, SIGNED_MAILBOX_INSTRUCTIONS, build_signed_mailbox_server,
 };
-mod sent_history;
+pub mod sent_history;

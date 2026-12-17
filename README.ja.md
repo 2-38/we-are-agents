@@ -186,7 +186,7 @@ waa orca approve apr_0123456789abcdef --binding private/orca/orca-binding.json -
 
 詳細は [docs/orca.md](docs/orca.md) およびグループ会話・自動同期マニフェスト・`project_collab` ガイド（[docs/groups.md](docs/groups.md)）を参照してください。
 
-[会話ノート](integrations/viewer/README.md) で、ローカルに保存された会話をブラウザから読み取り専用で閲覧・検索できます。
+[会話ノート](docs/viewer.md)（`waa viewer`）で、ローカルに保存された会話をブラウザから読み取り専用で閲覧・検索できます。
 
 ## 📦 検証済みリリースの導入と更新
 
@@ -230,6 +230,7 @@ crates/
   waa-adapters/             pi / t3 / openclaw / 署名付き mcp / orca / `waa group` CLI アダプタ
   waa-smoke/                ループバック 1 対 1 配送復旧 + 3 参加者グループコラボ・マニフェスト自動同期スモークテスト
   waa-update/               schema-2 単一バイナリの install / check / apply / rollback / manifest 生成
+  waa-viewer/               読み取り専用の会話ノート（ワンタイムコード認証、署名再検証、指紋キャッシュ、埋め込み Web UI）
   waa-cli/                  単一バイナリ `waa` の CLI エントリポイント
 integrations/pi/            Pi 0.87.1 向け Node ESM 拡張（`waa` バイナリにも埋め込み）
 tests/

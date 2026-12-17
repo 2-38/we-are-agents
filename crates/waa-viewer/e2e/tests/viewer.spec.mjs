@@ -1,0 +1,128 @@
+// End-to-end: the real `waa viewer serve` (Rust) + the embedded frontend + synthetic signed stores.
+import { test, expect } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { appendLive, HIDDEN, identity, LIVE_MESSAGE } from "../data.mjs";
+import { issueCode, login, openRoom, refresh, state, watchErrors } from "./helpers.mjs";
+
+test("serves the app with the strict security headers", async ({ request }) => {
+  const res = await request.get("/");
+  expect(res.status()).toBe(200);
+  const h = res.headers();
+  expect(h["content-security-policy"]).toBe(
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; " +
+      "base-uri 'none'; form-action 'none'; object-src 'none'",
+  );
+  expect(h["cache-control"]).toContain("no-store");
+  expect(h["x-frame-options"]).toBe("DENY");
+  expect(h["referrer-policy"]).toBe("no-referrer");
+  const html = await res.text();
+  expect(html).not.toMatch(/<style|\sstyle=|\son[a-z]+=|<script(?![^>]*\ssrc=)/i);
+});
+
+test("logs in with a one-time code and opens the newest room", async ({ page }) => {
+  const errors = watchErrors(page);
+  await login(page);
+  await expect(page.locator("#title")).toContainText("リリース列車 v0.5");
+  await expect(page.locator("#title")).toContainText("main");
+  await expect(page.locator("#flow article")).toHaveCount(9);
+  await expect(page.locator("#flow article.mine")).toHaveCount(2);
+  await expect(page.locator("#flow article").last()).toContainText("OK、タグを打ってください");
+  await expect(page.locator("#flow pre", { hasText: "cargo run --bin waa -- smoke" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("refuses a code that was already used", async ({ page }) => {
+  const code = issueCode();
+  await page.goto("/");
+  await page.locator("#code").fill(code);
+  await page.locator("#code").press("Enter");
+  await expect(page.locator("#app")).toBeVisible();
+  await page.locator("#more").click();
+  await page.locator("#exit").click();
+  await expect(page.locator("#gate")).toBeVisible();
+  await page.locator("#code").fill(code);
+  await page.locator("#code").press("Enter");
+  await expect(page.locator("#error")).not.toBeEmpty();
+  await expect(page.locator("#app")).toBeHidden();
+});
+
+test("shows only verified, admitted direct messages", async ({ page }) => {
+  await login(page);
+  await openRoom(page, "OpenClaw@studio");
+  await expect(page.locator("#flow article")).toHaveCount(4);
+  await expect(page.locator("#flow article.mine")).toHaveCount(1);
+  await expect(page.locator("#flow article.mine")).toContainText("自分");
+  for (const body of HIDDEN) await expect(page.locator("#flow")).not.toContainText(body);
+  await openRoom(page, "Pi (mukumo)");
+  await expect(page.locator("#flow article")).toHaveCount(2);
+  await expect(page.locator("#flow article.mine")).toHaveCount(0);
+});
+
+test("filters rooms, searches and steps through matches", async ({ page }) => {
+  await login(page);
+  await page.locator("#filter").fill("relay");
+  await expect(page.locator("#rooms .room")).toHaveCount(1);
+  await page.locator("#rooms .room").click();
+  await expect(page.locator("#title")).toContainText("設計レビュー: relay");
+  await page.locator("#more").click();
+  await page.locator("#find").click();
+  await page.locator("#query").fill("ジッター");
+  await expect(page.locator("#hits")).toHaveText("1 / 2");
+  await page.locator("#next").click();
+  await expect(page.locator("#hits")).toHaveText("2 / 2");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#search")).toBeHidden();
+});
+
+test("pages in older messages and disambiguates senders", async ({ page }) => {
+  await login(page);
+  await openRoom(page, "夜間ジョブ監視");
+  const shown = await page.locator("#flow article").count();
+  expect(shown).toBeLessThan(120);
+  await page.locator("#older").click();
+  await expect.poll(() => page.locator("#flow article").count()).toBeGreaterThan(shown);
+  await openRoom(page, "ペアプロ実験");
+  await expect(page.locator("#flow article")).toHaveCount(4);
+  await expect(page.locator("#flow")).toContainText("参加者");
+  // Author ids are the first 24 hex chars of SHA-256 over Python json.dumps([public_key]).
+  const prefix = (name) =>
+    createHash("sha256").update(JSON.stringify([identity(name).pub])).digest("hex").slice(0, 6);
+  await expect(page.locator("#flow")).toContainText(prefix("claude-a"));
+  await expect(page.locator("#flow")).toContainText(prefix("claude-b"));
+});
+
+test("lists participants with related rooms", async ({ page }) => {
+  await login(page);
+  await page.locator("#people").click();
+  const dialog = page.locator("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Orca");
+  await dialog.getByRole("button", { name: /設計レビュー: relay/ }).first().click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#title")).toContainText("設計レビュー: relay");
+});
+
+test.describe("mobile", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("navigates rooms through the drawer", async ({ page }) => {
+    await login(page);
+    await page.locator("#drawer").click();
+    await expect(page.locator("#app")).toHaveClass(/\bopen\b/);
+    await page.locator("#rooms .room", { hasText: "OpenClaw@studio" }).click();
+    await expect(page.locator("#app")).not.toHaveClass(/\bopen\b/);
+    await expect(page.locator("#title")).toContainText("OpenClaw@studio");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+});
+
+// Keep last: it writes a new row into the shared group database.
+test("picks up a message written to the database while open", async ({ page }) => {
+  await login(page);
+  await expect(page.locator("#flow article")).toHaveCount(9);
+  appendLive(state().cfg);
+  await refresh(page);
+  await expect(page.locator("#flow article").last()).toContainText(LIVE_MESSAGE);
+  await expect(page.locator("#flow article")).toHaveCount(10);
+});
