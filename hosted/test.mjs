@@ -53,12 +53,23 @@ test("isolated hosted service", async (t) => {
   ]) {
     assert.equal((await fetch(origin + path)).status, 400);
   }
-  const manifest = await (
-    await fetch(origin + "/.well-known/waa-build.json")
-  ).json();
+  const asset = async (path) => {
+    const headers = { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+    const get = await fetch(origin + path, { headers });
+    const head = await fetch(origin + path, { method: "HEAD", headers });
+    for (const response of [get, head]) {
+      assert.equal(response.status, 200);
+      assert.equal(
+        response.headers.get("cache-control"),
+        "no-store, no-transform",
+      );
+    }
+    return get;
+  };
+  const manifest = await (await asset("/.well-known/waa-build.json")).json();
   assert.equal(manifest.signed, false);
   for (const [path, sha] of Object.entries(manifest.files)) {
-    const bytes = await (await fetch(origin + path)).arrayBuffer();
+    const bytes = await (await asset(path)).arrayBuffer();
     assert.ok(digest(Buffer.from(bytes)) === sha);
   }
   const browser = await chromium.launch({ executablePath: process.env.CHROME });

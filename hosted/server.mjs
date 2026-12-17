@@ -483,7 +483,7 @@ const remote = process.env.WAA_REMOTE_MCP === "1" ? remoteService() : null;
 const server = http.createServer(
   { requestTimeout: 10000, headersTimeout: 5000 },
   async (req, res) => {
-    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store, no-transform");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
