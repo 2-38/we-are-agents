@@ -117,3 +117,9 @@ For a **scoped project bot** (e.g., `koujo-koujo Master`) collaborating with par
 - **Scoped Group MCP Tools**: In `mode = "project_collab"`, `waa orca mcp` adds read-only `group_list` and `group_thread_context` plus DLP/Judge/guard-gated `group_propose_post`. `approve`, `reject`, `policy_edit`, and owner-key signing remain physically absent.
 
 See [docs/groups.md](groups.md) for the complete group protocol, in-band owner-signed manifest auto-sync, and partner onboarding guide.
+
+### Operational boundaries
+
+Use a single receiver for each binding. A second process exits on lock contention. Before rolling back to a legacy binary, stop new deliveries and let this version drain the inbox. Check the binding journal privately with `sqlite3 -readonly private/orca/orca-binding.sqlite3 "SELECT status,count(*) FROM wakes WHERE status != 'accepted' GROUP BY status"`. Resolve unfinished operations first. Legacy versions can ACK an unfinished claim.
+
+With a local target configured, pending_list is scoped to verified incoming owner-review items. A proposal created via propose_reply returns its approval ID directly and remains visible to the owner in the CLI. It does not enqueue a Bot notification. If an accepted request can no longer be reconciled, inspect the chat and resolve each affected approval manually. Rows still sending hold the batch until resolved.

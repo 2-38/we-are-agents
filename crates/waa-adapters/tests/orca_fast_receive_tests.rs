@@ -617,13 +617,19 @@ chat_only = true"#,
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].safe_summary, "署名確認済みの新着通知です。");
     assert!(pending[0].draft_body.is_none());
-    assert!(h.outbox.inbound_saved(&op).unwrap());
+    assert!(h.outbox.inbound_draft(&op).unwrap().is_some());
+    let status_path = PolicyConfig::load(&h.policy_path)
+        .unwrap()
+        .state_dir
+        .join("pending-status.json");
+    fs::remove_file(&status_path).unwrap();
     // Simulate a crash after committing SQLite but before recording completion.
     h.journal.finish(&op, "preparing", None).unwrap();
     for _ in 0..2 {
         h.shared.0.lock().unwrap().messages.push(valid.clone());
         h.tick().await;
     }
+    assert!(status_path.exists());
     assert_eq!(h.outbox.list_pending().unwrap().len(), 1);
     assert_eq!(
         h.shared.0.lock().unwrap().delivered_ids,

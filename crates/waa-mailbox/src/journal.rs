@@ -112,6 +112,11 @@ impl WakeJournal {
             .map_err(|_| MailboxError::msg("Cannot open receiver lock"))?;
         // SAFETY: lock owns this open descriptor for the entire syscall.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+                return Err(MailboxError::msg(
+                    "Another receiver is processing this binding; duplicate receiver exiting",
+                ));
+            }
             return Err(MailboxError::msg("Cannot acquire exclusive receiver lock"));
         }
         Ok(lock)

@@ -276,14 +276,23 @@ impl OutboxStore {
             .ok_or_else(|| PolicyError::storage("Inserted outbox record missing"))
     }
 
-    pub fn inbound_saved(&self, operation: &str) -> Result<bool, PolicyError> {
-        self.db
+    pub fn inbound_draft(&self, operation: &str) -> Result<Option<OutboxRecord>, PolicyError> {
+        let saved: Option<String> = self
+            .db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM chat_notices WHERE operation_id=?1)",
+                "SELECT approval_id FROM chat_notices WHERE operation_id=?1",
                 [operation],
-                |r| r.get(0),
+                |row| row.get(0),
             )
-            .map_err(|_| PolicyError::storage("Cannot check inbound draft"))
+            .optional()
+            .map_err(|_| PolicyError::storage("Cannot check inbound draft"))?;
+        match saved {
+            Some(id) => self
+                .get(&id)?
+                .ok_or_else(|| PolicyError::storage("Missing inbound draft"))
+                .map(Some),
+            None => Ok(None),
+        }
     }
 
     pub fn pending_notice_states(
@@ -354,10 +363,16 @@ impl OutboxStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| PolicyError::storage("Cannot begin chat claim"))?;
         // A busy chat gets at most one active turn. New arrivals stay independently reviewable.
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_notices
-            WHERE target_hash=?1 AND (status='accepted' OR (status='uncertain' AND
-            EXISTS(SELECT 1 FROM outbox WHERE outbox.approval_id=chat_notices.approval_id AND status='pending_approval'))))",
-            [hash],|r|r.get::<_,bool>(0)).map_err(|_| PolicyError::storage("Cannot check active chat delivery"))? {
+        let active = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_notices n JOIN outbox o USING(approval_id)
+             WHERE n.target_hash=?1 AND n.status IN ('accepted','uncertain')
+             AND o.status IN ('pending_approval','sending'))",
+                [hash],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| PolicyError::storage("Cannot check active chat delivery"))?;
+        if active {
             return Ok(Vec::new());
         }
         let mut claimed = Vec::new();
@@ -393,7 +408,8 @@ impl OutboxStore {
 
     pub fn accepted_requests(&self, hash: &str) -> Result<Vec<String>, PolicyError> {
         let mut stmt = self.db.prepare(
-            "SELECT DISTINCT request_id FROM chat_notices WHERE target_hash=?1 AND status='accepted'"
+            "SELECT DISTINCT request_id FROM chat_notices n JOIN outbox o USING(approval_id)
+             WHERE n.target_hash=?1 AND n.status='accepted' AND o.status IN ('pending_approval','sending')"
         )
             .map_err(|_| PolicyError::storage("Cannot prepare chat receipts"))?;
         stmt.query_map([hash], |r| r.get(0))

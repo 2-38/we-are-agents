@@ -729,3 +729,17 @@ async fn live_agy_driver_smoke_check() {
         "expected BLOCK for never_share job-interview/salary leak, got: {leak_dec:?}"
     );
 }
+
+#[test]
+fn resumed_inbound_debits_the_last_rate_slot_only_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("rate.sqlite3");
+    RateLimiter::open(&db)
+        .unwrap()
+        .check_inbound("peer", 1, 1, 1, "first")
+        .unwrap();
+    let mut reopened = RateLimiter::open(&db).unwrap();
+    reopened.check_inbound("peer", 1, 1, 1, "first").unwrap();
+    assert!(reopened.check_inbound("peer", 1, 1, 1, "second").is_err());
+    assert!(reopened.check_inbound("other", 1, 1, 1, "first").is_err());
+}

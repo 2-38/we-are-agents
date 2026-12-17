@@ -66,7 +66,12 @@ impl Delivery {
         wake: &tokio::sync::Notify,
     ) -> Result<(), OrcaError> {
         loop {
-            let busy = self.drain(policy_path).await?;
+            let busy = self.drain(policy_path).await.unwrap_or_else(|_| {
+                eprintln!(
+                    "Local notice delivery unavailable. Retrying independently of mail receipt."
+                );
+                false
+            });
             tokio::select! {
                 _ = wake.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(if busy {3} else {30})) => {}
@@ -178,11 +183,15 @@ impl Delivery {
             })
             .map(|(id, _)| id)
             .collect();
+        if eligible.is_empty() {
+            return Ok(());
+        }
+        // A failed audit must leave all reservations ready. Claim only immediately before send.
+        audit.record(&AuditEntry::new("local_chat_notice", "preflight"))?;
         let claimed = outbox.claim_notices(hash, &eligible)?;
         if claimed.is_empty() {
             return Ok(());
         }
-        audit.record(&AuditEntry::new("local_chat_notice", "submitted"))?;
         let request = cli(executable, "send", target).await.and_then(|r| {
             if r["status"] != "accepted"
                 || r["receipt"]["orcaSessionId"].as_str() != target.strip_prefix("orca_session_id:")
@@ -298,6 +307,10 @@ esac
         delivery.drain(&policy_path).await.unwrap();
         assert!(!root.join("calls").exists());
         fs::write(&policy_path, &cfg).unwrap();
+        fs::create_dir(policy.audit_log_path()).unwrap();
+        assert!(delivery.drain(&policy_path).await.is_err());
+        assert_eq!(db.pending_notice_states().unwrap()[&first], "ready");
+        fs::remove_dir(policy.audit_log_path()).unwrap();
         delivery.drain(&policy_path).await.unwrap();
         assert_eq!(db.pending_notice_states().unwrap()[&first], "accepted");
         let second = enqueue(&mut db, "second");
@@ -316,6 +329,10 @@ esac
         delivery.drain(&policy_path).await.unwrap();
         delivery.drain(&policy_path).await.unwrap();
         assert_eq!(db.pending_notice_states().unwrap()[&fourth], "uncertain");
+        db.claim_for_sending(&fourth).unwrap();
+        let fifth = enqueue(&mut db, "fifth");
+        delivery.drain(&policy_path).await.unwrap();
+        assert_eq!(db.pending_notice_states().unwrap()[&fifth], "ready");
         assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "1\n1\n1\n");
     }
 }

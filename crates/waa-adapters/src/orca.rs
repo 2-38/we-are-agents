@@ -1039,8 +1039,33 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             ack_single(mailbox, msg_id);
             continue;
         }
-        // A crash after the atomic draft + notice commit needs only the transport ACK.
-        if outbox.inbound_saved(&operation_id)? {
+        // Only a preparing row can reach here. No escalation was attempted yet.
+        if let Some(saved) = outbox.inbound_draft(&operation_id)? {
+            if saved.status == waa_policy::OutboxStatus::PendingApproval
+                && saved.peer_pubkey == peer_pubkey
+                && !policy.resolve_peer(peer_pubkey).tier.is_deny()
+            {
+                let card = EscalationPayload {
+                    schema: ESCALATION_SCHEMA.to_string(),
+                    approval_id: saved.approval_id,
+                    sender_owner_id: sender_owner_id.to_string(),
+                    sender_label: saved.peer_label,
+                    tier: saved.tier,
+                    action: if saved.draft_body.is_some() {
+                        "REPLY"
+                    } else {
+                        "NEEDS_OWNER"
+                    }
+                    .to_string(),
+                    safe_summary: sanitize_summary(&saved.safe_summary, "peer", &dlp),
+                    draft_preview: None,
+                    judge_verdict: saved.judge_verdict,
+                    judge_reason_ja: "確認待ちです。".to_string(),
+                };
+                journal.finish(&operation_id, "submitted", None)?;
+                escalator.escalate(&card).await?;
+                report.escalated += 1;
+            }
             audit.record(&AuditEntry::new("inbound_recovered", "saved"))?;
             journal.finish(&operation_id, "accepted", Some(&json!({"outcome":"saved"})))?;
             ack_single(mailbox, msg_id);
@@ -1095,12 +1120,16 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                 resolved_peer.tier.as_str()
             ))
         })?;
-        if let Err(rate_err) = rate_limiter.check_and_record(
+        if let Err(rate_err) = rate_limiter.check_inbound(
             peer_pubkey,
             tier_cfg.rate_limit_per_hour,
             tier_cfg.effective_burst(),
             policy.global_wake_limit_per_hour,
+            &operation_id,
         ) {
+            if !matches!(rate_err, PolicyError::RateLimited(_)) {
+                return Err(rate_err.into());
+            }
             let mut entry =
                 AuditEntry::new("inbound_rate_limited", rate_err.to_string()).with_body_hash(body);
             entry.peer_pubkey = Some(peer_pubkey.to_string());
