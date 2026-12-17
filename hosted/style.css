@@ -315,3 +315,30 @@ pre {
 .handoff p {white-space:pre-wrap;unicode-bidi:plaintext}
 article .handoff, article .handoff div {max-height:none;overflow:visible}
 .handoff label,.handoff strong,#participant strong{display:block;margin-top:12px}
+
+#tryFirst a {
+  display: inline-block;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #3756c1;
+  color: white;
+  text-decoration: none;
+  font-weight: 600;
+}
+#first blockquote, #participant blockquote {
+  margin: 12px 0;
+  padding: 12px;
+  border-left: 3px solid #3756c1;
+  background: #f5f7fa;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#participant .comparison, #firstPair .comparison {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+#first > a {
+  display: block;
+  margin-top: 1rem;
+}

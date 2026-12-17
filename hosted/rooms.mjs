@@ -32,6 +32,9 @@ export function rooms({
     check(access === r.host || access === p.access);
     return { r, p };
   }
+  // A standalone exchange never belongs to a room. Both tabs must remain live.
+  const personalLive = (x) =>
+    x.end > now() && Math.min(x.ownerSeen, x.guestSeen) + 30000 > now();
   function agent(b, ip) {
     const { op, number } = b;
     if (op === "start") {
@@ -48,9 +51,25 @@ export function rooms({
       });
       return { number, control };
     }
-    if (op === "claim") limit("claim" + ip, 20);
+    if (op === "claim" || op === "personal") limit("claim" + ip, 20);
     const x = agents.get(number);
     check(x && x.end > now());
+    if (op === "personal") {
+      check(
+        !x.owner &&
+          x.agent !== b.pub &&
+          Object.keys(b).every((k) => ["op", "pub", "number"].includes(k)),
+      );
+      const control = token();
+      Object.assign(x, {
+        personal: true,
+        owner: hash(control),
+        pub: key(b.pub),
+        ownerSeen: now(),
+        guestSeen: now(),
+      });
+      return { control };
+    }
     if (op === "claim") {
       const { r, p } = attached(b);
       check(!x.owner && x.agent !== b.pub);
@@ -75,9 +94,14 @@ export function rooms({
       check(op === "status");
       return {};
     }
-    const r = rooms.get(x.room),
-      p = r?.peers.get(x.id);
-    check(r && p?.accepted && valid(r) && valid(p) && r.end > now());
+    if (x.personal) {
+      check(personalLive(x));
+      x[owner ? "ownerSeen" : "guestSeen"] = now();
+    } else {
+      const r = rooms.get(x.room),
+        p = r?.peers.get(x.id);
+      check(r && p?.accepted && valid(r) && valid(p) && r.end > now());
+    }
     const flag = owner ? "a" : "b";
     if (op === "confirm") {
       check(!x[flag] && b.peer === (owner ? x.agent : x.pub));
@@ -100,6 +124,7 @@ export function rooms({
     return {
       peer: owner ? x.agent : x.pub,
       salt: x.salt,
+      personal: !!x.personal,
       ready: !!(x.a && x.b),
       packet: owner ? x.reply : x.message,
     };
@@ -166,7 +191,12 @@ export function rooms({
   function cleanup() {
     invalidate();
     for (const map of [pairings, proofs, agents])
-      for (const [id, x] of map) if (x.end <= now()) map.delete(id);
+      for (const [id, x] of map)
+        if (
+          x.end <= now() ||
+          (map === agents && x.personal && !personalLive(x))
+        )
+          map.delete(id);
   }
   setInterval(cleanup, minute).unref();
   function key(pub) {
@@ -513,6 +543,7 @@ export function rooms({
   };
   execute.invalidate = invalidate;
   execute.count = () =>
-    [...rooms.values()].filter((r) => valid(r) && r.end > now()).length;
+    [...rooms.values()].filter((r) => valid(r) && r.end > now()).length +
+    [...agents.values()].filter((x) => x.personal && personalLive(x)).length;
   return execute;
 }
