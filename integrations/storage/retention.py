@@ -31,8 +31,12 @@ def enter(cipher, mount):
                    stdout=subprocess.DEVNULL, check=True)
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    os.environ.update(TMPDIR=str(mount), SQLITE_TMPDIR=str(mount))
-    tempfile.tempdir = str(mount)
+    tmp = mount / "state"
+    if (tmp.resolve(strict=True) != tmp or tmp.stat().st_dev != info.st_dev or
+            not tmp.is_dir() or tmp.stat().st_mode & 0o077 or not os.access(tmp, os.W_OK)):
+        raise ValueError
+    os.environ.update(TMPDIR=str(tmp), SQLITE_TMPDIR=str(tmp))
+    tempfile.tempdir = str(tmp)
 
 
 def private_file(mount, path):

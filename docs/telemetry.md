@@ -19,7 +19,7 @@
 5. **非ブロッキング・重複排除・保存上限**:
    - クライアント側はローカル SQLite スプール（`telemetry-spool.sqlite3`, mode `0600`）へ記録し、短いタイムアウト（既定 3 秒）・リダイレクト禁止で送信します。収集側が停止していても `waa` 本体の送受信・同期・Judge 処理は一切停止・失敗しません。
    - 収集側 SQLite（`telemetry.sqlite3`, mode `0600`）は `event_id` / `sample_id` 主キーの `INSERT OR IGNORE` により、タイムアウト後の再送でも二重計上しません。
-   - 取り込み時および `waa telemetry prune` で日数上限（既定 90 日）と件数上限（既定 100,000 件）を自動剪定します。
+   - 取り込み時および `waa telemetry prune` で180日より古い行を削除します。旧設定の90日は180日に切り上げ、明示された長期設定は尊重します。`--max-rows` と `max_spool_events` は互換用で削除に使いません。未送信分は成功時まで残るので、[暗号化・容量監視・定期保守](retention.md) を設定してください。
 
 ---
 
@@ -41,8 +41,7 @@ waa telemetry serve \
   --bind <VPN-IP>:19420 \
   --db private/telemetry/telemetry.sqlite3 \
   --token-file private/telemetry/token \
-  --max-age-days 90 \
-  --max-rows 100000
+  --max-age-days 180
 ```
 
 常駐化する場合は [examples/systemd/waa-telemetry-collector.service](../examples/systemd/waa-telemetry-collector.service) を参考に専用設定で配置します。
@@ -60,7 +59,6 @@ collector_url = "http://<VPN-IP>:19420"
 token_file = "telemetry-token"
 spool_file = "state/telemetry-spool.sqlite3"
 timeout_secs = 3
-max_spool_events = 2000
 ```
 
 `waa orca policy check --policy private/orca/policy.toml` で `"telemetry_enabled": true` と設定妥当性を確認できます。未送信スプールの手動フラッシュは `waa telemetry flush --config private/orca/policy.toml`（または [examples/telemetry-client.toml](../examples/telemetry-client.toml)）で実行できます。

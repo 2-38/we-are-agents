@@ -102,13 +102,14 @@ class RetentionTest(unittest.TestCase):
             db.executemany("INSERT INTO sent VALUES(?,?,?)", [(1, marker, 999), (2, marker, 1000)])
             db.commit()
         self.path.chmod(0o600)
+        (mount / "state").mkdir(mode=0o700)
         dest = mount / "history"
         shutil.copy2(self.path, dest)
         self.assertEqual(prune_db(dest, "sent", 1, True), 1)
         subprocess.run([sys.executable, TOOL, cipher, mount, "run", "test", "-f", "history"],
                        check=True)
         unmount()
-        self.assertNotIn(marker, b"".join(p.read_bytes() for p in cipher.iterdir()))
+        self.assertNotIn(marker, b"".join(p.read_bytes() for p in cipher.rglob("*") if p.is_file()))
         backup = self.root / "backup"
         shutil.copytree(cipher, backup)
         restored = self.root / "restored"

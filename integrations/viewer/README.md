@@ -68,3 +68,7 @@ python3 -m unittest discover -s integrations/viewer
 node --check integrations/viewer/app.js
 cargo test -p waa-mailbox sent_history
 ```
+
+## 暗号化と期限管理（Linux）
+
+[暗号化領域の移行手順](../../docs/retention.md) に従い、設定、OTP、送受信・グループ履歴、台帳、Reason DB の全パスを同じ所有者の保護領域に配置します。マウント中、権限を持つプロセスには内容が見えます。個別受信の保管を選ぶ場合のみ direct の対象に `received`（専用 SQLite の絶対パス）を指定し、別プロセスの capture.py で初回取り込み後に viewer を起動します。viewer 自体は引き続き読み取り専用です。元の受信行がない場合に限り保管分を同じ台帳・署名で再検証します。保留中の行を保管分で補いません。保管中は元の行を削除しても保管分が見えるため、削除要請時には両方の所在を確認してください。
