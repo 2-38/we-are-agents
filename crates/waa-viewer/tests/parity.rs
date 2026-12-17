@@ -1,4 +1,4 @@
-//! Golden parity with the Python viewer (`integrations/viewer/history.py`, main #21).
+//! Golden parity with the former Python viewer (`history.py` at commit 057dc85, main #21).
 //! Fixtures and Python's recorded output come from `tests/fixtures/parity/generate.py`.
 
 mod common;

@@ -67,8 +67,8 @@ pub struct DirectScope {
     /// Opt-in sent archive (`waa viewer archive`); an empty string means "not configured".
     #[serde(default, deserialize_with = "optional_path")]
     pub sent: Option<PathBuf>,
-    /// Optional copy of verified receipts kept by `integrations/storage/capture.py`; used only
-    /// for admitted messages whose live inbox row no longer exists.
+    /// Optional copy of verified receipts kept by `waa storage capture`; used only for admitted
+    /// messages whose live inbox row no longer exists.
     #[serde(default, deserialize_with = "optional_path")]
     pub received: Option<PathBuf>,
 }
