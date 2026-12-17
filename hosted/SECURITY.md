@@ -69,3 +69,12 @@ A pending grant lasts up to five minutes, a code 45 seconds, a bearer at most th
 The service holds at most 128 grants, prunes invalid grants every two seconds, checks the live peer on
 each use and consumes the body and draft on delivery. Cleartext is never written to SQLite or audit logs.
 Cancellation cannot recall a response already in flight. Use one pending grant per browser.
+
+A request occupies one browser slot and pins an exact client, callback, resource, state, S256
+challenge, conversation and peer. Only the original WAA tab can confirm its comparison value.
+The authorization page needs a separate nonce to approve it afterwards. Competing requests
+must restart. Never open another person's authorization URL. Matching tabs cannot establish
+who owns an external account. If cancellation fails, retry or end the conversation.
+A replayed authorization code invalidates its grant, including the bearer and any draft.
+Only a spent code digest survives while its grant is live. See RFC 6749 section 4.1.2 and
+RFC 7009. Fixed registration alone does not advertise client metadata document support.

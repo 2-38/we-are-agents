@@ -282,3 +282,9 @@ Use only synthetic text. Start a fresh session for each consuming call test.
 型式は [MCP の認可仕様](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) と
 [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 のうち固定クライアント・同期 JSON 応答に限定します。
+
+認可の前に元の WAA タブで、連携の照合番号が自分で開いた認可画面と一致することを確認します。
+元のタブで一致を確認してから認可画面で許可します。異なる要求が先に来た場合は取り消してやり直します。
+番号では外部アカウントの持ち主を確認できません。他人から届いた認可 URL は開かないでください。
+取消に失敗した場合は再試行するか会話を終了します。固定登録のみでは CIMD や DCR が必須の
+クライアントは自動登録できません。

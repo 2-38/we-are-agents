@@ -628,21 +628,39 @@ function handoff(s, p, row, text) {
                 exportText.isConnected &&
                 exportText.value === value &&
                 !stopped;
-              const stop = (success = false) => {
+              const stop = async (reason = "cancel") => {
                 if (stopped) return;
                 stopped = true;
                 clearTimeout(timer);
                 window.removeEventListener("pagehide", cancel);
-                if (control)
-                  void api("remote", { op: "cancel", control }).catch(() => {});
-                if (!success) {
-                  stage("idle");
-                  menu();
-                  info.textContent = "連携終了。再開には新しい認可が必要です。";
-                } else {
-                  actions.replaceChildren();
+                actions.replaceChildren();
+                if (reason === "draft") {
                   remotePanel.hidden = true;
+                  return;
                 }
+                info.textContent = "取消を確認中です。";
+                if (reason !== "denied") {
+                  try {
+                    if (!control) throw Error();
+                    await api("remote", { op: "cancel", control });
+                  } catch {
+                    info.textContent =
+                      "取消を確認できません。再試行するか会話の接続を終了してください。既に共有した情報は回収できません。";
+                    if (control)
+                      button(actions, "取消を再試行", () => {
+                        stopped = false;
+                        return stop();
+                      });
+                    else {
+                      stage("idle");
+                      menu();
+                    }
+                    return;
+                  }
+                }
+                stage("idle");
+                menu();
+                info.textContent = "連携終了。再開には新しい認可が必要です。";
               };
               const cancel = () => stop();
               close = cancel;
@@ -653,8 +671,43 @@ function handoff(s, p, row, text) {
                 if (!active()) return cancel();
                 const x = await api("remote", { op: "status", control });
                 if (!active()) return cancel();
+                if (x.denied) return stop("denied");
+                if (
+                  x.tag &&
+                  !x.confirmed &&
+                  !actions.querySelector(".confirmRequest")
+                ) {
+                  state.textContent =
+                    name +
+                    " の連携の照合番号です。自分で始めた認可画面と見比べてください。他人から届いた認可 URL は使わないでください。外部アカウントの本人性は確認できません。";
+                  const match = element(actions, "div");
+                  match.className = "confirmRequest";
+                  element(match, "strong", x.tag).className = "requestTag";
+                  const confirm = button(
+                    match,
+                    "認可画面との一致を確認",
+                    async () => {
+                      if (!active()) return cancel();
+                      confirm.disabled = true;
+                      try {
+                        await current();
+                        if (!active()) return cancel();
+                        await api("remote", {
+                          op: "confirm",
+                          control,
+                          tag: x.tag,
+                        });
+                        match.remove();
+                        state.textContent =
+                          "自分で開いた認可画面で許可して戻ってください。";
+                      } catch {
+                        cancel();
+                      }
+                    },
+                  );
+                }
                 if (x.draft) {
-                  stop(true);
+                  stop("draft");
                   reply.value = x.draft;
                   reply.oninput();
                   stage("draft");
@@ -701,7 +754,7 @@ function handoff(s, p, row, text) {
                   id: p.id,
                 }));
                 if (!active()) {
-                  await api("remote", { op: "cancel", control });
+                  stopped = false;
                   return cancel();
                 }
                 state.textContent =

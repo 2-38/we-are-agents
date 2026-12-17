@@ -1546,9 +1546,17 @@ if (typeof document !== "undefined" && document.getElementById("authorize")) {
   };
   const fail = () =>
     (status.textContent =
-      "同じブラウザで WAA の抜粋を選び、接続を最初からやり直してください。");
+      "別の認可要求が先に届いた可能性があります。元の WAA タブで連携を取り消し、同じブラウザで最初からやり直してください。");
   post({ op: "match", query })
-    .then(({ nonce }) => {
+    .then(({ nonce, tag }) => {
+      const code = document.createElement("strong");
+      code.id = "requestTag";
+      code.textContent = tag;
+      panel.append(code);
+      status.textContent =
+        "連携の照合番号を元の WAA タブと見比べ、元のタブで先に一致を確認してください。別の要求が先に届いた場合や不一致の場合は取り消してください。";
+      let finished = false;
+
       for (const [op, label] of [
         ["deny", "取り消す"],
         ["approve", "この連携を許可"],
@@ -1556,7 +1564,26 @@ if (typeof document !== "undefined" && document.getElementById("authorize")) {
         const button = document.createElement("button");
         button.textContent = label;
         panel.append(button);
+        if (op === "approve") {
+          button.disabled = true;
+          const poll = async () => {
+            if (finished) return;
+            try {
+              const { confirmed } = await post({ op: "confirmation", nonce });
+              if (finished) return;
+              if (confirmed) {
+                button.disabled = false;
+                status.textContent =
+                  "元のタブで照合済みです。今回だけ連携を許可しますか。";
+              } else setTimeout(poll, 900);
+            } catch {
+              if (!finished) fail();
+            }
+          };
+          void poll();
+        }
         button.onclick = async () => {
+          finished = true;
           for (const b of panel.querySelectorAll("button")) b.disabled = true;
           try {
             const { redirect } = await post({ op, nonce });
@@ -1570,7 +1597,10 @@ if (typeof document !== "undefined" && document.getElementById("authorize")) {
               throw Error();
             location.replace(redirect);
           } catch {
-            fail();
+            status.textContent =
+              op === "deny"
+                ? "取消を確認できません。元の会話タブで連携を取り消すか、接続を終了してください。"
+                : "認可を確認できません。元のタブで取り消してください。";
           }
         };
       }
