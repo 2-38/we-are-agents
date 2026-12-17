@@ -181,7 +181,7 @@ time {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-/* Brand: ink follows currentColor, the crossbar is the only colour (docs/brand.md). */
+/* Brand: ink follows currentColor, the crossbar is the only colour. */
 .mark,
 .logo {
   display: block;
