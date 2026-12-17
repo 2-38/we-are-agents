@@ -172,7 +172,23 @@ export async function transferChecks(browser, origin) {
     await p.click("#unlock");
     await p.waitForSelector("#results article");
     assert.equal(await p.locator("#results article").count(), 2);
+    await nav(p, "watch");
+    const thread = p.locator("#threads button");
+    assert.equal(await thread.count(), 1);
+    await p.fill("#filter", "範囲外");
+    assert.equal(await thread.count(), 0);
+    await p.fill("#filter", "  移行対象  ");
+    await thread.click();
+    assert.equal(await thread.getAttribute("aria-current"), "true");
+    assert.equal(await p.locator("#feed .message").count(), 2);
+    assert.equal(await p.locator("#feed .outgoing").count(), 1);
+    await p.keyboard.press("Escape");
+    await nav(p, "history");
     await p.click("#lock");
+    await nav(p, "watch");
+    assert.equal(await thread.count(), 0);
+    assert.equal(await p.locator("#feed .message").count(), 0);
+    await nav(p, "history");
   }
   assert.ok(!leaked);
   await verifyImportLimits(other);
