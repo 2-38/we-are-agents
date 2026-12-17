@@ -1032,10 +1032,14 @@ fn run(cli: Cli) -> Result<i32, String> {
                 };
                 let rt = tokio::runtime::Runtime::new()
                     .map_err(|_| "Failed starting async runtime".to_string())?;
-                rt.block_on(orca::run_daemon_with_mode(
-                    &binding, &policy, &session, once, mode,
-                ))
-                .map_err(|e| e.to_string())?;
+                let res = rt
+                    .block_on(orca::run_daemon_with_mode(
+                        &binding, &policy, &session, once, mode,
+                    ))
+                    .map_err(|e| e.to_string());
+                // Bound blocking wait-thread teardown so Ctrl-C exits promptly even mid-wait.
+                rt.shutdown_timeout(std::time::Duration::from_millis(100));
+                res?;
                 Ok(0)
             }
             OrcaCommands::Mcp {

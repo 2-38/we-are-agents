@@ -2559,6 +2559,47 @@ pub async fn run_daemon_session_loop<R: ReasonTransport + 'static>(
     wait_secs: u64,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool, OrcaError> {
+    let mut ignored = false;
+    run_daemon_session_loop_tracking(
+        mailbox,
+        policy_path,
+        driver,
+        escalator,
+        journal,
+        rate_limiter,
+        outbox,
+        group_guard,
+        group_history,
+        audit,
+        once,
+        poll_mode,
+        poll_interval,
+        wait_secs,
+        shutdown,
+        &mut ignored,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
+    mailbox: Arc<AgentMailbox<R>>,
+    policy_path: &Path,
+    driver: &dyn LlmDriver,
+    escalator: &dyn EscalationTransport,
+    journal: &mut WakeJournal,
+    rate_limiter: &mut RateLimiter,
+    outbox: &mut OutboxStore,
+    group_guard: &mut GroupGuardStore,
+    group_history: &mut GroupHistoryStore,
+    audit: &AuditLog,
+    once: bool,
+    poll_mode: OrcaPollMode,
+    poll_interval: Duration,
+    wait_secs: u64,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    any_poll_succeeded: &mut bool,
+) -> Result<bool, OrcaError> {
     let mut effective_mode = poll_mode;
     let mut last_woke_on_activity = false;
     let mut logged_wait_fallback = false;
@@ -2585,6 +2626,7 @@ pub async fn run_daemon_session_loop<R: ReasonTransport + 'static>(
             fresh_worker_dispatcher.as_ref(),
         )
         .await?;
+        *any_poll_succeeded = true;
         if once || *shutdown.borrow() {
             return Ok(true);
         }
@@ -2705,6 +2747,7 @@ pub async fn run_daemon_with_mode(
         if *shutdown_rx.borrow() {
             return Ok(());
         }
+        let mut any_poll_succeeded = false;
         let cycle: Result<bool, OrcaError> = async {
             let reason = ReasonClient::connect(&binding.reason_state)?;
             let mut mailbox =
@@ -2713,10 +2756,9 @@ pub async fn run_daemon_with_mode(
                 mailbox = mailbox.with_groups_dir(policy.groups_dir());
             }
             mailbox.register()?;
-            delay = ORCA_RETRY_INITIAL;
             let mailbox = Arc::new(mailbox);
 
-            run_daemon_session_loop(
+            run_daemon_session_loop_tracking(
                 mailbox,
                 policy_path,
                 &driver,
@@ -2732,6 +2774,7 @@ pub async fn run_daemon_with_mode(
                 ORCA_POLL_INTERVAL,
                 ORCA_WAIT_SECS,
                 &mut shutdown_rx,
+                &mut any_poll_succeeded,
             )
             .await
         }
@@ -2747,6 +2790,9 @@ pub async fn run_daemon_with_mode(
                     } else {
                         Err(err)
                     };
+                }
+                if any_poll_succeeded {
+                    delay = ORCA_RETRY_INITIAL;
                 }
                 eprintln!(
                     "waa orca daemon transport interrupted; reconnecting after backoff. \
