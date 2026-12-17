@@ -69,9 +69,19 @@ import { newCode, vault, expire } from "./vault.js";
 let scope,
   opened,
   epoch = 0,
+  transfer,
   lockTimer;
 function lockHistory() {
   epoch++;
+  transfer?.controller.abort();
+  transfer = null;
+  $("transfer").hidden = true;
+  $("transferPreview").textContent = $("transferStatus").textContent = "";
+  $("commitTransfer").disabled = true;
+  $("historyFile").value = "";
+  $("importHistory").disabled = true;
+  $("pickHistory").textContent = "ファイルを選ぶ";
+  $("moveHistory").open = false;
   clearTimeout(lockTimer);
   opened = null;
   drawWatch();
@@ -81,6 +91,168 @@ function lockHistory() {
   $("opened").hidden = true;
   $("locked").hidden = false;
 }
+$("pickHistory").onclick = () => $("historyFile").click();
+$("historyFile").onchange = () => {
+  const selected = !!$("historyFile").files.length;
+  $("importHistory").disabled = !selected;
+  $("pickHistory").textContent = selected
+    ? "選択済み・選び直す"
+    : "ファイルを選ぶ";
+  if (selected) $("unlockCode").focus();
+};
+function stopTransfer(message) {
+  lockHistory();
+  $("transferStatus").textContent = message;
+  $("unlockCode").focus();
+}
+function validTransfer(op) {
+  return (
+    transfer === op &&
+    login === op.login &&
+    scope === op.scope &&
+    panel === "history" &&
+    !document.hidden &&
+    Date.now() < op.end
+  );
+}
+async function authorizeTransfer(op) {
+  if (!validTransfer(op)) throw Error();
+  const checked = Date.now();
+  const me = await api("me");
+  op.end = Math.min(op.end, checked + me.remaining);
+  if (
+    !validTransfer(op) ||
+    me.login !== op.login ||
+    me.archiveScope !== op.scope
+  )
+    throw Error();
+}
+function expireTransfer(op) {
+  clearTimeout(lockTimer);
+  lockTimer = setTimeout(
+    () => {
+      if (transfer === op)
+        stopTransfer("確認期限が切れました。もう一度確認してください。");
+    },
+    Math.max(0, op.end - Date.now()),
+  );
+}
+async function prepareTransfer(importing) {
+  const file = $("historyFile").files[0],
+    code = $("unlockCode").value;
+  if (!login || !scope || transfer || (importing && !file)) return;
+  if (!code) {
+    $("transferStatus").textContent =
+      "上の欄に元の保存キーを入力してください。";
+    $("unlockCode").focus();
+    return;
+  }
+  lockHistory();
+  const op = (transfer = {
+    controller: new AbortController(),
+    login,
+    scope,
+    importing,
+    end: Date.now() + 300000,
+  });
+  expireTransfer(op);
+  $("locked").hidden = true;
+  $("transfer").hidden = false;
+  $("transferTitle").textContent = importing
+    ? "この端末への取り込み"
+    : "暗号化ファイルの書き出し";
+  $("transferPreview").textContent = "この端末で履歴を確認中です。";
+  $("commitTransfer").textContent = importing
+    ? "この端末に取り込む"
+    : "ファイルを保存";
+  $("transferHint").textContent = importing
+    ? "元の端末の履歴とファイルは残ります。"
+    : "ファイルと保存キーは別の安全な経路で移してください。";
+  $("cancelTransfer").textContent = "中止";
+  $("commitTransfer").hidden = false;
+  $("cancelTransfer").focus();
+  try {
+    await authorizeTransfer(op);
+    const archive = await vault(code, op.scope);
+    const plan = importing
+      ? await archive.previewHistory(file, op.controller.signal)
+      : await archive.exportHistory(op.controller.signal);
+    await authorizeTransfer(op);
+    op.end = Math.min(op.end, plan.expires);
+    if (!validTransfer(op)) throw Error();
+    expireTransfer(op);
+    op.plan = plan;
+    const until = Number.isFinite(plan.expires)
+      ? " 最初の保存期限は" +
+        new Date(plan.expires).toLocaleString("ja-JP") +
+        "です。"
+      : "";
+    const skipped = [
+      plan.duplicates && "保存済み " + plan.duplicates + "件",
+      plan.expired && "期限切れ " + plan.expired + "件",
+    ]
+      .filter(Boolean)
+      .join("、");
+    if (!plan.count) {
+      $("transferPreview").textContent = !plan.expired
+        ? "すべてこの端末に保存済みです。"
+        : "保存期限内の新しい履歴はありません。" + skipped + "。";
+      $("commitTransfer").hidden = true;
+      $("cancelTransfer").textContent = "閉じる";
+      return;
+    }
+    $("transferPreview").textContent =
+      (importing
+        ? "追加 " +
+          plan.count +
+          "件。" +
+          (skipped ? skipped + "は除きます。" : "")
+        : "書き出し " + plan.count + "件。保存キーは含みません。") +
+      until +
+      " 期限は延長されません。";
+    $("commitTransfer").disabled = false;
+  } catch {
+    if (transfer === op)
+      stopTransfer(
+        "確認できません。保存時のアカウントと保存キー、ファイルの形式・容量、保存期限を確認してください。",
+      );
+  }
+}
+$("exportHistory").onclick = () => prepareTransfer(false);
+$("importHistory").onclick = () => prepareTransfer(true);
+$("cancelTransfer").onclick = () =>
+  stopTransfer(transfer?.plan?.count === 0 ? "" : "中止しました。");
+$("commitTransfer").onclick = async () => {
+  const op = transfer;
+  if (!op?.plan?.count || op.busy) return;
+  op.busy = $("commitTransfer").disabled = true;
+  try {
+    await authorizeTransfer(op);
+    if (op.importing) {
+      await op.plan.commit(() => validTransfer(op));
+      if (transfer !== op) return;
+      accountChanges?.postMessage("history");
+      stopTransfer(
+        op.plan.count +
+          "件を取り込みました。保存キーで履歴を開いて確認してください。",
+      );
+    } else {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(op.plan.file);
+      link.download = "watch-history.waah";
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      link.click();
+      stopTransfer(
+        "保存先を確認し、保存キーはファイルと別に保管してください。",
+      );
+    }
+  } catch {
+    if (transfer === op)
+      stopTransfer(
+        "完了できませんでした。ログイン状態、空き容量、保存上限（2000件）を確認してやり直してください。",
+      );
+  }
+};
 function resetSaving() {
   $("generated").textContent = "";
   $("keep").checked = false;
@@ -533,6 +705,7 @@ for (const mode of ["register", "login"])
     await refresh();
   });
 $("logout").onclick = run(async () => {
+  lockHistory();
   if (session) stop();
   await api("logout");
   await refresh();
@@ -637,6 +810,8 @@ function navigate(target) {
       : target === "session" && !session
         ? "watch"
         : target;
+  if (panel !== "history" && (transfer || $("historyFile").files.length))
+    lockHistory();
   $("entry").hidden = !!login;
   $("navigation").hidden = !login;
   $("activeLink").hidden = !session;

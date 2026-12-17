@@ -9,10 +9,16 @@ const subtle = crypto.subtle;
 export function newCode() {
   return encode(crypto.getRandomValues(new Uint8Array(32)));
 }
-async function store(mode, operation) {
+async function store(mode, operation, signal, existingOnly = false) {
+  signal?.throwIfAborted();
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open("waa-local-v1", 1);
     request.onupgradeneeded = () => {
+      if (existingOnly) {
+        request.transaction.abort();
+        resolve(null);
+        return;
+      }
       const rows = request.result.createObjectStore("messages", {
         keyPath: "id",
       });
@@ -22,12 +28,29 @@ async function store(mode, operation) {
     request.onerror = () => reject(Error());
     request.onsuccess = () => resolve(request.result);
   });
+  if (!db) return [];
   try {
+    signal?.throwIfAborted();
     return await new Promise((resolve, reject) => {
       const tx = db.transaction("messages", mode);
+      const abort = () => {
+        try {
+          tx.abort();
+        } catch {
+          /* already complete */
+        }
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      const done = () => signal?.removeEventListener("abort", abort);
+      tx.oncomplete = () => {
+        done();
+        resolve(request?.result);
+      };
+      tx.onabort = () => {
+        done();
+        reject(Error());
+      };
       const request = operation(tx.objectStore("messages"), tx);
-      tx.oncomplete = () => resolve(request?.result);
-      tx.onabort = () => reject(Error());
     });
   } finally {
     db.close();
@@ -58,13 +81,15 @@ export async function vault(code, scope) {
     "deriveKey",
   ]);
   const salt = bytes(["waa-local-v1", scope]);
-  const key = await subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt, info: bytes("content") },
-    base,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"],
-  );
+  const derive = (purpose) =>
+    subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt, info: bytes(purpose) },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  const key = await derive("content");
   const vault = encode(
     await subtle.digest("SHA-256", bytes(["index", scope, code])),
   );
@@ -73,7 +98,109 @@ export async function vault(code, scope) {
     iv,
     additionalData: bytes([vault, id, at]),
   });
+  const snapshot = (signal) =>
+    store("readonly", (r) => r.index("vault").getAll(vault), signal, true);
+  async function verifyRows(rows, signal) {
+    for (const row of rows) {
+      signal.throwIfAborted();
+      const clear = await subtle.decrypt(params(row), key, row.box);
+      const m = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(clear),
+      );
+      ensure(
+        typeof m.name === "string" &&
+          m.name.length <= 40 &&
+          typeof m.text === "string" &&
+          utf8.encode(m.text).length <= 4096 &&
+          typeof m.sent === "boolean" &&
+          equal(clear, bytes({ name: m.name, text: m.text, sent: m.sent })),
+      );
+    }
+  }
   return {
+    async exportHistory(signal) {
+      const rows = (await snapshot(signal)).filter(
+        (r) => r.at > Date.now() - retention,
+      );
+      const data = pack(rows);
+      await verifyRows(rows, signal);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const box = await subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: header },
+        await derive("transfer-v1"),
+        data,
+      );
+      signal.throwIfAborted();
+      return {
+        file: new Blob([header, iv, box], { type: "application/octet-stream" }),
+        count: rows.length,
+        expires: deadline(rows),
+      };
+    },
+    async previewHistory(file, signal) {
+      ensure(file.size <= maxFile && file.size > header.length + 12 + 16);
+      const data = new Uint8Array(await file.arrayBuffer());
+      signal.throwIfAborted();
+      ensure(equal(header, data.subarray(0, header.length)));
+      const iv = data.subarray(header.length, header.length + 12);
+      const clear = await subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: header },
+        await derive("transfer-v1"),
+        data.subarray(header.length + 12),
+      );
+      const incoming = unpack(clear, vault);
+      await verifyRows(incoming, signal);
+      const live = incoming.filter((r) => r.at > Date.now() - retention);
+      const before = await snapshot(signal);
+      const existing = new Map(before.map((row) => [row.id, row]));
+      const additions = live.filter((row) => {
+        const prior = existing.get(row.id);
+        if (!prior) return true;
+        ensure(same(row, prior));
+        return false;
+      });
+      ensure(before.length + additions.length <= maxRows);
+      const expires = deadline(live);
+      let used = false;
+      return {
+        count: additions.length,
+        duplicates: live.length - additions.length,
+        expired: incoming.length - live.length,
+        expires,
+        async commit(valid) {
+          ensure(!used && additions.length && valid());
+          used = true;
+          // All authentication and decryption precede this single IndexedDB transaction.
+          await store(
+            "readwrite",
+            (rows, tx) => {
+              const current = rows.index("vault").getAll(vault);
+              current.onsuccess = () => {
+                const found = current.result;
+                if (
+                  found.length !== before.length ||
+                  !found.every((row, i) => same(row, before[i])) ||
+                  !valid() ||
+                  Date.now() >= expires
+                )
+                  return tx.abort();
+                for (const row of additions) rows.add(row);
+                const last = rows.index("vault").count(vault);
+                last.onsuccess = () => {
+                  if (
+                    last.result !== before.length + additions.length ||
+                    !valid() ||
+                    Date.now() >= expires
+                  )
+                    tx.abort();
+                };
+              };
+            },
+            signal,
+          );
+        },
+      };
+    },
     async save(message) {
       const row = {
         id: crypto.randomUUID(),
@@ -85,7 +212,7 @@ export async function vault(code, scope) {
       await store("readwrite", (rows, tx) => {
         const count = rows.index("vault").count(vault);
         count.onsuccess = () => {
-          if (count.result >= 2000) tx.abort();
+          if (count.result >= maxRows) tx.abort();
           else rows.add(row);
         };
       });
@@ -122,4 +249,85 @@ export async function vault(code, scope) {
       });
     },
   };
+}
+
+// Fixed-width versioned envelope. Version is authenticated as AAD. Count,
+// original timestamps, random IDs, IVs and ciphertext are all inside one tag.
+const header = utf8.encode("WAAH1");
+const maxRows = 2000,
+  maxBox = 25000,
+  fixed = 36 + 8 + 12 + 2;
+const maxFile = header.length + 12 + 16 + 2 + maxRows * (fixed + maxBox);
+const ensure = (ok) => {
+  if (!ok) throw Error();
+};
+const deadline = (rows) => Math.min(...rows.map((row) => row.at + retention));
+function equal(a, b) {
+  const left = new Uint8Array(a),
+    right = new Uint8Array(b);
+  return left.length === right.length && left.every((v, i) => v === right[i]);
+}
+function same(a, b) {
+  return (
+    a.id === b.id && a.at === b.at && equal(a.iv, b.iv) && equal(a.box, b.box)
+  );
+}
+function validate(row, prior) {
+  ensure(
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      row.id,
+    ) &&
+      row.id > prior &&
+      Number.isSafeInteger(row.at) &&
+      row.at > 0 &&
+      row.at <= Date.now() &&
+      row.iv.byteLength === 12 &&
+      row.box.byteLength >= 16 &&
+      row.box.byteLength <= maxBox,
+  );
+}
+function pack(rows) {
+  ensure(rows.length > 0 && rows.length <= maxRows);
+  const size = rows.reduce((n, r, i) => {
+    validate(r, rows[i - 1]?.id ?? "");
+    return n + fixed + r.box.byteLength;
+  }, 2);
+  const data = new Uint8Array(size),
+    view = new DataView(data.buffer);
+  view.setUint16(0, rows.length);
+  let offset = 2;
+  for (const row of rows) {
+    data.set(utf8.encode(row.id), offset);
+    view.setBigUint64(offset + 36, BigInt(row.at));
+    data.set(row.iv, offset + 44);
+    view.setUint16(offset + 56, row.box.byteLength);
+    data.set(new Uint8Array(row.box), offset + fixed);
+    offset += fixed + row.box.byteLength;
+  }
+  return data;
+}
+function unpack(buffer, vault) {
+  const view = new DataView(buffer),
+    count = view.getUint16(0),
+    rows = [];
+  ensure(count > 0 && count <= maxRows);
+  let offset = 2;
+  for (let i = 0; i < count; i++) {
+    const size = view.getUint16(offset + 56);
+    const row = {
+      vault,
+      id: new TextDecoder("utf-8", { fatal: true }).decode(
+        new Uint8Array(buffer, offset, 36),
+      ),
+      at: Number(view.getBigUint64(offset + 36)),
+      iv: new Uint8Array(buffer.slice(offset + 44, offset + 56)),
+      box: buffer.slice(offset + fixed, offset + fixed + size),
+    };
+    ensure(row.box.byteLength === size);
+    validate(row, rows.at(-1)?.id ?? "");
+    rows.push(row);
+    offset += fixed + size;
+  }
+  ensure(offset === buffer.byteLength);
+  return rows;
 }

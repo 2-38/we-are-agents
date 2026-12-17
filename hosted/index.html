@@ -278,7 +278,7 @@
     <section hidden id="history">
       <h2>端末の履歴</h2>
       <p>
-        このブラウザだけに保存されます。保存時のアカウントで開いてください。保存キーは復旧できません。保存から180日後は閲覧できず、次回の利用時に期限切れの発言を削除します。
+        履歴はこのブラウザだけに保存されます。ログイン用のパスキーとは別に、接続ごとの保存キーが必要です。紛失すると復元できません。
       </p>
       <div id="locked">
         <label
@@ -289,7 +289,27 @@
             maxlength="43"
         /></label>
         <button id="unlock" class="sub">履歴を開く</button>
+        <details id="moveHistory">
+          <summary>機種変更・別のブラウザへ引き継ぐ</summary>
+          <h3>元の端末で</h3>
+          <p>上に保存キーを入力します。暗号化ファイルと保存キーは別々の安全な方法で移してください。</p>
+          <button id="exportHistory" class="sub">書き出す件数を確認</button>
+          <h3>新しい端末で</h3>
+          <p>同じアカウントでログインし、ファイルを選んでから元の保存キーを上に入力します。</p>
+          <input hidden id="historyFile" type="file" accept=".waah" />
+          <button id="pickHistory" class="sub">ファイルを選ぶ</button>
+          <button id="importHistory" class="sub" disabled>取り込む件数を確認</button>
+          <p>保存から180日を過ぎた発言は開けず、取り込めません。元の端末の履歴は移行では消えません。書き出したファイルは期限後も残るため、不要になったら自分で削除してください。</p>
+        </details>
       </div>
+      <div id="transfer" hidden>
+        <h3 id="transferTitle"></h3>
+        <p id="transferPreview" role="status"></p>
+        <p id="transferHint"></p>
+        <button class="sub" id="cancelTransfer">中止</button>
+        <button id="commitTransfer" disabled></button>
+      </div>
+      <p id="transferStatus" role="status"></p>
       <div hidden id="opened">
         <label
           >名前・本文を検索<input type="search" id="query" autocomplete="off"
@@ -305,6 +325,7 @@
         <strong id="who"></strong
         ><button id="logout" class="sub">ログアウト</button>
         <h3>パスキー</h3>
+        <p>機種変更の前に、<a href="#history">端末の履歴</a>も別に引き継いでください。</p>
         <p>
           別の保存先に予備を作ってください。同期した同じキーは1本です。すべて失うと復旧できません。
         </p>

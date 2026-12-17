@@ -726,3 +726,26 @@ test("reconnect requests unread messages immediately and never retries authoriza
   );
   assert.equal(rejected, 1);
 });
+
+import { transferChecks } from "./history-test.mjs";
+test(
+  "manual encrypted history transfer to the owner's independent backup login",
+  { timeout: 90000 },
+  async (t) => {
+    const child = spawn(process.execPath, ["server.mjs"], {
+      env: { WAA_TEST: "1" },
+      stdio: "ignore",
+    });
+    t.after(() => child.kill());
+    for (let i = 0; i < 100; i++) {
+      if (child.exitCode !== null) throw Error("server unavailable");
+      if (await fetch(origin).catch(() => null)) break;
+      await delay(80);
+    }
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(() => browser.close());
+    await transferChecks(browser, origin);
+  },
+);
