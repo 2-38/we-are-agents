@@ -104,3 +104,25 @@ export async function channel(self, peer, secret, room, id, host) {
     },
   };
 }
+
+// Retry reads only. The last authenticated, decrypted sequence stays unchanged.
+export async function pollState(api, auth, seen, revision, active) {
+  for (let retry = 0; active(); retry++) {
+    try {
+      return await api("poll", {
+        ...auth,
+        seen,
+        wait: true,
+        revision: retry ? undefined : revision,
+      });
+    } catch (error) {
+      if (
+        retry >= 3 ||
+        !["TimeoutError", "TypeError", "NetworkError"].includes(error.name)
+      )
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** retry));
+    }
+  }
+  throw Error();
+}

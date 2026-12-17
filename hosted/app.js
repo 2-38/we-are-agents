@@ -13,7 +13,9 @@ async function api(action, body = {}) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: action === "poll" ? AbortSignal.timeout(15000) : undefined,
   });
+  if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
   if (["finish", "remove", "logout"].includes(action))
     accountChanges?.postMessage("changed");
@@ -236,7 +238,7 @@ $("logout").onclick = run(async () => {
   await refresh();
 });
 run(refresh)();
-import { identity, channel, encode, ticketHash } from "./channel.js";
+import { identity, channel, encode, ticketHash, pollState } from "./channel.js";
 function destinationHelp() {
   const value = $("destination").value;
   $("directoryInfo").textContent = !value
@@ -527,7 +529,14 @@ async function poll(s) {
   if (s !== session) return;
   try {
     if (Date.now() >= s.end) return stop();
-    const state = await call("poll", { seen: s.seen });
+    const state = await pollState(
+      api,
+      s.auth,
+      s.seen,
+      s.revision,
+      () => s === session,
+    );
+    s.revision = state.revision;
     if (s !== session) return;
     const peers = joining ? [{ ...s.other, ...state }] : state.peers;
     if (!joining) {
@@ -553,8 +562,11 @@ async function poll(s) {
         else return stop();
       }
     }
-    setTimeout(() => poll(s), 1500);
+    setTimeout(
+      () => poll(s),
+      state.retry || state.revision === undefined ? 1500 : 0,
+    );
   } catch {
-    stop();
+    if (s === session) stop();
   }
 }

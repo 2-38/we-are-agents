@@ -80,6 +80,7 @@ function name(s) {
 const cookie = test ? "waa" : "__Host-waa";
 function logoutAll(owner) {
   for (const [key, s] of sessions) if (s.owner === owner) sessions.delete(key);
+  dispatch.invalidate();
 }
 function login(res, owner) {
   check(sessions.size < 5000);
@@ -129,7 +130,7 @@ async function api(action, b, req, res, ip) {
         }
       : {};
   if (action === "logout") {
-    sessions.delete(sid);
+    if (sessions.delete(sid)) dispatch.invalidate();
     return {};
   }
   if (action === "remove") {
@@ -273,7 +274,7 @@ async function api(action, b, req, res, ip) {
         throw e;
       }
     }
-    sessions.delete(sid);
+    if (sessions.delete(sid)) dispatch.invalidate();
     login(res, user);
     audit(p.mode, user);
     return {};
@@ -284,7 +285,7 @@ async function api(action, b, req, res, ip) {
     existsSync(process.env.WAA_DRAIN_FILE)
   )
     throw Error("draining");
-  return dispatch(action, b, s, ip);
+  return dispatch(action, b, s, ip, res);
 }
 const dispatch = rooms({
   live: (s) => s.end > now() && sessions.get(s.id) === s,

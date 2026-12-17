@@ -25,10 +25,63 @@ export function rooms({
   function active(id) {
     return !id || sql("select 1 from bots where id=?").get(id);
   }
+  let waiting = 0;
+  function notify(person) {
+    person.revision++;
+    person.wake?.();
+  }
+  function close(room, r) {
+    rooms.delete(room);
+    notify(r);
+    for (const p of r.peers.values()) notify(p);
+  }
+  function detach(r, p) {
+    r.peers.delete(p.id);
+    notify(p);
+    notify(r);
+  }
+  function wait(r, person, b, response, unread) {
+    if (
+      !b.wait ||
+      b.revision !== person.revision ||
+      unread ||
+      response?.destroyed
+    )
+      return;
+    if (waiting >= 160 || person.wake) return false;
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        response?.off("close", wake);
+        delete person.wake;
+        waiting--;
+        resolve();
+      };
+      const timer = setTimeout(
+        wake,
+        Math.min(
+          10000,
+          r.end - now(),
+          r.last + 90000 - now(),
+          (person.session?.end ?? Infinity) - now(),
+          (r.session?.end ?? Infinity) - now(),
+        ),
+      );
+      waiting++;
+      person.wake = wake;
+      response?.once("close", wake);
+    });
+  }
+  function invalidate() {
+    for (const [room, r] of rooms) {
+      if (!valid(r) || r.end <= now()) close(room, r);
+      else for (const p of r.peers.values()) if (!valid(p)) detach(r, p);
+    }
+  }
   function cleanup() {
-    for (const map of [rooms, pairings, proofs])
-      for (const [id, x] of map)
-        if (x.end <= now() || (map === rooms && !valid(x))) map.delete(id);
+    invalidate();
+    for (const map of [pairings, proofs])
+      for (const [id, x] of map) if (x.end <= now()) map.delete(id);
   }
   setInterval(cleanup, minute).unref();
   function key(pub) {
@@ -88,7 +141,7 @@ export function rooms({
     );
     return { name: bot.name, bot: bot.id };
   }
-  async function execute(action, b, s, ip) {
+  async function execute(action, b, s, ip, response) {
     if (action === "contacts") {
       check(s);
       return saved.list(s.owner);
@@ -103,12 +156,12 @@ export function rooms({
       for (const [room, r] of rooms) {
         if (r.session?.owner !== s.owner) continue;
         if (r.target?.id === target.id) {
-          rooms.delete(room);
+          close(room, r);
           continue;
         }
-        for (const [id, p] of r.peers)
+        for (const p of r.peers.values())
           if (saved.match(target, p)) {
-            r.peers.delete(id);
+            detach(r, p);
             r.left = 0;
           }
       }
@@ -159,6 +212,7 @@ export function rooms({
         sql("delete from bots where owner=? and id=?").run(s.owner, b.bot)
           .changes,
       );
+      invalidate();
       audit(action, s.owner);
       return {};
     }
@@ -190,6 +244,7 @@ export function rooms({
         session: directory ? s : null,
         target,
         last: now(),
+        revision: 0,
         end,
         name: name(b.name),
         pub: key(b.pub),
@@ -226,6 +281,7 @@ export function rooms({
       r.peers.set(id, {
         ...person,
         last: now(),
+        revision: 0,
         id,
         pub: key(b.pub),
         access: hash(access),
@@ -236,6 +292,7 @@ export function rooms({
         down: 0,
       });
       r.left--;
+      notify(r);
       return { id, access, name: r.name, pub: r.pub, end: r.end };
     }
     const r = rooms.get(b.room);
@@ -244,15 +301,29 @@ export function rooms({
       host = access === r.host;
     if (host) r.last = now();
     if (host && action === "close") {
-      rooms.delete(b.room);
+      close(b.room, r);
       return {};
     }
     if (host && action === "revoke") {
       r.left = 0;
+      notify(r);
       return {};
     }
     if (host && action === "poll") {
+      const pending = wait(
+        r,
+        r,
+        b,
+        response,
+        [...r.peers.values()].some(
+          (p) => valid(p) && p.up > (b.seen?.[p.id] || 0),
+        ),
+      );
+      if (pending) await pending;
+      check(rooms.get(b.room) === r && valid(r) && r.end > now());
       return {
+        revision: r.revision,
+        ...(pending === false ? { retry: true } : {}),
         left: r.left,
         directory: !!r.session,
         canWrite: !r.target || !!r.target.can_write,
@@ -274,7 +345,7 @@ export function rooms({
     check(p && valid(p) && (host || access === p.access));
     if (!host) p.last = now();
     if (action === "leave") {
-      r.peers.delete(p.id);
+      detach(r, p);
       return {};
     }
     if (action === "accept") {
@@ -292,14 +363,28 @@ export function rooms({
       }
       p.write = write;
       p.accepted = true;
+      notify(r);
+      notify(p);
       return {};
     }
-    if (action === "poll")
+    if (action === "poll") {
+      const pending = wait(r, p, b, response, p.down > (b.seen?.[p.id] || 0));
+      if (pending) await pending;
+      check(
+        rooms.get(b.room) === r &&
+          valid(r) &&
+          r.end > now() &&
+          r.peers.get(b.id) === p &&
+          valid(p),
+      );
       return {
+        revision: p.revision,
+        ...(pending === false ? { retry: true } : {}),
         write: p.write,
         accepted: p.accepted,
         messages: p.outbox.filter((m) => m.n > (b.seen?.[p.id] || 0)),
       };
+    }
     check(action === "send" && p.accepted && (host || p.write));
     const field = host ? "down" : "up",
       queue = host ? p.outbox : p.inbox;
@@ -314,9 +399,11 @@ export function rooms({
     limit("send" + ip, 60);
     p[field] = b.n;
     queue.push({ n: b.n, box: b.box });
+    notify(host ? p : r);
     if (queue.length > 8) queue.shift();
     return {};
   }
+  execute.invalidate = invalidate;
   execute.count = () =>
     [...rooms.values()].filter((r) => valid(r) && r.end > now()).length;
   return execute;
