@@ -651,6 +651,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
         for q in quarantined {
             let reason = q.get("reason").and_then(Value::as_str).unwrap_or("");
             let gid = q.get("group_id").and_then(Value::as_str);
+            let q_id = q.get("id").and_then(Value::as_str);
             match (reason, gid) {
                 ("manifest_equivocation", Some(group_id)) => {
                     let prev_state = group_guard.get_group_state(group_id)?;
@@ -690,23 +691,64 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                             report.escalated += 1;
                         }
                     }
-                    report.blocked_or_denied += 1;
+                    let freshly_observed = match q_id {
+                        Some(mid) => {
+                            let dedup_key = format!(
+                                "q:manifest_equivocation:{}",
+                                hex::encode(Sha256::digest(mid.as_bytes()))
+                            );
+                            if let Ok(Some((op_id, _))) =
+                                journal.claim(&[dedup_key], "orca-quarantine:")
+                            {
+                                let _ = journal.finish(&op_id, "accepted", None);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => true,
+                    };
+                    if freshly_observed {
+                        report.blocked_or_denied += 1;
+                    }
                 }
                 ("manifest_epoch_rollback", Some(group_id)) => {
-                    let mut entry = AuditEntry::new("manifest_epoch_rollback", "quarantined");
-                    entry.group_id = Some(group_id.to_string());
-                    entry.group_epoch = q.get("incoming_epoch").and_then(Value::as_u64);
-                    entry.guard_event = Some("manifest_epoch_rollback".to_string());
-                    let _ = audit.record(&entry);
-                    report.blocked_or_denied += 1;
+                    // Quarantined messages remain un-ACKed in the inbox by design; deduplicate
+                    // audit entries by message ID in WakeJournal so a stale out-of-order
+                    // `manifest_sync` never spams `audit.jsonl` on every poll tick.
+                    let freshly_observed = match q_id {
+                        Some(mid) => {
+                            let dedup_key = format!(
+                                "q:manifest_epoch_rollback:{}",
+                                hex::encode(Sha256::digest(mid.as_bytes()))
+                            );
+                            if let Ok(Some((op_id, _))) =
+                                journal.claim(&[dedup_key], "orca-quarantine:")
+                            {
+                                let _ = journal.finish(&op_id, "accepted", None);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => true,
+                    };
+                    if freshly_observed {
+                        let mut entry = AuditEntry::new("manifest_epoch_rollback", "quarantined");
+                        entry.group_id = Some(group_id.to_string());
+                        entry.group_epoch = q.get("incoming_epoch").and_then(Value::as_u64);
+                        entry.guard_event = Some("manifest_epoch_rollback".to_string());
+                        let _ = audit.record(&entry);
+                        report.blocked_or_denied += 1;
+                    }
                 }
                 ("group_epoch_mismatch", Some(group_id)) => {
-                    let local_ep = q.get("local_epoch").and_then(Value::as_u64).unwrap_or(0);
                     let obs_ep = q.get("observed_epoch").and_then(Value::as_u64).unwrap_or(0);
-                    if obs_ep > local_ep
-                        && let Some(gate) = mailbox.identity_gate()
+                    if let Some(gate) = mailbox.identity_gate()
                         && let Ok(local_manifest) = gate.group_store().load(group_id)
+                        && obs_ep > local_manifest.group_epoch
                     {
+                        let local_ep = local_manifest.group_epoch;
                         let cooldown = policy
                             .groups
                             .get(group_id)

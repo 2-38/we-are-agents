@@ -536,8 +536,19 @@ enum GroupCommands {
         #[arg(long)]
         reply_to: Option<String>,
 
-        #[arg(long, default_value_t = true)]
+        /// Whether receiving bots should wake/triage this post (use --wake=false or --no-wake for silent history-only posts)
+        #[arg(
+            long,
+            default_value_t = true,
+            action = clap::ArgAction::Set,
+            num_args = 0..=1,
+            default_missing_value = "true"
+        )]
         wake: bool,
+
+        /// Record in group history without waking bots or workers (shorthand for --wake=false)
+        #[arg(long, conflicts_with = "wake")]
+        no_wake: bool,
 
         #[arg(long)]
         binding: PathBuf,
@@ -1127,6 +1138,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                     message,
                     reply_to,
                     wake,
+                    no_wake,
                     binding,
                     groups_dir,
                     history,
@@ -1137,7 +1149,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                     thread.as_deref(),
                     &message,
                     reply_to.as_deref(),
-                    wake,
+                    wake && !no_wake,
                     &binding,
                     groups_dir.as_deref(),
                     history.as_deref(),
@@ -1221,5 +1233,44 @@ fn main() -> ExitCode {
             eprintln!("waa: {err}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_group_post_wake(extra: &[&str]) -> Result<bool, clap::Error> {
+        let mut argv = vec![
+            "waa",
+            "group",
+            "post",
+            "--group",
+            "grp_test",
+            "--message",
+            "hello",
+            "--binding",
+            "/tmp/binding.json",
+        ];
+        argv.extend_from_slice(extra);
+        let cli = Cli::try_parse_from(argv)?;
+        match cli.command {
+            Commands::Group {
+                command: GroupCommands::Post { wake, no_wake, .. },
+            } => Ok(wake && !no_wake),
+            _ => unreachable!("expected GroupCommands::Post"),
+        }
+    }
+
+    #[test]
+    fn group_post_wake_flag_supports_default_true_false_and_no_wake() {
+        assert!(parse_group_post_wake(&[]).unwrap());
+        assert!(parse_group_post_wake(&["--wake"]).unwrap());
+        assert!(parse_group_post_wake(&["--wake=true"]).unwrap());
+        assert!(parse_group_post_wake(&["--wake", "true"]).unwrap());
+        assert!(!parse_group_post_wake(&["--wake=false"]).unwrap());
+        assert!(!parse_group_post_wake(&["--wake", "false"]).unwrap());
+        assert!(!parse_group_post_wake(&["--no-wake"]).unwrap());
+        assert!(parse_group_post_wake(&["--wake=true", "--no-wake"]).is_err());
     }
 }

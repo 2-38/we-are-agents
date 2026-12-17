@@ -3,7 +3,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::utc_now_iso8601;
@@ -125,6 +125,26 @@ impl GroupHistoryStore {
             )
             .map_err(|_| PolicyError::storage("Cannot record group history message"))?;
         Ok(())
+    }
+
+    /// Returns an existing verified history entry by `(group_id, logical_msg_id)`, if present.
+    pub fn find_by_logical_id(
+        &self,
+        group_id: &str,
+        logical_msg_id: &str,
+    ) -> Result<Option<GroupHistoryEntry>, PolicyError> {
+        self.db
+            .query_row(
+                "SELECT group_id, thread_id, turn_seq, logical_msg_id, group_epoch,
+                        sender_pubkey, sender_address, sender_role, sender_label,
+                        kind, reply_to, wake, body, recorded_at
+                 FROM group_messages
+                 WHERE group_id = ?1 AND logical_msg_id = ?2",
+                params![group_id, logical_msg_id],
+                row_to_entry,
+            )
+            .optional()
+            .map_err(|_| PolicyError::storage("Cannot look up group history message"))
     }
 
     /// Returns the next deterministic `turn_seq` (`max(turn_seq) + 1`) for a `(group_id, thread_id)`.

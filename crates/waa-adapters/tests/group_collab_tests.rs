@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use waa_adapters::group::{run_post_with_mailbox, run_show};
 use waa_adapters::orca::{
     DEFAULT_ORCA_SESSION, EscalationPayload, EscalationTransport, OrcaError, ProjectWorkerPayload,
     WorkerDispatchTransport, approve_outbox_item, create_orca_mcp_server,
@@ -18,8 +19,8 @@ use waa_core::{ReasonError, ReasonTransport};
 use waa_identity::{GroupMember, GroupRole, GroupSignParams, IdentityGate, initialize_identity};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
 use waa_policy::{
-    AuditEntry, AuditLog, GroupGuardStore, GroupHistoryStore, LlmDriver, LlmDriverError,
-    OutboxStatus, OutboxStore, PolicyConfig, PolicyMode, RateLimiter, ThreadStatus,
+    AuditEntry, AuditLog, GroupGuardStore, GroupHistoryEntry, GroupHistoryStore, LlmDriver,
+    LlmDriverError, OutboxStatus, OutboxStore, PolicyConfig, PolicyMode, RateLimiter, ThreadStatus,
 };
 
 struct MockLlm {
@@ -771,4 +772,772 @@ manifest_request_cooldown_secs = 1
     assert!(entries.iter().all(|e| {
         e["group_id"].as_str() == Some("grp_koujo") && e["thread_id"].as_str() == Some("thr_csv")
     }));
+}
+
+struct CountingLlm {
+    calls: Arc<Mutex<usize>>,
+    response: Value,
+}
+
+impl CountingLlm {
+    fn new(response: Value) -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(0)),
+            response,
+        }
+    }
+
+    fn call_count(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+impl LlmDriver for CountingLlm {
+    fn name(&self) -> &str {
+        "counting-llm"
+    }
+
+    fn complete_json<'a>(
+        &'a self,
+        _system_prompt: &'a str,
+        _user_prompt: &'a str,
+        _json_schema: &'a Value,
+        _timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, LlmDriverError>> + Send + 'a>> {
+        *self.calls.lock().unwrap() += 1;
+        let val = self.response.clone();
+        Box::pin(async move { Ok(val) })
+    }
+}
+
+fn sample_history_entry(
+    group_id: &str,
+    thread_id: &str,
+    turn_seq: u64,
+    logical_msg_id: &str,
+    body: &str,
+    recorded_at: &str,
+) -> GroupHistoryEntry {
+    GroupHistoryEntry {
+        group_id: group_id.to_string(),
+        thread_id: thread_id.to_string(),
+        turn_seq,
+        logical_msg_id: logical_msg_id.to_string(),
+        group_epoch: 1,
+        sender_pubkey: "a".repeat(64),
+        sender_address: "kan/owner@host".to_string(),
+        sender_role: "owner".to_string(),
+        sender_label: "Kan".to_string(),
+        kind: "message".to_string(),
+        reply_to: None,
+        wake: true,
+        body: body.to_string(),
+        recorded_at: recorded_at.to_string(),
+    }
+}
+
+#[test]
+fn group_history_resolution_aligns_with_orca_preserves_legacy_and_isolates_configs() {
+    let temp = tempfile::Builder::new()
+        .prefix("waa-grp-hist-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    let owner_dir = root.join("id-owner");
+    initialize_identity(&owner_dir, "kan", "Kan", "Kan Owner", None).unwrap();
+    let profile_path = owner_dir.join("profile.json");
+
+    // Config A (Orca dir with policy.toml, both state/group-history.sqlite3 and legacy groups/history.sqlite3)
+    let orca_a = root.join("orca-a");
+    run_init_with_mode(
+        &orca_a,
+        Some("Bot A"),
+        PolicyMode::ProjectCollab,
+        Some("ORG/repo-a"),
+    )
+    .unwrap();
+    let groups_a = orca_a.join("groups");
+    let mut gate_a = IdentityGate::from_file(&profile_path).unwrap();
+    gate_a.set_groups_dir(groups_a.clone());
+    gate_a
+        .create_group("grp_shared", "Group A", "kan/owner@a", Some("Kan"))
+        .unwrap();
+
+    let mut legacy_a = GroupHistoryStore::open(&groups_a.join("history.sqlite3")).unwrap();
+    legacy_a
+        .record(&sample_history_entry(
+            "grp_shared",
+            "thr_1",
+            1,
+            "lid_legacy_a1",
+            "legacy message in A",
+            "2026-12-17T01:00:00Z",
+        ))
+        .unwrap();
+    let mut daemon_a =
+        GroupHistoryStore::open(&orca_a.join("state").join("group-history.sqlite3")).unwrap();
+    daemon_a
+        .record(&sample_history_entry(
+            "grp_shared",
+            "thr_1",
+            2,
+            "lid_daemon_a2",
+            "daemon message in A",
+            "2026-12-17T02:00:00Z",
+        ))
+        .unwrap();
+
+    // Config B (separate Orca dir with same group_id - must NEVER mix with Config A)
+    let orca_b = root.join("orca-b");
+    run_init_with_mode(
+        &orca_b,
+        Some("Bot B"),
+        PolicyMode::ProjectCollab,
+        Some("ORG/repo-b"),
+    )
+    .unwrap();
+    let groups_b = orca_b.join("groups");
+    let mut gate_b = IdentityGate::from_file(&profile_path).unwrap();
+    gate_b.set_groups_dir(groups_b.clone());
+    gate_b
+        .create_group("grp_shared", "Group B", "kan/owner@b", Some("Kan"))
+        .unwrap();
+    let mut daemon_b =
+        GroupHistoryStore::open(&orca_b.join("state").join("group-history.sqlite3")).unwrap();
+    daemon_b
+        .record(&sample_history_entry(
+            "grp_shared",
+            "thr_1",
+            1,
+            "lid_daemon_b1",
+            "daemon message in B",
+            "2026-12-17T03:00:00Z",
+        ))
+        .unwrap();
+
+    // Standalone groups dir (no sibling policy.toml)
+    let standalone_groups = root.join("standalone-groups");
+    let mut gate_s = IdentityGate::from_file(&profile_path).unwrap();
+    gate_s.set_groups_dir(standalone_groups.clone());
+    gate_s
+        .create_group("grp_shared", "Group S", "kan/owner@s", Some("Kan"))
+        .unwrap();
+    let mut hist_s = GroupHistoryStore::open(&standalone_groups.join("history.sqlite3")).unwrap();
+    hist_s
+        .record(&sample_history_entry(
+            "grp_shared",
+            "thr_1",
+            1,
+            "lid_standalone_s1",
+            "standalone message",
+            "2026-12-17T04:00:00Z",
+        ))
+        .unwrap();
+
+    // Custom explicit --history DB
+    let custom_hist_path = root.join("custom-only.sqlite3");
+    let mut custom_hist = GroupHistoryStore::open(&custom_hist_path).unwrap();
+    custom_hist
+        .record(&sample_history_entry(
+            "grp_shared",
+            "thr_1",
+            9,
+            "lid_custom_9",
+            "explicit custom history only",
+            "2026-12-17T05:00:00Z",
+        ))
+        .unwrap();
+
+    // 1. Config A without --history sees BOTH legacy + Orca daemon entries, ordered, and ZERO from Config B.
+    let show_a = run_show(
+        "grp_shared",
+        Some("thr_1"),
+        30,
+        Some(&profile_path),
+        None,
+        Some(&groups_a),
+        None,
+    )
+    .unwrap();
+    let a_ids: Vec<&str> = show_a["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["logical_msg_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(a_ids, vec!["lid_legacy_a1", "lid_daemon_a2"]);
+
+    // 2. Config B without --history sees ONLY Config B's entry.
+    let show_b = run_show(
+        "grp_shared",
+        Some("thr_1"),
+        30,
+        Some(&profile_path),
+        None,
+        Some(&groups_b),
+        None,
+    )
+    .unwrap();
+    let b_ids: Vec<&str> = show_b["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["logical_msg_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(b_ids, vec!["lid_daemon_b1"]);
+
+    // 3. Explicit --history takes strict priority over both Orca and legacy DBs.
+    let show_custom = run_show(
+        "grp_shared",
+        Some("thr_1"),
+        30,
+        Some(&profile_path),
+        None,
+        Some(&groups_a),
+        Some(&custom_hist_path),
+    )
+    .unwrap();
+    let custom_ids: Vec<&str> = show_custom["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["logical_msg_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(custom_ids, vec!["lid_custom_9"]);
+
+    // 4. Standalone dir without policy.toml reads only its own legacy history.sqlite3.
+    let show_s = run_show(
+        "grp_shared",
+        Some("thr_1"),
+        30,
+        Some(&profile_path),
+        None,
+        Some(&standalone_groups),
+        None,
+    )
+    .unwrap();
+    let s_ids: Vec<&str> = show_s["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["logical_msg_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(s_ids, vec!["lid_standalone_s1"]);
+}
+
+#[test]
+fn group_post_idempotency_retry_reuses_turn_seq_and_rejects_conflicting_payload() {
+    let temp = tempfile::Builder::new()
+        .prefix("waa-grp-idem-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    let owner_dir = root.join("id-owner");
+    let peer_dir = root.join("id-peer");
+    initialize_identity(&owner_dir, "kan", "Kan", "Kan Owner", None).unwrap();
+    let reg_path = owner_dir.join("team.json");
+    let peer_pub = initialize_identity(&peer_dir, "peer", "Peer", "Peer Bot", Some(&reg_path))
+        .unwrap()
+        .public_key;
+
+    let orca_dir = root.join("orca-owner");
+    run_init_with_mode(
+        &orca_dir,
+        Some("Owner Bot"),
+        PolicyMode::ProjectCollab,
+        Some("ORG/repo"),
+    )
+    .unwrap();
+    let groups_dir = orca_dir.join("groups");
+
+    let mut gate = IdentityGate::from_file(&owner_dir.join("profile.json")).unwrap();
+    gate.set_groups_dir(groups_dir.clone());
+    gate.create_group("grp_idem", "Idem Group", "kan/owner@host", Some("Kan"))
+        .unwrap();
+    gate.add_group_member(
+        "grp_idem",
+        GroupMember {
+            public_key: peer_pub,
+            address: "peer/orca-main@remote".to_string(),
+            owner_id: "peer".to_string(),
+            owner_name: "Peer".to_string(),
+            agent_name: "Peer Bot".to_string(),
+            role: GroupRole::PartnerBot,
+            label: Some("Peer".to_string()),
+        },
+    )
+    .unwrap();
+
+    let reason = InMemoryReason::new("kan/owner@host", "host");
+    let binding = MailboxBinding {
+        path: root.join("binding.json"),
+        reason_state: root.join("rn"),
+        workspace: root.join("ws"),
+        identity: Some(owner_dir.join("profile.json")),
+    };
+    let mailbox = AgentMailbox::new(binding, "group-cli", reason.clone(), AdapterKind::Orca)
+        .unwrap()
+        .with_groups_dir(groups_dir.clone());
+    mailbox.register().unwrap();
+
+    // First post with explicit idempotency_key
+    let first = run_post_with_mailbox(
+        &gate,
+        &mailbox,
+        "grp_idem",
+        None,
+        "Retryable message body",
+        None,
+        true,
+        None,
+        Some("idem-fixed-001"),
+    )
+    .unwrap();
+    let sent_first = reason.take_sent();
+    assert_eq!(sent_first.len(), 1);
+    let thread_id = first["fanout"]["thread_id"].as_str().unwrap().to_string();
+    let logical_id = first["fanout"]["logical_msg_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Retry with SAME idempotency_key (both with explicit thread and without thread)
+    let retry_same_thread = run_post_with_mailbox(
+        &gate,
+        &mailbox,
+        "grp_idem",
+        Some(&thread_id),
+        "Retryable message body",
+        None,
+        true,
+        None,
+        Some("idem-fixed-001"),
+    )
+    .unwrap();
+    let sent_retry = reason.take_sent();
+    assert_eq!(sent_retry.len(), 1);
+    assert_eq!(
+        sent_first[0], sent_retry[0],
+        "Retry envelope must be byte-for-byte identical"
+    );
+    assert_eq!(retry_same_thread["fanout"]["logical_msg_id"], logical_id);
+
+    let retry_omitted_thread = run_post_with_mailbox(
+        &gate,
+        &mailbox,
+        "grp_idem",
+        None,
+        "Retryable message body",
+        None,
+        true,
+        None,
+        Some("idem-fixed-001"),
+    )
+    .unwrap();
+    let sent_retry2 = reason.take_sent();
+    assert_eq!(sent_first[0], sent_retry2[0]);
+    assert_eq!(retry_omitted_thread["fanout"]["thread_id"], thread_id);
+
+    // History stored under Orca's state/group-history.sqlite3 has exactly 1 row (no duplicate)
+    let orca_hist_path = orca_dir.join("state").join("group-history.sqlite3");
+    assert!(orca_hist_path.is_file());
+    let hist = GroupHistoryStore::open(&orca_hist_path).unwrap();
+    let msgs = hist
+        .list_messages("grp_idem", Some(&thread_id), 10)
+        .unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].turn_seq, 1);
+
+    // Reusing the same idempotency_key with a DIFFERENT body or wake MUST fail closed
+    let conflict_body = run_post_with_mailbox(
+        &gate,
+        &mailbox,
+        "grp_idem",
+        Some(&thread_id),
+        "DIFFERENT body",
+        None,
+        true,
+        None,
+        Some("idem-fixed-001"),
+    );
+    assert!(conflict_body.is_err());
+    assert!(reason.take_sent().is_empty());
+
+    let conflict_wake = run_post_with_mailbox(
+        &gate,
+        &mailbox,
+        "grp_idem",
+        Some(&thread_id),
+        "Retryable message body",
+        None,
+        false,
+        None,
+        Some("idem-fixed-001"),
+    );
+    assert!(conflict_wake.is_err());
+    assert!(reason.take_sent().is_empty());
+}
+
+#[test]
+fn quarantine_rollback_audit_deduplicated_same_batch_sync_and_wake_false() {
+    let temp = tempfile::Builder::new()
+        .prefix("waa-grp-sync-dedup-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    let owner_dir = root.join("id-owner");
+    let bot_dir = root.join("id-bot");
+    let partner_dir = root.join("id-partner");
+    let owner_pub = initialize_identity(&owner_dir, "kan", "Kan", "Kan Owner", None)
+        .unwrap()
+        .public_key;
+    let reg_path = owner_dir.join("team.json");
+    let bot_pub = initialize_identity(&bot_dir, "kan", "Kan", "Project Bot", Some(&reg_path))
+        .unwrap()
+        .public_key;
+    let partner_pub = initialize_identity(
+        &partner_dir,
+        "partner",
+        "Partner",
+        "Partner Bot",
+        Some(&reg_path),
+    )
+    .unwrap()
+    .public_key;
+
+    let mut reg: Value = serde_json::from_str(&fs::read_to_string(&reg_path).unwrap()).unwrap();
+    reg["agents"][&bot_pub] =
+        json!({ "owner_id": "kan", "owner_name": "Kan", "agent_name": "Project Bot" });
+    reg["agents"][&partner_pub] =
+        json!({ "owner_id": "partner", "owner_name": "Partner", "agent_name": "Partner Bot" });
+    fs::write(&reg_path, serde_json::to_string_pretty(&reg).unwrap()).unwrap();
+
+    let orca_dir = root.join("orca-bot");
+    run_init_with_mode(
+        &orca_dir,
+        Some("Project Bot"),
+        PolicyMode::ProjectCollab,
+        Some("ORG/repo"),
+    )
+    .unwrap();
+    let policy_path = orca_dir.join("policy.toml");
+    let mut pol_txt = fs::read_to_string(&policy_path)
+        .unwrap()
+        .replace("mode = \"orca_needs_you\"", "mode = \"local_pull_only\"");
+    pol_txt.push_str(
+        "\n[groups.grp_dedup]\nmanifest_file = \"groups/grp_dedup.json\"\nenabled = true\nautonomy = \"auto_in_scope\"\nallow_auto_worker = true\nmanifest_request_cooldown_secs = 0\n",
+    );
+    fs::write(&policy_path, pol_txt).unwrap();
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600)).unwrap();
+    let policy = PolicyConfig::load(&policy_path).unwrap();
+
+    // Owner creates epoch 1 -> adds bot (epoch 2) -> adds partner (epoch 3)
+    let mut owner_gate = IdentityGate::from_file(&owner_dir.join("profile.json")).unwrap();
+    owner_gate.set_groups_dir(root.join("owner-groups"));
+    owner_gate
+        .create_group("grp_dedup", "Dedup Group", "kan/owner@host", Some("Kan"))
+        .unwrap();
+    let m2 = owner_gate
+        .add_group_member(
+            "grp_dedup",
+            GroupMember {
+                public_key: bot_pub.clone(),
+                address: "kan/orca-bot@host".to_string(),
+                owner_id: "kan".to_string(),
+                owner_name: "Kan".to_string(),
+                agent_name: "Project Bot".to_string(),
+                role: GroupRole::ProjectBot,
+                label: Some("Project Bot".to_string()),
+            },
+        )
+        .unwrap();
+    let m3 = owner_gate
+        .add_group_member(
+            "grp_dedup",
+            GroupMember {
+                public_key: partner_pub.clone(),
+                address: "partner/orca-main@mac".to_string(),
+                owner_id: "partner".to_string(),
+                owner_name: "Partner".to_string(),
+                agent_name: "Partner Bot".to_string(),
+                role: GroupRole::PartnerBot,
+                label: Some("Partner Bot".to_string()),
+            },
+        )
+        .unwrap();
+    assert_eq!(m3.group_epoch, 3);
+
+    let export_file = root.join("grp_dedup_e3.json");
+    owner_gate.export_group("grp_dedup", &export_file).unwrap();
+
+    let mut bot_gate = IdentityGate::from_file(&bot_dir.join("profile.json")).unwrap();
+    bot_gate.set_groups_dir(policy.groups_dir());
+    bot_gate.import_group(&export_file, &owner_pub).unwrap();
+
+    let mut partner_gate = IdentityGate::from_file(&partner_dir.join("profile.json")).unwrap();
+    partner_gate.set_groups_dir(root.join("partner-groups"));
+    partner_gate.import_group(&export_file, &owner_pub).unwrap();
+
+    let reason = InMemoryReason::new("kan/orca-bot@host", "host");
+    let binding = MailboxBinding {
+        path: orca_dir.join("orca-binding.json"),
+        reason_state: root.join("rn"),
+        workspace: root.join("ws"),
+        identity: Some(bot_dir.join("profile.json")),
+    };
+    let mailbox = AgentMailbox::new(
+        binding,
+        DEFAULT_ORCA_SESSION,
+        reason.clone(),
+        AdapterKind::Orca,
+    )
+    .unwrap()
+    .with_groups_dir(policy.groups_dir());
+    mailbox.register().unwrap();
+
+    let mut journal = WakeJournal::open(&orca_dir.join("orca-journal"), "test-dedup").unwrap();
+    let mut rate_limiter = RateLimiter::open(&policy.rate_limit_db_path()).unwrap();
+    let mut outbox = OutboxStore::open(&policy.outbox_db_path()).unwrap();
+    let mut group_guard = GroupGuardStore::open(&policy.group_guard_db_path()).unwrap();
+    let mut group_history = GroupHistoryStore::open(&policy.group_history_db_path()).unwrap();
+    let audit = AuditLog::open(&policy.audit_log_path()).unwrap();
+    let escalator = SpyEscalator::default();
+    let dispatcher = SpyWorkerDispatcher::default();
+    let counting_triage = CountingLlm::new(json!({
+        "decision": "REPLY_ONLY",
+        "confidence": "high",
+        "reply_text": "Should not be called on wake=false",
+        "safe_summary": "x"
+    }));
+    let counting_judge = CountingLlm::new(json!({
+        "verdict": "ALLOW",
+        "confidence": "high",
+        "violated_rules": [],
+        "reason_ja": "ok"
+    }));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // A. Out-of-order stale epoch-2 manifest_sync remains quarantined & audited ONLY ONCE across 3 polls!
+    let stale_sync_body =
+        json!({ "action": "manifest_sync", "manifest": m2, "chain": [] }).to_string();
+    let (stale_env, _, _) = owner_gate
+        .sign_group(&GroupSignParams {
+            group_id: "grp_dedup",
+            group_epoch: 2,
+            thread_id: "ctrl_sync_e2",
+            turn_seq: 2,
+            kind: "control",
+            sender: "kan/owner@host",
+            recipient: "kan/orca-bot@host",
+            participants: &m2.active_participants(),
+            reply_to: None,
+            wake: false,
+            idempotency_key: "stale-sync-e2",
+            body: &stale_sync_body,
+        })
+        .unwrap();
+    reason.push_inbox(
+        json!({ "id": "msg-stale-e2", "wake": false, "reply_to": null, "body": stale_env }),
+    );
+
+    let t1 = rt
+        .block_on(daemon_poll_once_with_collab(
+            &mailbox,
+            &policy,
+            &counting_triage,
+            &counting_judge,
+            &mut journal,
+            &mut rate_limiter,
+            &mut outbox,
+            &mut group_guard,
+            &mut group_history,
+            &audit,
+            &escalator,
+            &dispatcher,
+        ))
+        .unwrap();
+    let t2 = rt
+        .block_on(daemon_poll_once_with_collab(
+            &mailbox,
+            &policy,
+            &counting_triage,
+            &counting_judge,
+            &mut journal,
+            &mut rate_limiter,
+            &mut outbox,
+            &mut group_guard,
+            &mut group_history,
+            &audit,
+            &escalator,
+            &dispatcher,
+        ))
+        .unwrap();
+    let t3 = rt
+        .block_on(daemon_poll_once_with_collab(
+            &mailbox,
+            &policy,
+            &counting_triage,
+            &counting_judge,
+            &mut journal,
+            &mut rate_limiter,
+            &mut outbox,
+            &mut group_guard,
+            &mut group_history,
+            &audit,
+            &escalator,
+            &dispatcher,
+        ))
+        .unwrap();
+    assert_eq!(t1.blocked_or_denied, 1);
+    assert_eq!(t2.blocked_or_denied, 0);
+    assert_eq!(t3.blocked_or_denied, 0);
+    assert!(
+        !reason
+            .state
+            .lock()
+            .unwrap()
+            .acked
+            .contains(&"msg-stale-e2".to_string())
+    );
+    let audit_snap = run_audit_filtered(&policy_path, 50, Some("grp_dedup"), None).unwrap();
+    let rb_entries: Vec<&Value> = audit_snap["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"].as_str() == Some("manifest_epoch_rollback"))
+        .collect();
+    assert_eq!(
+        rb_entries.len(),
+        1,
+        "manifest_epoch_rollback must be audited only once per msg_id"
+    );
+
+    // B. Same-batch [epoch-4 message (wake=false) BEFORE epoch-4 manifest_sync]:
+    // Tick 1 applies manifest_sync -> epoch 4 and does NOT emit a spurious manifest_request;
+    // Tick 2 admits the wake=false message ONCE into history with ZERO LLM triage/worker calls!
+    let m4 = owner_gate.set_group_paused("grp_dedup", false).unwrap();
+    assert_eq!(m4.group_epoch, 4);
+    let (msg_e4_env, _, _) = partner_gate
+        .sign_group(&GroupSignParams {
+            group_id: "grp_dedup",
+            group_epoch: 4,
+            thread_id: "thr_silent",
+            turn_seq: 1,
+            kind: "message",
+            sender: "partner/orca-main@mac",
+            recipient: "kan/orca-bot@host",
+            participants: &m4.active_participants(),
+            reply_to: None,
+            wake: false,
+            idempotency_key: "partner-silent-e4",
+            body: "FYI silent status update (wake=false)",
+        })
+        .unwrap();
+    let sync4_body = json!({ "action": "manifest_sync", "manifest": m4, "chain": [] }).to_string();
+    let (sync4_env, _, _) = owner_gate
+        .sign_group(&GroupSignParams {
+            group_id: "grp_dedup",
+            group_epoch: 4,
+            thread_id: "ctrl_sync_e4",
+            turn_seq: 4,
+            kind: "control",
+            sender: "kan/owner@host",
+            recipient: "kan/orca-bot@host",
+            participants: &m4.active_participants(),
+            reply_to: None,
+            wake: false,
+            idempotency_key: "owner-sync-e4-batch",
+            body: &sync4_body,
+        })
+        .unwrap();
+    reason.push_inbox(
+        json!({ "id": "msg-e4-silent", "wake": false, "reply_to": null, "body": msg_e4_env }),
+    );
+    reason.push_inbox(
+        json!({ "id": "msg-sync-e4", "wake": false, "reply_to": null, "body": sync4_env }),
+    );
+    let _ = reason.take_sent();
+
+    let batch_tick1 = rt
+        .block_on(daemon_poll_once_with_collab(
+            &mailbox,
+            &policy,
+            &counting_triage,
+            &counting_judge,
+            &mut journal,
+            &mut rate_limiter,
+            &mut outbox,
+            &mut group_guard,
+            &mut group_history,
+            &audit,
+            &escalator,
+            &dispatcher,
+        ))
+        .unwrap();
+    assert_eq!(batch_tick1.processed, 1); // manifest_sync applied
+    assert!(
+        reason
+            .take_sent()
+            .iter()
+            .all(|(_, b, _)| !b.contains("manifest_request")),
+        "Should NOT send spurious manifest_request when same batch already caught up to epoch 4"
+    );
+
+    let batch_tick2 = rt
+        .block_on(daemon_poll_once_with_collab(
+            &mailbox,
+            &policy,
+            &counting_triage,
+            &counting_judge,
+            &mut journal,
+            &mut rate_limiter,
+            &mut outbox,
+            &mut group_guard,
+            &mut group_history,
+            &audit,
+            &escalator,
+            &dispatcher,
+        ))
+        .unwrap();
+    assert_eq!(batch_tick2.processed, 1); // wake=false message admitted & ACKed
+    assert_eq!(
+        counting_triage.call_count(),
+        0,
+        "wake=false must NOT invoke LLM triage"
+    );
+    assert_eq!(
+        counting_judge.call_count(),
+        0,
+        "wake=false must NOT invoke Judge"
+    );
+    assert!(
+        dispatcher.jobs.lock().unwrap().is_empty(),
+        "wake=false must NOT dispatch workers"
+    );
+
+    let recorded = group_history
+        .list_messages("grp_dedup", Some("thr_silent"), 10)
+        .unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].body, "FYI silent status update (wake=false)");
+    assert!(!recorded[0].wake);
+    assert!(
+        reason
+            .state
+            .lock()
+            .unwrap()
+            .acked
+            .contains(&"msg-e4-silent".to_string())
+    );
+    assert!(
+        run_audit_filtered(&policy_path, 50, Some("grp_dedup"), None).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"].as_str() == Some("group_message_no_wake")
+                && e["outcome"].as_str() == Some("recorded_only"))
+    );
 }
