@@ -17,14 +17,19 @@ const NAMES: &[&str] = &[
     "opencode-v1",
     "orca",
     "openclaw",
+    "devin-local",
     "windsurf",
     "cline",
     "roo-code",
     "kiro",
     "antigravity",
+    "muse-code-user",
     "muse-code",
     "muse",
     "pickle",
+    "gemini-web",
+    "perplexity",
+    "manus",
     "chatgpt-web",
     "claude-web",
     "generic-stdio",
@@ -40,7 +45,14 @@ pub fn supported(name: &str) -> Result<()> {
     require(
         !matches!(
             name,
-            "muse" | "pickle" | "manual" | "chatgpt-web" | "claude-web"
+            "muse"
+                | "pickle"
+                | "manual"
+                | "gemini-web"
+                | "perplexity"
+                | "manus"
+                | "chatgpt-web"
+                | "claude-web"
         ),
         "Local setup unavailable. Use owner-selected handoff in the web version. No remote endpoint is provided here.",
     )
@@ -49,17 +61,34 @@ pub fn supported(name: &str) -> Result<()> {
 pub fn list() -> Value {
     let describe = |name: &&str| {
         let route = match *name {
-            "muse" | "pickle" | "manual" => "本人が1件ずつ渡す",
+            "muse" | "pickle" | "manual" | "gemini-web" | "perplexity" | "manus" => {
+                "本人が1件ずつ渡す"
+            }
             "chatgpt-web" | "claude-web" => "リモート接続は未提供",
             _ => "専用セッション（stdio MCP）",
         };
         let scope = match *name {
-            "muse" | "pickle" | "manual" | "chatgpt-web" | "claude-web" | "windsurf"
-            | "roo-code" | "opencode-v1" | "generic-toml" | "generic-stdio" => "未確認",
-            "codex" | "t3-code" => "設定読込確認",
+            "muse" | "pickle" | "manual" | "gemini-web" | "perplexity" | "manus"
+            | "chatgpt-web" | "claude-web" | "windsurf" | "roo-code" | "opencode-v1"
+            | "generic-toml" | "generic-stdio" => "未確認",
+            "codex" | "t3-code" | "muse-code-user" | "muse-code" | "copilot-cli" => "設定読込確認",
             _ => "公式仕様",
         };
-        json!({"profile":name,"route":route,"local_setup":supported(name).is_ok(),"scope":scope})
+        let note = match *name {
+            "github-copilot" => "VS Code の別名。Copilot CLI は copilot-cli",
+            "copilot-cli" => "VS Code とは別の単発 CLI 設定",
+            "windsurf" => "旧版用・未確認。現行は devin-local を確認",
+            "devin-local" => "v3000.3 以降の .devin/mcp_config.local.json",
+            "roo-code" => "旧環境のみ。2026年5月にアーカイブ済み、新規利用非推奨",
+            "opencode-v1" => "旧 1.x 用・未確認",
+            "muse-code-user" => "Muse Code の settings.json 専用。個人用 Muse は対象外",
+            "muse-code" => "Muse Code の信頼済み専用プロジェクト .mcp.json 用",
+            "muse" | "pickle" | "manual" | "gemini-web" | "perplexity" | "manus" => {
+                "公開版 /agent でのブラウザ参加または本人による手渡し。実製品での自動接続は未確認"
+            }
+            _ => "",
+        };
+        json!({"profile":name,"route":route,"local_setup":supported(name).is_ok(),"scope":scope,"note":note})
     };
     Value::Array(NAMES.iter().map(describe).collect())
 }
@@ -86,15 +115,15 @@ pub fn snippet(profile: &str, exe: &Path, dir: &Path, id: Uuid) -> Result<String
         "codex" | "generic-toml" => {
             return Ok(toml::to_string(&json!({"mcp_servers":{(name):command}}))?);
         }
-        "muse-code" => {
-            json!({"mcp_servers":{(name):{"transport":"stdio","command":exe,"args":args}}})
+        "muse-code-user" => {
+            json!({"schema_version":1,"mcp_servers":{(name):{"transport":"stdio","command":exe,"args":args}}})
         }
         "copilot-cli" => {
             json!({"mcpServers":{(name):{"type":"local","command":exe,"args":args,"tools":["connection_status","check_inbox"]}}})
         }
         "zed" => json!({"context_servers":{(name):command}}),
-        "vscode" => json!({"servers":{(name):typed}}),
-        "github-copilot" | "claude-code" => json!({"mcpServers":{(name):typed}}),
+        "vscode" | "github-copilot" => json!({"servers":{(name):typed}}),
+        "muse-code" | "claude-code" => json!({"mcpServers":{(name):typed}}),
         "opencode" | "opencode-v1" => {
             let mut argv = vec![json!(exe)];
             argv.extend(args.as_array().ok_or("invalid args")?.iter().cloned());
@@ -123,7 +152,14 @@ fn safe_fragments_use_fixed_argv_and_contain_no_binding_or_secret() {
         );
         if matches!(
             *name,
-            "muse" | "pickle" | "manual" | "chatgpt-web" | "claude-web"
+            "muse"
+                | "pickle"
+                | "manual"
+                | "gemini-web"
+                | "perplexity"
+                | "manus"
+                | "chatgpt-web"
+                | "claude-web"
         ) {
             assert!(result.is_err());
             continue;
@@ -160,4 +196,40 @@ fn safe_fragments_use_fixed_argv_and_contain_no_binding_or_secret() {
     for path in ["/tmp/${SECRET}", "/tmp/x\ny", "/tmp/test;other", "relative"] {
         assert!(snippet("t3-code", Path::new("/bin/waa"), Path::new(path), id).is_err());
     }
+}
+
+#[test]
+fn host_specific_schemas_and_permissions_are_distinct() {
+    let id = Uuid::new_v4();
+    let key = format!("waa-{}", &id.simple().to_string()[..10]);
+    let config = |profile| -> Value {
+        let text = snippet(
+            profile,
+            Path::new("/bin/waa"),
+            Path::new("/private/link"),
+            id,
+        )
+        .unwrap();
+        assert!(!text.contains("autoApprove") && !text.contains("trust"));
+        serde_json::from_str(&text).unwrap()
+    };
+    let vs = config("vscode");
+    assert_eq!(vs, config("github-copilot"));
+    assert_eq!(vs["servers"][&key]["type"], "stdio");
+    let cli = config("copilot-cli");
+    assert_eq!(cli["mcpServers"][&key]["type"], "local");
+    assert_eq!(
+        cli["mcpServers"][&key]["tools"],
+        json!(["connection_status", "check_inbox"])
+    );
+    let user = config("muse-code-user");
+    assert_eq!(user["schema_version"], 1);
+    assert_eq!(user["mcp_servers"][&key]["transport"], "stdio");
+    let project = config("muse-code");
+    assert_eq!(project["mcpServers"][&key]["type"], "stdio");
+    assert!(project.get("mcp_servers").is_none() && user.get("mcpServers").is_none());
+    assert_eq!(
+        config("devin-local")["mcpServers"][&key]["command"],
+        "/bin/waa"
+    );
 }
