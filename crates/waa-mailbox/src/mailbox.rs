@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use waa_core::ReasonTransport;
 use waa_core::validation::{dedup_message_ids, is_valid_message_id};
+use waa_core::{ReasonError, ReasonTransport};
 use waa_identity::{
     GroupManifest, GroupSignParams, IdentityGate, canonical_json_bytes, compute_logical_msg_id,
     is_explicit_member_address,
@@ -119,6 +119,8 @@ struct MailboxState<R: ReasonTransport> {
     reason: R,
     offered: HashSet<String>,
     address: Option<String>,
+    registered: bool,
+    machine: Option<String>,
 }
 
 /// One app-selected adapter and conversation, never a model-selected sender.
@@ -171,6 +173,8 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 reason,
                 offered: HashSet::new(),
                 address: None,
+                registered: false,
+                machine: None,
             }),
         })
     }
@@ -293,7 +297,47 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             }
         }
         state.address = address.clone();
+        state.registered = true;
         Ok(address)
+    }
+
+    /// Registers this session if not yet registered on the current connection.
+    /// Avoids redundant `register` IPC round-trips on every steady-state call while
+    /// re-registering automatically if the session is ever invalidated.
+    fn ensure_registered_locked(
+        &self,
+        state: &mut MailboxState<R>,
+    ) -> Result<Option<String>, MailboxError> {
+        if state.registered && (self.identity.is_none() || state.address.is_some()) {
+            return Ok(state.address.clone());
+        }
+        self.register_locked(state)
+    }
+
+    /// Executes an IPC request, automatically re-registering once if the engine reports the
+    /// session is no longer registered, and invalidating cached registration on transport errors.
+    fn request_checked_locked(
+        &self,
+        state: &mut MailboxState<R>,
+        op: &str,
+        fields: Map<String, Value>,
+    ) -> Result<Value, MailboxError> {
+        match state.reason.request(op, fields.clone()) {
+            Ok(val) => Ok(val),
+            Err(ReasonError::Protocol(msg)) if is_unregistered_session_error(&msg) => {
+                state.registered = false;
+                state.machine = None;
+                self.register_locked(state)?;
+                state.reason.request(op, fields).map_err(MailboxError::from)
+            }
+            Err(err) => {
+                if err.is_recoverable_transport() {
+                    state.registered = false;
+                    state.machine = None;
+                }
+                Err(MailboxError::from(err))
+            }
+        }
     }
 
     /// Executes a restricted mailbox operation under the serialization lock.
@@ -312,7 +356,8 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         args: &Map<String, Value>,
     ) -> Result<Value, MailboxError> {
         let allowed_keys: &[&str] = match op {
-            "poll" | "identity" | "list_team" | "check_inbox" => &[],
+            "poll" | "identity" | "list_team" => &[],
+            "check_inbox" => &["wait_secs"],
             "ack_messages" => &["ids"],
             "send_message" => &["to", "message", "reply_to", "wake", "idempotency_key"],
             _ => return Err(MailboxError::msg("Unsupported bridge operation or fields")),
@@ -322,8 +367,9 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             return Err(MailboxError::msg("Unsupported bridge operation or fields"));
         }
 
-        // Reacquire this exact mailbox before every read/send/ack.
-        self.register_locked(state)?;
+        // Ensure this exact mailbox is registered on the active connection (cached across calls
+        // on the same socket; automatically re-registered on reconnect or session expiry).
+        self.ensure_registered_locked(state)?;
 
         match op {
             "identity" => match &self.identity {
@@ -331,11 +377,30 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 None => Ok(json!({ "enabled": false })),
             },
             "poll" | "check_inbox" => {
+                let wait_secs = if op == "check_inbox" {
+                    match args.get("wait_secs") {
+                        None | Some(Value::Null) => 0u64,
+                        Some(v) => {
+                            let n = v.as_u64().ok_or_else(|| {
+                                MailboxError::msg("wait_secs must be an integer between 0 and 10")
+                            })?;
+                            if n > 10 {
+                                return Err(MailboxError::msg(
+                                    "wait_secs must be an integer between 0 and 10",
+                                ));
+                            }
+                            n
+                        }
+                    }
+                } else {
+                    0u64
+                };
+
                 let mut req = Map::new();
                 req.insert("key".to_string(), Value::from(self.key.as_str()));
                 req.insert("peek".to_string(), Value::Bool(true));
-                req.insert("wait_secs".to_string(), Value::from(0));
-                let mut result = state.reason.request("inbox", req)?;
+                req.insert("wait_secs".to_string(), Value::from(wait_secs));
+                let mut result = self.request_checked_locked(state, "inbox", req)?;
 
                 let valid_shape = result.as_object().is_some_and(|o| {
                     o.get("text").and_then(Value::as_str).is_some()
@@ -348,24 +413,31 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 }
 
                 if let Some(gate) = &self.identity {
-                    let mut who_req = Map::new();
-                    who_req.insert("me".to_string(), Value::from(self.key.as_str()));
-                    let directory = state.reason.request("who", who_req)?;
-                    let machine = directory
-                        .as_object()
-                        .and_then(|o| o.get("machine"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            MailboxError::msg("Reason did not return this receiver's machine")
-                        })?;
+                    let machine = if let Some(cached) = state.machine.clone() {
+                        cached
+                    } else {
+                        let mut who_req = Map::new();
+                        who_req.insert("me".to_string(), Value::from(self.key.as_str()));
+                        let directory = self.request_checked_locked(state, "who", who_req)?;
+                        let fetched = directory
+                            .as_object()
+                            .and_then(|o| o.get("machine"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .ok_or_else(|| {
+                                MailboxError::msg("Reason did not return this receiver's machine")
+                            })?;
+                        state.machine = Some(fetched.clone());
+                        fetched
+                    };
                     let recipient = state.address.as_deref().ok_or_else(|| {
                         MailboxError::msg(format!(
                             "Reason did not return this {} session's address",
                             self.label()
                         ))
                     })?;
-                    result = gate.filter_inbox(&result, recipient, Some(machine))?;
+                    result = gate.filter_inbox(&result, recipient, Some(&machine))?;
                 }
 
                 let messages = result["messages"]
@@ -451,7 +523,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 let mut req = Map::new();
                 req.insert("key".to_string(), Value::from(self.key.as_str()));
                 req.insert("ids".to_string(), Value::from(ids.clone()));
-                state.reason.request("delivered", req)?;
+                self.request_checked_locked(state, "delivered", req)?;
                 for id in &ids {
                     state.offered.remove(id);
                 }
@@ -460,7 +532,15 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             "list_team" => {
                 let mut req = Map::new();
                 req.insert("me".to_string(), Value::from(self.key.as_str()));
-                let result = state.reason.request("who", req)?;
+                let result = self.request_checked_locked(state, "who", req)?;
+                if let Some(m) = result
+                    .as_object()
+                    .and_then(|o| o.get("machine"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    state.machine = Some(m.to_string());
+                }
                 if let Some(gate) = &self.identity {
                     let mut map = result
                         .as_object()
@@ -571,7 +651,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 req.insert("files".to_string(), Value::Array(Vec::new()));
                 req.insert("idempotency_key".to_string(), Value::from(final_key));
 
-                let result = state.reason.request("send", req)?;
+                let result = self.request_checked_locked(state, "send", req)?;
                 // A failed optional local write must never cause a second send.
                 if let Some((path, envelope)) = archive {
                     crate::sent_history::record(
@@ -630,7 +710,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .state
             .lock()
             .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
-        self.register_locked(&mut guard)?;
+        self.ensure_registered_locked(&mut guard)?;
         let sender = guard.address.clone().ok_or_else(|| {
             MailboxError::msg(format!(
                 "Reason did not return this {} session's address",
@@ -774,7 +854,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .state
             .lock()
             .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
-        self.register_locked(&mut guard)?;
+        self.ensure_registered_locked(&mut guard)?;
         let sender = guard.address.clone().ok_or_else(|| {
             MailboxError::msg(format!(
                 "Reason did not return this {} session's address",
@@ -874,7 +954,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             req.insert("files".to_string(), Value::Array(Vec::new()));
             req.insert("idempotency_key".to_string(), Value::from(per_target_key));
 
-            match guard.reason.request("send", req) {
+            match self.request_checked_locked(&mut guard, "send", req) {
                 Ok(resp) => {
                     let ids: Vec<String> = resp
                         .get("ids")
@@ -910,4 +990,9 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             failed,
         })
     }
+}
+
+fn is_unregistered_session_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("not registered") || lower.contains("unknown session")
 }

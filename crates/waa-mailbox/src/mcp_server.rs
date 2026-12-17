@@ -337,11 +337,18 @@ pub fn build_signed_mailbox_server<R: ReasonTransport + 'static>(
         let mb = Arc::clone(&mailbox);
         server.add_tool(McpToolDef {
             name: "check_inbox".to_string(),
-            description: "Read verified, framed peer messages without acknowledging them."
+            description: "Read verified, framed peer messages without acknowledging them. Optional wait_secs (0-10, default 0) blocks for new messages before verifying."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "wait_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 10,
+                        "default": 0
+                    }
+                },
                 "additionalProperties": false
             }),
             handler: Box::new(move |args| mb.call("check_inbox", args).map_err(|e| e.to_string())),

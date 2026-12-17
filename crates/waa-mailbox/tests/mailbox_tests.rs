@@ -393,3 +393,109 @@ fn wake_journal_deduplicates_across_reopen() {
         )
         .unwrap();
 }
+
+#[test]
+fn caches_registration_and_machine_across_steady_state_calls_and_supports_check_inbox_wait_secs() {
+    let (_dir, binding, peer) = setup_signed_env();
+    let reason = FakeReason::new();
+    let st = Arc::clone(&reason.state);
+    let body = peer
+        .sign(
+            "Fast verified message",
+            "kan/t3-thread",
+            "fukumoto/mcp-main@workstation",
+            None,
+            true,
+            "fast-idem-1",
+        )
+        .unwrap();
+    st.lock().unwrap().messages = vec![json!({
+        "id": "fast-1",
+        "from": "kan/t3-thread",
+        "wake": true,
+        "body": body,
+    })];
+
+    let mailbox = AgentMailbox::new(binding, "main", reason, AdapterKind::Mcp).unwrap();
+
+    // First check_inbox with wait_secs=5 registers once, fetches machine once, and forwards wait_secs.
+    let mut wait_args = Map::new();
+    wait_args.insert("wait_secs".into(), json!(5));
+    let read1 = mailbox.call("check_inbox", &wait_args).unwrap();
+    assert_eq!(read1["message_ids"], json!(["fast-1"]));
+
+    // Subsequent ack_messages, send_message, and check_inbox reuse cached registration & machine.
+    let mut ack_args = Map::new();
+    ack_args.insert("ids".into(), json!(["fast-1"]));
+    mailbox.call("ack_messages", &ack_args).unwrap();
+
+    let mut send_args = Map::new();
+    send_args.insert("to".into(), json!("kan/t3-thread"));
+    send_args.insert("message".into(), json!("pong"));
+    send_args.insert("idempotency_key".into(), json!("pong-1"));
+    mailbox.call("send_message", &send_args).unwrap();
+
+    st.lock().unwrap().messages.clear();
+    let read2 = mailbox.call("check_inbox", &Map::new()).unwrap();
+    assert_eq!(read2["message_ids"], json!([]));
+
+    let calls = st.lock().unwrap().calls.clone();
+    let register_count = calls.iter().filter(|(op, _)| op == "register").count();
+    let who_count = calls.iter().filter(|(op, _)| op == "who").count();
+    let inbox_waits: Vec<u64> = calls
+        .iter()
+        .filter(|(op, _)| op == "inbox")
+        .map(|(_, f)| f["wait_secs"].as_u64().unwrap())
+        .collect();
+    assert_eq!(register_count, 1, "steady-state calls should register once");
+    assert_eq!(who_count, 1, "steady-state calls should cache machine once");
+    assert_eq!(inbox_waits, vec![5, 0]);
+
+    // Invalid wait_secs values are rejected without touching Reason transport.
+    for bad in [json!(11), json!(-1), json!("5"), json!(1.5)] {
+        let mut bad_args = Map::new();
+        bad_args.insert("wait_secs".into(), bad);
+        assert!(mailbox.call("check_inbox", &bad_args).is_err());
+    }
+}
+
+#[test]
+fn reregisters_automatically_when_engine_reports_unregistered_session() {
+    struct ExpiringReason {
+        calls: Arc<Mutex<Vec<String>>>,
+        expired_once: bool,
+    }
+    impl ReasonTransport for ExpiringReason {
+        fn request(&mut self, op: &str, _fields: Map<String, Value>) -> Result<Value, ReasonError> {
+            self.calls.lock().unwrap().push(op.to_string());
+            match op {
+                "register" => Ok(json!({ "address": "fukumoto/openclaw-main" })),
+                "who" => Ok(json!({ "machine": "workstation", "sessions": [] })),
+                "inbox" => {
+                    if !self.expired_once {
+                        self.expired_once = true;
+                        return Err(ReasonError::Protocol("unknown session".to_string()));
+                    }
+                    Ok(json!({ "text": "", "messages": [] }))
+                }
+                _ => Ok(json!({ "ok": true })),
+            }
+        }
+    }
+
+    let (_dir, binding, _peer) = setup_signed_env();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let reason = ExpiringReason {
+        calls: Arc::clone(&calls),
+        expired_once: false,
+    };
+    let mailbox = AgentMailbox::new(binding, "main", reason, AdapterKind::Mcp).unwrap();
+    let res = mailbox.call("check_inbox", &Map::new()).unwrap();
+    assert_eq!(res["message_ids"], json!([]));
+
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec!["register", "inbox", "register", "inbox", "who"]
+    );
+}
