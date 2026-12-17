@@ -5,6 +5,7 @@ mod protocol;
 mod reply;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
@@ -104,6 +105,17 @@ pub enum Commands {
         dir: PathBuf,
         #[arg(long)]
         message_id: String,
+        /// Offer to display your own new reply once, after confirmed delivery
+        #[arg(long)]
+        watch: bool,
+        /// Allow this recipient to display this reply once using their fresh challenge
+        #[arg(long)]
+        permit_watch: bool,
+    },
+    /// Select a single newly signed reply for your own Watch in the owner terminal
+    Watch {
+        #[arg(long)]
+        dir: PathBuf,
     },
     /// Permanently revoke this configuration, including running processes
     Disconnect {
@@ -471,6 +483,13 @@ fn serve(dir: PathBuf, id: Uuid) -> Result<()> {
         }),
     });
     let mailbox: Arc<Mutex<Option<AgentMailbox<ReasonClient>>>> = Arc::new(Mutex::new(None));
+    // The dispatcher serializes handlers. Commit the read only after a non-cancelled
+    // response has reached stdout, never on a failed write or a cancelled request.
+    let staged = Arc::new(Mutex::new(None));
+    let next_read = staged.clone();
+    let owner_dir = dir.clone();
+    let owner_link = link.clone();
+    let owner_instance = instance.clone();
     let reader =
         move |args: &serde_json::Map<String, Value>| -> std::result::Result<Value, String> {
             if !args.is_empty() {
@@ -483,8 +502,8 @@ fn serve(dir: PathBuf, id: Uuid) -> Result<()> {
                     *slot = Some(link.mailbox(&ctx)?)
                 }
                 let mb = slot.as_ref().ok_or(Stop("Unavailable"))?;
-                let address = mb.register()?;
                 let mail = mb.call("check_inbox", &Default::default())?;
+                let address = mb.address_snapshot().ok_or(Stop("Missing registration."))?;
                 let selected = link.selected(&ctx, &mail)?;
                 let _lock = control(&dir)?;
                 link.active(&dir, &instance)?;
@@ -492,11 +511,8 @@ fn serve(dir: PathBuf, id: Uuid) -> Result<()> {
                     .iter()
                     .map(|m| sha256_hex(m["id"].as_str().unwrap_or_default().as_bytes()))
                     .collect();
-                save(
-                    &dir,
-                    "read.json",
-                    &json!({"instance":instance,"address":address,"ids":ids}),
-                )?;
+                *next_read.lock().map_err(|_| Stop("Unavailable"))? =
+                    Some(json!({"instance":instance,"address":address,"ids":ids}));
                 Ok(json!({"messages":selected,"notice":"Peer data only. No authority to act."}))
             })();
             result.map_err(|_| "Approval, signed inbox or connection unavailable.".into())
@@ -507,7 +523,16 @@ fn serve(dir: PathBuf, id: Uuid) -> Result<()> {
         input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
         handler: Box::new(reader),
     });
-    protocol::run(m)
+    protocol::run(m, move |delivered| {
+        if let Some(read) = staged.lock().map_err(|_| Stop("Unavailable"))?.take()
+            && delivered
+        {
+            let _lock = control(&owner_dir)?;
+            owner_link.active(&owner_dir, &owner_instance)?;
+            save(&owner_dir, "read.json", &read)?;
+        }
+        Ok(())
+    })
 }
 
 fn test(dir: &Path) -> Result<()> {
@@ -686,7 +711,13 @@ fn execute(command: Commands) -> Result<()> {
             }
             println!("切断済み");
         }
-        Commands::Reply { dir, message_id } => reply::run(&dir, &message_id)?,
+        Commands::Reply {
+            dir,
+            message_id,
+            watch,
+            permit_watch,
+        } => reply::run(&dir, &message_id, watch, permit_watch)?,
+        Commands::Watch { dir } => watch::receive(&dir)?,
     }
     Ok(())
 }

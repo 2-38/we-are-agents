@@ -133,3 +133,92 @@ fn expired_permission_cannot_revive_when_wall_clock_rolls_back() {
         assert!(g.check_time(dir.path(), 105, 3).is_err());
     }
 }
+
+#[test]
+fn watch_only_matches_a_fresh_purpose_bound_signed_reply() {
+    use waa_core::{ReasonError, ReasonTransport};
+    type Fields = serde_json::Map<String, Value>;
+    struct Relay(&'static str, &'static str, Arc<Mutex<Value>>);
+    impl ReasonTransport for Relay {
+        fn request(&mut self, op: &str, args: Fields) -> std::result::Result<Value, ReasonError> {
+            Ok(match op {
+                "register" => json!({"address":self.0}),
+                "who" => json!({"machine":self.1,"sessions":[]}),
+                "send" => {
+                    *self.2.lock().unwrap() = json!({"body":args["body"],"id":"one","reply_to":args["reply_to"],"wake":false,"files":[]});
+                    json!({"ids":["one"]})
+                }
+                "inbox" => json!({"text":"","messages":[self.2.lock().unwrap().clone()]}),
+                _ => panic!("Unexpected transport action"),
+            })
+        }
+    }
+    let (tmp, dir, link) = fixture();
+    let ctx = link.validate(&dir).unwrap();
+    let mut peer = ctx.binding.clone();
+    peer.identity = Some(tmp.path().join("remote/profile.json"));
+    let bus = Arc::new(Mutex::new(Value::Null));
+    let sender = AgentMailbox::new(
+        peer,
+        "peer",
+        Relay("bob/test", "lab", bus.clone()),
+        AdapterKind::Mcp,
+    )
+    .unwrap();
+    let receiver = AgentMailbox::new(
+        ctx.binding.clone(),
+        "receiver",
+        Relay("alice/box", "here", bus.clone()),
+        AdapterKind::Mcp,
+    )
+    .unwrap();
+    let token = Uuid::new_v4().simple().to_string();
+    let args = json!({"to":"alice/box@here","message":format!("W1-{token}"),"idempotency_key":"test","reply_to":"prior","wake":false});
+    let fields = args.as_object().unwrap();
+    let read = |code: &str, machine: &str| {
+        let mail = receiver
+            .watch_direct("check_inbox", &Default::default(), code, Some(machine))
+            .unwrap();
+        link.selected(&ctx, &mail).unwrap().len()
+    };
+    sender.call("send_message", fields).unwrap();
+    assert_eq!(read(&token, "lab"), 0);
+    let mut bad = fields.clone();
+    bad.insert("watch".into(), json!(true));
+    assert!(sender.call("send_message", &bad).is_err());
+    sender
+        .watch_direct("send_message", fields, &token, None)
+        .unwrap();
+    assert_eq!(read(&token, "lab"), 1);
+    assert_eq!(read(&token, "elsewhere"), 0);
+    assert_eq!(read(&Uuid::new_v4().simple().to_string(), "lab"), 0);
+    let signed = bus.lock().unwrap().clone();
+    for (name, value) in [
+        ("id", json!("replay")),
+        ("body", json!("invalid")),
+        ("reply_to", json!("changed")),
+        ("files", json!(["extra"])),
+    ] {
+        let mut tampered = signed.clone();
+        tampered[name] = value;
+        *bus.lock().unwrap() = tampered;
+        assert_eq!(read(&token, "lab"), 0);
+    }
+    let mut wrong = fields.clone();
+    wrong.insert("to".into(), json!("alice/box@other"));
+    sender
+        .watch_direct("send_message", &wrong, &token, None)
+        .unwrap();
+    assert_eq!(read(&token, "lab"), 0);
+    assert!(watch::safe(&ctx, "公開してよい短文").is_ok());
+    for bad in [
+        "非公開",
+        "文字\u{2066}",
+        "\u{200b}文字",
+        "\u{1b}",
+        "waa-media-v1 file",
+        &"x".repeat(4097),
+    ] {
+        assert!(watch::safe(&ctx, bad).is_err());
+    }
+}

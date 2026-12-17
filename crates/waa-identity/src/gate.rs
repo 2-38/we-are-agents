@@ -317,6 +317,12 @@ fn load_policy(path: &Path) -> Result<String, IdentityError> {
     Ok(text)
 }
 
+fn direct_nonce(sender: &str, key: &str) -> Result<String, IdentityError> {
+    Ok(hex::encode(Sha256::digest(canonical_json_bytes(
+        &json!({"sender":sender,"key":key}),
+    )?)))
+}
+
 pub(crate) fn mailbox_address(
     address: &str,
     machine: Option<&str>,
@@ -1049,11 +1055,7 @@ impl IdentityGate {
             return Err(IdentityError::new("Invalid signed message fields"));
         }
 
-        let nonce_input = canonical_json_bytes(&json!({
-            "sender": sender,
-            "key": idempotency_key,
-        }))?;
-        let nonce = hex::encode(Sha256::digest(&nonce_input));
+        let nonce = direct_nonce(sender, idempotency_key)?;
 
         let normalized_recipient = mailbox_address(recipient, None)?;
         let payload = json!({
@@ -1955,6 +1957,18 @@ impl IdentityGate {
         recipient: &str,
         machine: Option<&str>,
     ) -> Result<Value, IdentityError> {
+        self.filter_direct_or_all(inbox, recipient, machine, None)
+    }
+
+    /// Require explicit sender consent in the signed nonce. A quoted body, a normal
+    /// reply or a transport flag can never convey this grant. Keep MCP output unchanged.
+    pub fn filter_direct_or_all(
+        &self,
+        inbox: &Value,
+        recipient: &str,
+        machine: Option<&str>,
+        watch_key: Option<&str>,
+    ) -> Result<Value, IdentityError> {
         if !is_valid_address(recipient) {
             return Err(IdentityError::new("Invalid identity inbox response"));
         }
@@ -2004,6 +2018,9 @@ impl IdentityGate {
 
                 let raw_body = msg_obj.get("body").and_then(Value::as_str).unwrap_or("");
                 if raw_body.starts_with(GROUP_PREFIX) {
+                    if watch_key.is_some() {
+                        continue;
+                    }
                     match self.verify_group_message(
                         msg_obj,
                         &matched_recipient,
@@ -2099,6 +2116,19 @@ impl IdentityGate {
                 // Existing v0.2.0 / v0.3.0 1-to-1 signed message path (100% unchanged).
                 match self.verify_message(msg_obj, &matched_recipient, &registry) {
                     Ok((item, nonce, signed)) => {
+                        if let Some(key) = watch_key {
+                            let sender = item["from"].as_str().unwrap_or_default();
+                            if !key.starts_with("waa-owner-watch-v1:")
+                                || item["wake"] != false
+                                || !item["reply_to"].is_string()
+                                || msg_obj.get("files").is_some_and(|files| {
+                                    !files.as_array().is_some_and(Vec::is_empty)
+                                })
+                                || nonce != direct_nonce(sender, key)?
+                            {
+                                continue;
+                            }
+                        }
                         let sender_key = item["verified_identity"]["public_key"]
                             .as_str()
                             .unwrap_or_default();

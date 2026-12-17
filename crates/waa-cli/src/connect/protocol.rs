@@ -115,10 +115,8 @@ fn enqueue(
             return Ok(());
         }
         if let Some(id) = msg.get("id") {
-            require(
-                map.insert(id.clone(), cancelled.clone()).is_none(),
-                "Duplicate outstanding id.",
-            )?;
+            require(!map.contains_key(id), "Duplicate outstanding id.")?;
+            map.insert(id.clone(), cancelled.clone());
         }
     }
     tx.try_send((msg, cancelled))
@@ -126,7 +124,7 @@ fn enqueue(
     Ok(())
 }
 
-pub(super) fn run(server: McpServer) -> Result<()> {
+pub(super) fn run(server: McpServer, finish: impl Fn(bool) -> Result<()>) -> Result<()> {
     let mut dispatcher = Dispatcher {
         server,
         legacy: false,
@@ -163,6 +161,8 @@ pub(super) fn run(server: McpServer) -> Result<()> {
         {
             let mut map = pending.lock().map_err(|_| Stop("Unavailable"))?;
             if cancelled.load(Ordering::Acquire) {
+                drop(map);
+                finish(false)?;
                 continue;
             }
             if let Some(id) = msg.get("id") {
@@ -172,6 +172,9 @@ pub(super) fn run(server: McpServer) -> Result<()> {
         if let Some(reply) = response {
             writeln!(output, "{reply}")?;
             output.flush()?;
+            finish(reply.get("error").is_none() && reply["result"]["isError"] != true)?;
+        } else {
+            finish(false)?;
         }
     }
     Ok(())
@@ -230,6 +233,7 @@ mod tests {
         let pending = Pending::default();
         let (tx, rx) = mpsc::sync_channel(2);
         enqueue(json!({"id":1}), &pending, &tx).unwrap();
+        assert!(enqueue(json!({"id":1}), &pending, &tx).is_err());
         enqueue(
             json!({"method":"notifications/cancelled","params":{"requestId":1}}),
             &pending,

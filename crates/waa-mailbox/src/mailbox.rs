@@ -355,7 +355,57 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .state
             .lock()
             .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
-        self.call_locked(&mut guard, op, args)
+        self.call_locked(&mut guard, op, args, None)
+    }
+
+    /// Only called by the owner terminal. Never map this option from bridge arguments.
+    pub fn watch_direct(
+        &self,
+        op: &str,
+        args: &Map<String, Value>,
+        challenge: &str,
+        expected_machine: Option<&str>,
+    ) -> Result<Value, MailboxError> {
+        if self.identity.is_none()
+            || challenge.len() != 32
+            || !challenge
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !(op == "check_inbox"
+                || (op == "send_message"
+                    && args.get("wake") == Some(&Value::Bool(false))
+                    && args.get("reply_to").is_some_and(Value::is_string)))
+        {
+            return Err(MailboxError::msg("Invalid Watch request"));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
+        // Bind the sender machine even when Reason registers a base address.
+        let directory;
+        let machine = match (op, expected_machine) {
+            ("send_message", None) => {
+                directory = self.call_locked(&mut guard, "list_team", &Map::new(), None)?;
+                directory["machine"]
+                    .as_str()
+                    .ok_or_else(|| MailboxError::msg("No local machine"))?
+            }
+            ("check_inbox", Some(machine)) => machine,
+            _ => return Err(MailboxError::msg("Missing Watch binding")),
+        };
+        if machine.is_empty()
+            || !machine
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(MailboxError::msg("Invalid machine"));
+        }
+        let key = format!(
+            "waa-owner-watch-v1:{challenge}:{}",
+            hex::encode(Sha256::digest(machine.as_bytes()))
+        );
+        self.call_locked(&mut guard, op, args, Some(&key))
     }
 
     fn call_locked(
@@ -363,6 +413,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         state: &mut MailboxState<R>,
         op: &str,
         args: &Map<String, Value>,
+        watch_key: Option<&str>,
     ) -> Result<Value, MailboxError> {
         let allowed_keys: &[&str] = match op {
             "poll" | "identity" | "list_team" => &[],
@@ -446,7 +497,8 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                             self.label()
                         ))
                     })?;
-                    result = gate.filter_inbox(&result, recipient, Some(&machine))?;
+                    result =
+                        gate.filter_direct_or_all(&result, recipient, Some(&machine), watch_key)?;
                 }
 
                 let messages = result["messages"]
@@ -632,8 +684,14 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                             self.label()
                         ))
                     })?;
-                    let signed =
-                        gate.sign(body_str, sender, target, reply_to, wake, &scoped_key)?;
+                    let signed = gate.sign(
+                        body_str,
+                        sender,
+                        target,
+                        reply_to,
+                        wake,
+                        watch_key.unwrap_or(&scoped_key),
+                    )?;
                     (scoped_key, signed)
                 } else {
                     (raw_key.to_string(), body_str.to_string())

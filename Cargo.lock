@@ -1781,11 +1781,15 @@ dependencies = [
 name = "waa-cli"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "clap",
  "crc32fast",
  "hex",
  "libc",
  "rcgen",
+ "regex",
+ "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
@@ -1805,6 +1809,7 @@ dependencies = [
  "waa-storage",
  "waa-update",
  "waa-viewer",
+ "zeroize",
 ]
 
 [[package]]

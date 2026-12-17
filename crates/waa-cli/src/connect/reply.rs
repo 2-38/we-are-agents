@@ -34,7 +34,7 @@ fn verify_id(link: &Link, ctx: &Context, mb: &AgentMailbox<ReasonClient>, id: &s
     )
 }
 
-fn unique_route(directory: &Value, address: &str) -> bool {
+pub(super) fn unique_route(directory: &Value, address: &str) -> bool {
     let Some((base, machine)) = address.split_once('@') else {
         return false;
     };
@@ -55,7 +55,7 @@ fn offered(seen: &Value, instance: &str, id: &str) -> bool {
             .is_some_and(|ids| ids.iter().any(|v| v == &hash))
 }
 
-pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
+pub(super) fn run(dir: &Path, id: &str, show: bool, permit: bool) -> Result<()> {
     tty()?;
     let link = Link::load(dir)?;
     require(
@@ -99,7 +99,11 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
     let record = |outcome: &str| {
         audit.record(&AuditEntry::new("local_owner_reply", outcome).with_body_hash(text))
     };
-    if text.is_empty() || text.len() > p.max_outbound_bytes || dlp.scan(text).is_err() {
+    if text.is_empty()
+        || text.len() > p.max_outbound_bytes
+        || dlp.scan(text).is_err()
+        || ((show || permit) && watch::safe(&ctx, text).is_err())
+    {
         record("blocked")?;
         return Err(Stop("Static policy blocked this reply.").into());
     }
@@ -130,8 +134,18 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
         record("held")?;
         return Err(Stop("Judge did not explicitly allow this reply. Nothing sent.").into());
     }
+    let consent = if permit {
+        Some(watch::permission(&ctx, text)?)
+    } else {
+        None
+    };
+    let extra = if permit {
+        "This recipient may display this reply on their own Watch."
+    } else {
+        ""
+    };
     confirm(&format!(
-        "Send this one signed reply with wake=false?\nRecipient {:?}\nMessage {id:?}\nBody {text:?}",
+        "{extra} Send this one signed reply with wake=false?\nRecipient {:?}\nMessage {id:?}\nBody {text:?}",
         link.from
     ))?;
     verify_id(&link, &ctx, &mb, id)?;
@@ -152,12 +166,24 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
     record("submitted")?;
     let key = sha256_hex(format!("{}:{id}", link.id).as_bytes());
     let args = json!({"to":link.from,"reply_to":id,"message":text,"wake":false,"idempotency_key":format!("local-{key}")});
-    mb.call("send_message", args.as_object().ok_or("invalid reply")?)
-        .map_err(|_| Stop("Delivery unknown. Do not resend automatically."))?;
+    let fields = args.as_object().ok_or("invalid reply")?;
+    let receipt = match consent {
+        Some(ref challenge) => mb.watch_direct("send_message", fields, challenge, None),
+        None => mb.call("send_message", fields),
+    }
+    .map_err(|_| Stop("Delivery unknown. Do not resend automatically."))?;
+    drop(_lock);
+    let Ok(sent_id) = watch::receipt_id(&receipt) else {
+        record("uncertain")?;
+        return Err(Stop("Delivery unknown. Do not resend automatically.").into());
+    };
     record("accepted")?;
     println!(
         "Signed reply accepted by the transport. This does not confirm that the peer read it."
     );
+    if show && watch::outgoing(dir, &link, &instance, &mb, sent_id, text).is_err() {
+        return Err(Stop("Reply already submitted. Watch not confirmed. Do not resend.").into());
+    }
     Ok(())
 }
 
