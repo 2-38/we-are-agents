@@ -321,34 +321,11 @@ fn evaluate(
     if !status.is_success() || !reply["error"].is_null() {
         return None;
     }
-    let text = if anthropic {
-        let items = reply["content"].as_array()?;
-        if items.is_empty() {
-            return Some(Outcome::Empty);
-        }
-        if items.len() != 1
-            || items[0]["type"] != "text"
-            || (!reply["stop_reason"].is_null() && reply["stop_reason"] != "end_turn")
-        {
-            return None;
-        }
-        &items[0]["text"]
-    } else {
-        let choices = reply["choices"].as_array()?;
-        if choices.is_empty() {
-            return Some(Outcome::Empty);
-        }
-        if choices.len() != 1
-            || !choices[0]["message"].is_object()
-            || (!choices[0]["finish_reason"].is_null() && choices[0]["finish_reason"] != "stop")
-            || !choices[0]["message"]["tool_calls"].is_null()
-            || !choices[0]["message"]["function_call"].is_null()
-            || !choices[0]["message"]["refusal"].is_null()
-        {
-            return None;
-        }
-        &choices[0]["message"]["content"]
-    };
+    let items = &reply[if anthropic { "content" } else { "choices" }];
+    if items.as_array()?.is_empty() {
+        return Some(Outcome::Empty);
+    }
+    let text = super::completed_text(&reply, anthropic)?;
     if !text.is_string() && !text.is_null() {
         return None;
     }
@@ -424,13 +401,13 @@ mod tests {
             ("unavailable", Outcome::Unreadable),
             ("", Outcome::Empty),
         ] {
-            let body = json!({"choices":[{"message":{"content":answer}}]}).to_string();
+            let body = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer}}]}).to_string();
             assert_eq!(
                 evaluate(StatusCode::OK, body.as_bytes(), false, expected),
                 Some(grade)
             );
         }
-        let response = br#"{"content":[{"type":"text","text":"red,green,blue"}]}"#;
+        let response = br#"{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"red,green,blue"}]}"#;
         assert_eq!(
             evaluate(StatusCode::OK, response, true, expected),
             Some(Outcome::Correct)
@@ -446,7 +423,7 @@ mod tests {
         assert_eq!(evaluate(StatusCode::OK, b"{}", false, expected), None);
         for body in [
             json!({"choices":[{"finish_reason":"length","message":{"content":expected}}]}),
-            json!({"choices":[{"message":{"content":expected,"tool_calls":[{}]}}]}),
+            json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":expected,"tool_calls":[{}]}}]}),
         ] {
             assert_eq!(
                 evaluate(StatusCode::OK, body.to_string().as_bytes(), false, expected),
@@ -526,7 +503,7 @@ mod tests {
                 }
             }
             assert!(String::from_utf8_lossy(&packet).contains("data:image/png;base64,"));
-            let body = r#"{"choices":[{"message":{"content":"synthetic-invalid-answer"}}]}"#;
+            let body = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"synthetic-invalid-answer"}}]}"#;
             socket
                 .write_all(
                     format!(

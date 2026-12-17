@@ -130,7 +130,48 @@ struct Link {
 struct Grant {
     instance: String,
     issued: u64,
+    start_ns: u64,
     until: u64,
+}
+
+// Shared between the owner CLI and the live MCP process. Include time asleep.
+fn ticks() -> Result<u64> {
+    #[cfg(target_os = "linux")]
+    let clock = libc::CLOCK_BOOTTIME;
+    #[cfg(not(target_os = "linux"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: clock_gettime initializes this timespec only on success.
+    let ts = unsafe {
+        if libc::clock_gettime(clock, value.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        value.assume_init()
+    };
+    Ok(u64::try_from(ts.tv_sec)?
+        .checked_mul(1_000_000_000)
+        .and_then(|s| s.checked_add(ts.tv_nsec as u64))
+        .ok_or(Stop("Clock unavailable"))?)
+}
+
+impl Grant {
+    fn check_time(&self, dir: &Path, wall: u64, instant: u64) -> Result<()> {
+        let ttl = self.until.saturating_sub(self.issued);
+        require((1..=3600).contains(&ttl), "Invalid grant lifetime.")?;
+        // A wall-clock jump may be observed by a different process than the
+        // next read. Persist expiry for this unique server instance only.
+        let marker = format!("expired-{}", sha256_hex(self.instance.as_bytes()));
+        require(!dir.join(&marker).try_exists()?, "Expired connection.")?;
+        if wall < self.issued
+            || wall >= self.until
+            || instant < self.start_ns
+            || instant - self.start_ns >= ttl * 1_000_000_000
+        {
+            atomic_write(&dir.join(marker), b"expired", 0o600)?;
+            return Err(Stop("Expired connection.").into());
+        }
+        Ok(())
+    }
 }
 
 fn now() -> Result<u64> {
@@ -267,16 +308,13 @@ impl Link {
     fn active(&self, dir: &Path, instance: &str) -> Result<Context> {
         let ctx = self.validate(dir)?;
         let grant: Grant = serde_json::from_str(&read(dir, "grant.json")?)?;
-        let t = now()?;
         require(
             grant.instance == instance
                 && read(dir, "instance")? == instance
-                && grant.issued <= t
-                && t < grant.until
-                && grant.until.saturating_sub(grant.issued) <= 3600
                 && lock(dir, "server.lock")?.is_none(),
             "Pair this client again.",
         )?;
+        grant.check_time(dir, now()?, ticks()?)?;
         Ok(ctx)
     }
     fn fragment(&self, dir: &Path) -> Result<String> {
@@ -614,6 +652,7 @@ fn execute(command: Commands) -> Result<()> {
                 read(&dir, "instance")? == instance && owner_status(&dir)?["status"] == "承認待ち",
                 "Client changed.",
             )?;
+            let start_ns = ticks()?;
             let issued = now()?;
             AuditLog::open(&ctx.policy.audit_log_path())?
                 .record(&AuditEntry::new("local_mcp", "allow_read"))?;
@@ -623,6 +662,7 @@ fn execute(command: Commands) -> Result<()> {
                 &Grant {
                     instance,
                     issued,
+                    start_ns,
                     until: issued + ttl,
                 },
             )?;

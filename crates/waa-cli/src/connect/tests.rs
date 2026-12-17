@@ -59,6 +59,7 @@ fn isolated_grant_cannot_follow_another_process_or_survive_revocation() {
             &Grant {
                 instance: instance.clone(),
                 issued,
+                start_ns: ticks().unwrap(),
                 until,
             },
         )
@@ -115,4 +116,20 @@ fn inbox_filters_sender_key_address_groups_and_excess_bytes() {
     }
     let seen = link.selected(&ctx, &json!({"messages":messages})).unwrap();
     assert_eq!(seen, vec![json!({"id":"one","untrusted_text":"data"})]);
+}
+
+#[test]
+fn expired_permission_cannot_revive_when_wall_clock_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    for (wall, instant) in [(110, 2), (105, 10_000_000_001), (99, 2), (105, 0)] {
+        let g = Grant {
+            instance: Uuid::new_v4().to_string(),
+            issued: 100,
+            until: 110,
+            start_ns: 1,
+        };
+        assert!(g.check_time(dir.path(), 105, 2).is_ok());
+        assert!(g.check_time(dir.path(), wall, instant).is_err());
+        assert!(g.check_time(dir.path(), 105, 3).is_err());
+    }
 }

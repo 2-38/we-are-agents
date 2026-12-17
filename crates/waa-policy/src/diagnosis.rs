@@ -121,7 +121,7 @@ pub(crate) fn fingerprint(
         }
     }
     let data = serde_json::to_vec(&(
-        "waa-ai-1",
+        "waa-ai-2",
         &policy.path,
         &policy.llm,
         active.driver_names(),

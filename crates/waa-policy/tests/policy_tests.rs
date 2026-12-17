@@ -331,6 +331,24 @@ async fn fail_closed_judge_matrix_and_multi_driver_fallback() {
     assert_eq!(*primary.call_count.lock().unwrap(), 1);
     assert_eq!(*secondary.call_count.lock().unwrap(), 1);
 
+    let ambiguous = Arc::new(MockDriver::returning(
+        "http_override",
+        Err(LlmDriverError::InvalidOutput("incomplete".into())),
+    ));
+    let chain = OrcaConnectedLlmDriver::new(vec![ambiguous, secondary.clone()]);
+    assert!(matches!(
+        evaluate_outbound(
+            &chain,
+            &policy,
+            Some(&peer),
+            &make_input(peer.autonomy),
+            &dlp
+        )
+        .await,
+        OutboundDecision::AskOwner { .. }
+    ));
+    assert_eq!(*secondary.call_count.lock().unwrap(), 1);
+
     // 5. All drivers fail (empty or all error) -> ASK_OWNER!
     let empty_fallback = OrcaConnectedLlmDriver::new(vec![]);
     assert!(matches!(
@@ -628,7 +646,9 @@ async fn http_override_driver_calls_loopback_openai_endpoint() {
         assert!(req.contains("Bearer test-secret-api-key"));
         let body = json!({
             "choices": [{
+                "finish_reason": "stop",
                 "message": {
+                    "role": "assistant",
                     "content": "{\"verdict\":\"ALLOW\",\"confidence\":\"high\",\"violated_rules\":[],\"reason_ja\":\"OK\"}"
                 }
             }]

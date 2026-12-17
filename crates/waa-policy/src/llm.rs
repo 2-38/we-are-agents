@@ -471,6 +471,93 @@ impl HttpLlmDriver {
     }
 }
 
+// A parseable prefix is not a completed model decision. Require a single
+// assistant response with the provider's normal stop signal and no action.
+fn completed_text(reply: &Value, anthropic: bool) -> Option<&Value> {
+    let clean = |obj: &Value| {
+        ["tool_calls", "function_call", "refusal", "error"]
+            .iter()
+            .all(|field| obj[*field].is_null())
+    };
+    if !clean(reply) {
+        return None;
+    }
+    if anthropic {
+        let [block] = reply["content"].as_array()?.as_slice() else {
+            return None;
+        };
+        if reply["role"] != "assistant"
+            || reply["stop_reason"] != "end_turn"
+            || block["type"] != "text"
+            || !clean(block)
+        {
+            return None;
+        }
+        block.get("text")
+    } else {
+        let [choice] = reply["choices"].as_array()?.as_slice() else {
+            return None;
+        };
+        let message = &choice["message"];
+        if choice["finish_reason"] != "stop"
+            || message["role"] != "assistant"
+            || !clean(choice)
+            || !clean(message)
+        {
+            return None;
+        }
+        message.get("content")
+    }
+}
+
+#[test]
+fn a_valid_looking_decision_requires_a_completed_text_only_response() {
+    let content = r#"{"verdict":"ALLOW"}"#;
+    let answer = json!({"role":"assistant","content":content});
+    let good = json!({"finish_reason":"stop","message":answer});
+    assert_eq!(
+        completed_text(&json!({"choices":[good]}), false).unwrap(),
+        content
+    );
+    for reason in [
+        Value::Null,
+        json!("length"),
+        json!("content_filter"),
+        json!("tool_calls"),
+    ] {
+        assert!(
+            completed_text(
+                &json!({"choices":[{"finish_reason":reason,"message":answer}]}),
+                false
+            )
+            .is_none()
+        );
+    }
+    for field in ["refusal", "tool_calls", "function_call", "error"] {
+        let mut mixed = good.clone();
+        mixed["message"][field] = json!("unexpected");
+        assert!(completed_text(&json!({"choices":[mixed]}), false).is_none());
+    }
+    assert!(completed_text(&json!({"choices":[good,good]}), false).is_none());
+    let mut a = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":content}]});
+    assert_eq!(completed_text(&a, true).unwrap(), content);
+    a["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"tool_use"}));
+    assert!(completed_text(&a, true).is_none());
+    a["content"].as_array_mut().unwrap().pop();
+    for reason in [
+        Value::Null,
+        json!("refusal"),
+        json!("max_tokens"),
+        json!("tool_use"),
+    ] {
+        a["stop_reason"] = reason;
+        assert!(completed_text(&a, true).is_none());
+    }
+}
+
 impl LlmDriver for HttpLlmDriver {
     fn name(&self) -> &str {
         "http_override"
@@ -561,30 +648,13 @@ impl LlmDriver for HttpLlmDriver {
                 ));
             }
 
-            let content = if self.provider == "anthropic" {
-                parsed
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|c| c.get("type").and_then(Value::as_str) == Some("text"))
-                    })
-                    .and_then(|c| c.get("text"))
-                    .and_then(Value::as_str)
-            } else {
-                parsed
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|c| c.get("message"))
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_str)
-            }
-            .ok_or_else(|| {
-                LlmDriverError::InvalidOutput(
-                    "Missing text content in HTTP LLM response".to_string(),
-                )
-            })?;
+            let content = completed_text(&parsed, self.provider == "anthropic")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    LlmDriverError::InvalidOutput(
+                        "Missing text content in HTTP LLM response".to_string(),
+                    )
+                })?;
 
             let cleaned = strip_code_fences(content);
             let inner: Value = serde_json::from_str(cleaned).map_err(|_| {
@@ -647,6 +717,8 @@ impl LlmDriver for OrcaConnectedLlmDriver {
                     .await
                 {
                     Ok(val) => return Ok(val),
+                    // An ambiguous decision must not become an allow via a second model.
+                    Err(err @ LlmDriverError::InvalidOutput(_)) => return Err(err),
                     Err(err) => {
                         if idx + 1 < self.drivers.len() {
                             eprintln!(

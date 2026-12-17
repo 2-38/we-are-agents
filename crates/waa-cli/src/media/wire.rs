@@ -135,7 +135,10 @@ pub fn connect(local: SocketAddrV4, peer: &Peer, deadline: Instant) -> Result<(C
     use socket2::{Domain, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::STREAM, None)?;
     s.bind(&SocketAddrV4::new(*local.ip(), 0).into())?;
-    s.connect_timeout(&SocketAddrV4::new(peer.ip, local.port()).into(), TIMEOUT)?;
+    s.connect_timeout(
+        &SocketAddrV4::new(peer.ip, local.port()).into(),
+        TIMEOUT.min(deadline.saturating_duration_since(Instant::now())),
+    )?;
     let mut tcp: TcpStream = s.into();
     setup(&tcp)?;
     let guard = Guard::new(&tcp, deadline)?;

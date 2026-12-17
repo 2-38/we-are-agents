@@ -415,11 +415,38 @@ fn receive_stream(
     )
 }
 
+// Connection setup, offer framing and data all consume the same four attempts.
+// Authentication, format errors and changed offers are terminal.
+fn open_receiver<T: Read, G>(
+    attempt: usize,
+    deadline: Instant,
+    connect: impl FnOnce() -> Result<(T, G)>,
+) -> Result<Option<(T, G, Offer)>> {
+    check(deadline)?;
+    let result = connect().and_then(|(mut stream, guard)| {
+        let offer = read_offer(&mut stream)?;
+        Ok((stream, guard, offer))
+    });
+    check(deadline)?;
+    match result {
+        Ok(session) => Ok(Some(session)),
+        Err(e) if attempt < 3 && retry(e.as_ref()) => {
+            std::thread::sleep(
+                Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())),
+            );
+            check(deadline)?;
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn retry(err: &(dyn std::error::Error + 'static)) -> bool {
     err.downcast_ref::<io::Error>().is_some_and(|e| {
         matches!(
             e.kind(),
-            io::ErrorKind::UnexpectedEof
+            io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::UnexpectedEof
                 | io::ErrorKind::ConnectionAborted
                 | io::ErrorKind::ConnectionReset
                 | io::ErrorKind::BrokenPipe
@@ -629,8 +656,12 @@ fn transfer(command: Commands) -> Result<()> {
         for attempt in 0..4 {
             check(deadline)?;
             link.authorize(&peer)?;
-            let (mut tls, mut guard) = wire::connect(local, &peer, deadline)?;
-            let offer = read_offer(&mut tls)?;
+            let Some((mut tls, mut guard, offer)) =
+                open_receiver(attempt, deadline, || wire::connect(local, &peer, deadline))?
+            else {
+                eprintln!("Transient interruption before offer. Retrying the same sender.");
+                continue;
+            };
             if let Some(prior) = &verified {
                 ensure(prior == &offer, "offer changed on reconnect")?;
             } else {

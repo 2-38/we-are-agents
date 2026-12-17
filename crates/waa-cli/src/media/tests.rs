@@ -216,3 +216,29 @@ fn missing_final_receipt_does_not_offer_the_file_again() {
     assert!(!retry(err.as_ref()));
     assert_eq!(err.to_string(), "no verified receipt");
 }
+
+#[test]
+fn reconnect_and_offer_failures_share_the_original_budget() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let fail =
+        || -> Result<(&[u8], ())> { Err(io::Error::from(io::ErrorKind::ConnectionRefused).into()) };
+    assert!(open_receiver(1, deadline, fail).unwrap().is_none());
+    assert!(
+        open_receiver(2, deadline, || Ok((&[0u8, 8, 1][..], ())))
+            .unwrap()
+            .is_none()
+    );
+    let expected = offer(&[1; 24]);
+    let body = serde_json::to_vec(&expected).unwrap();
+    let data = [(body.len() as u16).to_be_bytes().as_slice(), &body].concat();
+    let (_, _, actual) = open_receiver(3, deadline, || Ok((data.as_slice(), ())))
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert!(open_receiver(3, deadline, fail).is_err());
+    assert!(open_receiver(1, deadline, || Ok((&[255u8, 255][..], ()))).is_err());
+    assert!(open_receiver::<&[u8], ()>(1, Instant::now(), || panic!("expired")).is_err());
+    assert!(
+        open_receiver::<&[u8], ()>(1, deadline, || Err(Problem("unauthorized").into())).is_err()
+    );
+}

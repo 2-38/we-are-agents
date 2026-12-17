@@ -12,6 +12,8 @@
 
 画像・動画の理解が未確認でも、本人がファイルを転送できます。転送や分割復元、整合性確認はアプリが行います。添付ファイルや分割データはモデルに渡しません。
 
+HTTP では正常終了（OpenAI 互換は `finish_reason=stop`、Anthropic は `stop_reason=end_turn`）した単一の assistant のテキスト回答だけを採点します。終了情報の欠落・打ち切り・拒否・ツール要求の混在は合格にしません。判定基準の更新前の記録は再確認が必要です。
+
 ## 手順
 
 1. `waa orca diagnose --policy "$POLICY"` で現在の状態を確認します。モデル呼び出しはありません。`waa orca policy check` でも `ai_requirements` に表示します。
