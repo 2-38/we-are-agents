@@ -227,3 +227,36 @@ test("picks up a message written to the database while open", async ({ page }) =
   await expect(page.locator("#flow .msg").last()).toContainText(LIVE_MESSAGE);
   await expect(page.locator("#flow .msg")).toHaveCount(before + 1);
 });
+
+test("old source selections cannot replace authenticated history", async ({ page, request }) => {
+  const errors = watchErrors(page);
+  for (const path of ["/", "/app.js", "/app.css"]) {
+    const asset = await request.get(path);
+    expect(asset.ok()).toBe(true);
+    expect(await asset.text()).not.toMatch(/サンプル|実データ|sample|s-bramble|s-release|id="demo"/i);
+  }
+  await page.addInitScript(() => {
+    localStorage.setItem("source", "sample");
+    sessionStorage.setItem("room", "s-release");
+  });
+  await login(page, { hash: "#sample" });
+  await expect(page.locator("#title")).toContainText("リリース列車");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#s-release");
+  await page.locator("#drawer").click();
+  await expect(page.locator("#demo, #sample, #live")).toHaveCount(0);
+  await page.locator("#filter").fill("relay");
+  await expect(page.locator("#rooms .room")).toHaveCount(1);
+  await page.locator("#rooms .room").click();
+  await expect(page.locator("#title")).toContainText("設計レビュー: relay");
+  expect(errors).toEqual([]);
+});
+
+test("an empty history stays empty in both languages", async ({ page }) => {
+  await page.route("**/history", (route) => route.fulfill({ json: { revision: "empty", rooms: [] } }));
+  await login(page, { rooms: 0, hash: "#ja" });
+  await expect(page.locator("#flow")).toContainText("まだ会話がありません");
+  await page.locator("#lang").click();
+  await expect(page.locator("#flow")).toContainText("No conversations yet");
+  await expect(page.locator("#flow button, #rooms .room, #demo, #live")).toHaveCount(0);
+});

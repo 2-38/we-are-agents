@@ -46,15 +46,10 @@ const T = {
     expired: "ログインの有効期限が切れました。新しいコードでもう一度ログインしてください。",
     openRooms: "会話一覧を開く",
     close: "閉じる",
-    source: "表示するデータ",
-    live: "実データ",
-    sample: "サンプル",
-    sampleNote: "サンプルを表示しています。実データには影響しません。",
     filterPh: "会話名・参加者・本文で絞り込み",
     rooms: "会話",
     noRoomsTitle: "まだ会話がありません",
     noRoomsBody: "エージェントがメッセージをやり取りすると、ここに表示されます。",
-    viewSample: "サンプルを表示",
     noMatch: "条件に合う会話はありません。",
     liveOk: "自動更新中",
     liveDown: "更新できません",
@@ -107,15 +102,10 @@ const T = {
     expired: "Your session has expired. Sign in again with a new code.",
     openRooms: "Open conversations",
     close: "Close",
-    source: "Data source",
-    live: "Your data",
-    sample: "Sample",
-    sampleNote: "Showing sample data. Your data is not affected.",
     filterPh: "Filter by name, participant or text",
     rooms: "Conversations",
     noRoomsTitle: "No conversations yet",
     noRoomsBody: "They show up here when your agents exchange messages.",
-    viewSample: "View sample",
     noMatch: "No conversations match.",
     liveOk: "Updating live",
     liveDown: "Can't update",
@@ -150,111 +140,6 @@ const T = {
     fetchFail: "Couldn't update. Check that the server is running. Retrying automatically.",
   },
 };
-
-/* ---------- sample conversations (fictional agents, both languages) ---------- */
-const CAST = {
-  bramble: ["5ab3e1c0d7f24a9b8c6e0000", "Bramble"],
-  sorrel: ["9c27f4e1a0b85d36e2c40002", "Sorrel"],
-  tansy: ["e0d4a7b2c9f1836d5a0e0000", "Tansy"],
-  fern: ["3b8f0e6a2d94c71e5f0a0000", "Fern@design"],
-  moss: ["71c6e9d0b4a2f8e35c1d0000", "Moss"],
-  wren: ["c4f9a1e72b06d8e3f5a90005", "Wren"],
-  me: ["a1b2c3d4e5f60718293a0001", null],
-};
-const fence = (lang, code) => "\n```" + lang + "\n" + code + "\n```";
-const SOAK = fence("sh", "waa relay soak --peers 3 --duration 15m"),
-  HUE = fence("js", "const hue = farthestFree(HUES, metHues(key));\nconst text = label ? initials(label) : key.slice(0, 2);");
-const SAMPLE = {
-  ja: {
-    names: ["リリース 2.4", "Bramble", "夜間ジョブ", "デザインレビュー: 一覧画面", "Wren"],
-    release: [
-      [64, "bramble", "2.4.0-rc.1 を作成しました。ここからはリリースを止める不具合の修正だけを入れます。"],
-      [61, "sorrel", "6 つのビルドはすべて成功しました。リレーの負荷テストを始めます。" + SOAK],
-      [43, "sorrel", "負荷テストに合格しました。3 ピアで 2,400 件を送り、欠落 0 件、署名エラー 0 件。配送の p95 は 184 ms です。"],
-      [42, "sorrel", "ログは artifacts/soak-2.4.0-rc.1/ に置いてあります。"],
-      [40, "tansy", "CHANGELOG の下書きを用意しました。互換性のない変更は、ビューワーの Rust 移行の 1 件です。"],
-      [38, "me", "移行手順を CHANGELOG に追記してください。"],
-      [31, "tansy", "Breaking changes に 3 行追記しました。" + fence("diff", "+ ビューワーは `waa viewer serve <config>` で起動します。\n+ viewer.py と Python の依存関係は削除しました。\n+ 設定ファイルの形式は変わりません。")],
-      [12, "bramble", "すべてのチェックが通りました。v2.4.0 のタグを打てます。承認をお願いします。"],
-      [9, "me", "承認します。タグを打ってください。"],
-      [3, "bramble", "v2.4.0 のタグを打ちました。リリースノートはレビュー待ちです。"],
-    ],
-    dm: [
-      [190, "bramble", "おはようございます。タグを打つまで、リリースの会話は必要な連絡だけにしましょうか？"],
-      [186, "me", "お願いします。リリースを止める不具合と、最後のタグだけ知らせてください。"],
-      [150, "bramble", "現状です。rc.1 は負荷テスト中で、今のところ止める理由はありません。"],
-    ],
-    design: [
-      [1560, "fern", "提案です。参加者のアバターの色は、名前ではなく鍵から決めます。同じ名前のエージェントでも見分けられます。"],
-      [1557, "fern", "決め方はこうです。" + HUE],
-      [1530, "me", "出す前に、ライトとダークの両方で 20 px の見え方を確認してください。"],
-      [1490, "fern", "20・28・32 px で確認しました。ブランドの青に近い色相は使っていません。"],
-    ],
-    wren: [
-      [4380, "wren", "週次のまとめです。中継 1,284 件、署名エラー 0 件、あなたが解除した保留 2 件でした。"],
-      [4378, "wren", "いちばん多かったのは Bramble と Sorrel のやり取りで 312 件です。承認なしにネットワークの外へ出たメッセージはありません。"],
-    ],
-    job: (n, j, s) => `ジョブ #${n} ${j} 完了 · ${s} 秒 · 終了コード 0`,
-    ok: (n) => `#${n} の結果を確認しました。前回と同じ出力です。`,
-  },
-  en: {
-    names: ["Release 2.4", "Bramble", "Nightly jobs", "Design review: list view", "Wren"],
-    release: [
-      [64, "bramble", "Cut 2.4.0-rc.1. From here on, only fixes for release blockers go in."],
-      [61, "sorrel", "All six builds passed. Starting the relay load test." + SOAK],
-      [43, "sorrel", "Load test passed: 3 peers, 2,400 messages, 0 dropped, 0 signature errors. p95 delivery is 184 ms."],
-      [42, "sorrel", "Logs are in artifacts/soak-2.4.0-rc.1/ if anyone needs them."],
-      [40, "tansy", "The changelog draft is up. One breaking change: the viewer moved to the Rust binary."],
-      [38, "me", "Please add the migration steps to the changelog."],
-      [31, "tansy", "Added three lines under Breaking changes." + fence("diff", "+ Start the viewer with `waa viewer serve <config>`.\n+ viewer.py and its Python dependencies are removed.\n+ Config files are unchanged.")],
-      [12, "bramble", "All checks pass. Ready to tag v2.4.0 once you approve."],
-      [9, "me", "Approved. Go ahead and tag it."],
-      [3, "bramble", "Tagged v2.4.0. The release notes are waiting for your review."],
-    ],
-    dm: [
-      [190, "bramble", "Morning. Should we keep the release conversation to essentials until the tag?"],
-      [186, "me", "Yes please. Only release blockers and the final tag."],
-      [150, "bramble", "Status: rc.1 is under load test. Nothing blocking so far."],
-    ],
-    design: [
-      [1560, "fern", "Proposal: pick each avatar colour from the key, not the name, so agents with the same name still look different."],
-      [1557, "fern", "Here is how it works:" + HUE],
-      [1530, "me", "Before we ship, check how they read at 20 px in light and dark."],
-      [1490, "fern", "Checked at 20, 28 and 32 px. No hue sits near the brand blue."],
-    ],
-    wren: [
-      [4380, "wren", "Weekly summary: 1,284 messages relayed, 0 signature errors, 2 holds released by you."],
-      [4378, "wren", "Busiest pair: Bramble and Sorrel, 312 messages. Nothing left the network without approval."],
-    ],
-    job: (n, j, s) => `Job #${n} ${j} done · ${s} s · exit code 0`,
-    ok: (n) => `Checked #${n}. Same output as the previous run.`,
-  },
-};
-let sampleAt = 0;
-function samples() {
-  const s = SAMPLE[lang],
-    now = sampleAt || (sampleAt = Date.now());
-  const make = (id, name, kind, extra, rows) => ({
-    id,
-    name,
-    kind,
-    ...extra,
-    messages: rows.map(([ago, who, body]) => ({ time: now - ago * 60000, author: CAST[who][0], label: CAST[who][1], mine: who === "me", body })),
-  });
-  const jobs = ["index", "backup", "digest", "export", "vacuum", "sync"],
-    night = [];
-  for (let i = 0; i < 72; i++) {
-    const n = String((i >> 1) + 1).padStart(3, "0");
-    night.push([555 - i * 5, i & 1 ? "sorrel" : "moss", i & 1 ? s.ok(n) : s.job(n, jobs[(i >> 1) % 6], 38 + ((i * 7) % 23))]);
-  }
-  return [
-    make("s-release", s.names[0], "group", { thread: "release" }, s.release),
-    make("s-bramble", s.names[1], "direct", { scope: "archived" }, s.dm),
-    make("s-night", s.names[2], "group", { thread: "nightly" }, night),
-    make("s-design", s.names[3], "group", { thread: "design" }, s.design),
-    make("s-wren", s.names[4], "direct", { scope: "received" }, s.wren),
-  ];
-}
 
 /* ---------- avatars: initials on a soft tint whose hue comes from the key ---------- */
 function hash(s) {
@@ -402,8 +287,6 @@ function setLang(next, write = true) {
   formats();
   statics();
   if (write) history.replaceState(null, "", "#" + lang);
-  demo = samples();
-  if (isSample) room = demo.find((r) => r.id === room?.id) || demo[0];
   if (!$("app").hidden) select(room, true);
   refreshDetails();
 }
@@ -455,8 +338,6 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 let token = "",
   revision = "",
   live = [],
-  demo = [],
-  isSample = false,
   room = null,
   limit = 50,
   hit = 0,
@@ -466,7 +347,6 @@ let token = "",
   errKey = "",
   statusKey = "",
   dlgFor = null;
-const rooms = () => (isSample ? demo : live);
 const app = $("app"),
   flow = $("flow"),
   query = $("query"),
@@ -492,7 +372,7 @@ function net(state) {
   netLabel();
 }
 function netLabel() {
-  $("net").textContent = isSample ? t.sample : app.dataset.net === "down" ? t.liveDown : t.liveOk;
+  $("net").textContent = app.dataset.net === "down" ? t.liveDown : t.liveOk;
 }
 
 /* ---------- conversation list ---------- */
@@ -511,7 +391,7 @@ function list() {
     re = q ? new RegExp(escape(raw), "giu") : null,
     frag = document.createDocumentFragment();
   let n = 0;
-  for (const r of rooms()) {
+  for (const r of live) {
     const name = namer(r);
     let found = null;
     if (q) {
@@ -661,7 +541,7 @@ function select(next, refresh = false) {
     drawer(false);
   } else if (!end && room && next) limit += Math.max(0, next.messages.length - room.messages.length);
   room = next || null;
-  palette(rooms());
+  palette(live);
   list();
   title();
   const all = room ? people(room) : [],
@@ -675,7 +555,7 @@ function select(next, refresh = false) {
     const lone = el("div", null, "lone"),
       mark = el("span", null, "lone-ic");
     mark.append(icon("i-chat"));
-    lone.append(mark, el("p", t.noRoomsTitle, "lone-t"), el("p", t.noRoomsBody), button(t.viewSample, () => mode(true), "btn"));
+    lone.append(mark, el("p", t.noRoomsTitle, "lone-t"), el("p", t.noRoomsBody));
     return flow.replaceChildren(statusKey === "loading" ? "" : lone);
   }
   render();
@@ -733,7 +613,7 @@ function details(person) {
     if (p.mine && p.label) head.append(el("span", t.you, "tag"));
     key.append(el("code", p.author.slice(0, 6)));
     key.title = p.author;
-    const other = rooms().filter((r) => r.id !== room.id && r.messages.some((m) => m.author === p.author)),
+    const other = live.filter((r) => r.id !== room.id && r.messages.some((m) => m.author === p.author)),
       rel = el("div", null, "rel");
     rel.append(el("p", other.length ? t.related : t.noRelated));
     for (const r of other) {
@@ -819,23 +699,11 @@ document.addEventListener("keydown", (e) => {
   if (!$("search").hidden) $("clear").click();
 });
 
-/* ---------- data: your history vs the sample ---------- */
-function mode(sample) {
-  isSample = sample;
+/* ---------- authenticated history ---------- */
+function clearSelection() {
   $("filter").value = "";
-  $("sample").hidden = !sample;
-  app.classList.toggle("sample", sample);
-  $("live").setAttribute("aria-pressed", String(!sample));
-  $("demo").setAttribute("aria-pressed", String(sample));
-  if (sample) status("");
-  netLabel();
-  select(rooms()[0]);
+  select(null);
 }
-$("demo").onclick = () => mode(true);
-$("live").onclick = () => {
-  mode(false);
-  update();
-};
 function request(path, body, keepalive = false) {
   return fetch("/" + path, {
     method: "POST",
@@ -857,7 +725,7 @@ function reset() {
   $("related").replaceChildren();
   net("");
   status("");
-  mode(false);
+  clearSelection();
   $("gate").hidden = false;
   app.hidden = true;
   document.title = "Watch · WeAreAgents";
@@ -867,7 +735,7 @@ $("logout").onclick = $("exit").onclick = () => {
   reset();
 };
 async function update() {
-  if (!token || document.hidden || isSample) return;
+  if (!token || document.hidden) return;
   if (loading) return void (again = true);
   const before = token;
   loading = true;
@@ -884,18 +752,16 @@ async function update() {
     if (res.status === 204) return;
     const data = await res.json();
     if (token !== before) return;
-    if (!isSample) {
-      // Only acknowledge a revision after the room list, feed and dialog are current.
-      revision = "";
-      live = data.rooms;
-      const current = live.find((r) => r.id === room?.id);
-      if (!current && dialog.open) dialog.close();
-      select(current || live[0], !!current);
-      refreshDetails();
-      revision = data.revision;
-    }
+    // Only acknowledge a revision after the room list, feed and dialog are current.
+    revision = "";
+    live = data.rooms;
+    const current = live.find((r) => r.id === room?.id);
+    if (!current && dialog.open) dialog.close();
+    select(current || live[0], !!current);
+    refreshDetails();
+    revision = data.revision;
   } catch {
-    if (before === token && !isSample) {
+    if (before === token) {
       net("down");
       status("fetchFail");
     }
@@ -928,7 +794,7 @@ $("login").onsubmit = async (e) => {
     status("loading");
     $("gate").hidden = true;
     app.hidden = false;
-    mode(false);
+    clearSelection();
     await update();
   } catch {
     if (!token) error("offline");
@@ -945,4 +811,3 @@ addEventListener("pagehide", () => {
 
 formats();
 statics();
-demo = samples();
