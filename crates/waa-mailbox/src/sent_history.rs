@@ -90,7 +90,7 @@ pub fn inspect(path: &Path, scope: &ArchiveScope<'_>) -> Result<ArchiveState, Ma
     }
 }
 
-/// True when the archive at `path` has a `sent` table and exactly one scope row, `values`.
+/// True when the archive at `path` has a usable `sent` table and exactly one scope row, `values`.
 fn holds_only(path: &Path, values: &[&str; 7]) -> rusqlite::Result<bool> {
     let db = Connection::open_with_flags(
         path,
@@ -98,7 +98,23 @@ fn holds_only(path: &Path, values: &[&str; 7]) -> rusqlite::Result<bool> {
     )?;
     db.busy_timeout(Duration::from_secs(1))?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
-    db.query_row("SELECT count(*) FROM sent", [], |_| Ok(()))?;
+    // `sent` must be a real table with the columns recording and reading use.
+    let is_table: bool = db.query_row(
+        "SELECT count(*)=1 FROM sqlite_schema WHERE type='table' AND name='sent'",
+        [],
+        |row| row.get(0),
+    )?;
+    let columns = db
+        .prepare("SELECT name FROM pragma_table_info('sent')")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !is_table
+        || !["id", "envelope", "sent_at"]
+            .iter()
+            .all(|column| columns.iter().any(|c| c == column))
+    {
+        return Ok(false);
+    }
     let mut statement = db
         .prepare("SELECT binding,session,adapter,network,public_key,sender,recipient FROM scope")?;
     let rows = statement
@@ -335,6 +351,31 @@ mod tests {
         fs::set_permissions(&notes, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(error(&notes, &SCOPE), refused);
         assert_eq!(fs::read_to_string(&notes).unwrap(), "keep");
+
+        // The right scope row next to a `sent` that recording and reading cannot use.
+        for sent in [
+            "CREATE TABLE sent(other TEXT)",
+            "CREATE TABLE stored(id,envelope,sent_at); CREATE VIEW sent AS SELECT * FROM stored",
+        ] {
+            let odd = root.join("odd.sqlite3");
+            let _ = fs::remove_file(&odd);
+            let db = Connection::open(&odd).unwrap();
+            db.execute_batch(&format!(
+                "CREATE TABLE scope(binding,session,adapter,network,public_key,sender,recipient);
+                 {sent};"
+            ))
+            .unwrap();
+            db.execute(
+                "INSERT INTO scope VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                validate(&odd, &SCOPE).unwrap(),
+            )
+            .unwrap();
+            drop(db);
+            fs::set_permissions(&odd, fs::Permissions::from_mode(0o600)).unwrap();
+            let before = fs::read(&odd).unwrap();
+            assert_eq!(error(&odd, &SCOPE), refused, "{sent}");
+            assert_eq!(fs::read(&odd).unwrap(), before);
+        }
     }
 
     #[test]
