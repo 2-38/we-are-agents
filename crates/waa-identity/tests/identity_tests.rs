@@ -1,16 +1,19 @@
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use waa_identity::{
-    IdentityGate, PREFIX, canonical_json_bytes, initialize_identity, public_identity,
-    strict_json_loads,
+    DEFAULT_POLICY, IdentityGate, PREFIX, canonical_json_bytes, initialize_identity,
+    public_identity, strict_json_loads,
 };
 
 struct Fixture {
@@ -375,4 +378,186 @@ fn key_permissions_no_overwrite_and_size_budget() {
         String::from_utf8(canon).unwrap(),
         "{\"a\":\"\\u0000\\b\\f\\n\\r\\t\\\"\\\\\",\"b\":\"日本語\"}"
     );
+}
+
+#[test]
+fn rfc8032_key_derivation_signature_rejection_and_os_rng_uniqueness() {
+    let temp = tempfile::Builder::new()
+        .prefix("waa-rfc8032-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    // RFC 8032 Section 7.1 TEST 1, TEST 2, TEST 3 (standard public test vectors).
+    let vectors = [
+        (
+            "test1",
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        ),
+        (
+            "test2",
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        ),
+        (
+            "test3",
+            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+        ),
+    ];
+
+    let network_id = Uuid::new_v4().hyphenated().to_string();
+    let registry_path = root.join("team.json");
+    let mut agents = serde_json::Map::new();
+    for (name, _, expected_pub) in vectors {
+        agents.insert(
+            expected_pub.to_string(),
+            json!({
+                "owner_id": name,
+                "owner_name": name,
+                "agent_name": format!("{name}-agent"),
+            }),
+        );
+    }
+    fs::write(
+        &registry_path,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "network_id": network_id,
+            "agents": agents,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut profiles = Vec::new();
+    for (name, seed_hex, expected_pub) in vectors {
+        let dir = root.join(name);
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let seed = hex::decode(seed_hex).unwrap();
+        let mut key_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("agent.key"))
+            .unwrap();
+        key_file.write_all(&seed).unwrap();
+        fs::write(dir.join("policy.md"), DEFAULT_POLICY.as_bytes()).unwrap();
+        let profile = dir.join("profile.json");
+        fs::write(
+            &profile,
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "key_file": "agent.key",
+                "policy_file": "policy.md",
+                "registry_file": "../team.json",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let info = public_identity(&profile).unwrap();
+        assert_eq!(info.public_key, expected_pub);
+        assert!(info.registered);
+        profiles.push(profile);
+    }
+
+    let sender1 = IdentityGate::from_file(&profiles[0]).unwrap();
+    let sender2 = IdentityGate::from_file(&profiles[1]).unwrap();
+    let receiver = IdentityGate::from_file(&profiles[2]).unwrap();
+
+    let valid_env = sender1
+        .sign("rfc8032 check", "test1/s", "test3/s", None, true, "k-valid")
+        .unwrap();
+    let accepted = receiver
+        .filter_inbox(
+            &json!({
+                "messages": [{
+                    "id": "m-valid",
+                    "body": valid_env,
+                    "wake": true,
+                    "reply_to": null,
+                }],
+                "text": "",
+            }),
+            "test3/s",
+            None,
+        )
+        .unwrap();
+    assert_eq!(accepted["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(accepted["quarantined"], json!([]));
+
+    // Bit-flipped Ed25519 signature bytes must be rejected as invalid_signature.
+    let mut parsed: Value = serde_json::from_str(valid_env.strip_prefix(PREFIX).unwrap()).unwrap();
+    let mut sig_bytes = URL_SAFE_NO_PAD
+        .decode(parsed["signature"].as_str().unwrap())
+        .unwrap();
+    sig_bytes[0] ^= 0x01;
+    parsed["signature"] = Value::from(URL_SAFE_NO_PAD.encode(&sig_bytes));
+    let flipped_env = format!("{PREFIX}{parsed}");
+    let rejected_flip = receiver
+        .filter_inbox(
+            &json!({
+                "messages": [{
+                    "id": "m-flip",
+                    "body": flipped_env,
+                    "wake": true,
+                    "reply_to": null,
+                }],
+                "text": "",
+            }),
+            "test3/s",
+            None,
+        )
+        .unwrap();
+    assert_eq!(rejected_flip["messages"], json!([]));
+    assert_eq!(
+        rejected_flip["quarantined"],
+        json!([{"id": "m-flip", "reason": "invalid_signature"}])
+    );
+
+    // Signature created by another enrolled key substituted into sender1's envelope must be rejected.
+    let other_env = sender2
+        .sign("rfc8032 check", "test1/s", "test3/s", None, true, "k-other")
+        .unwrap();
+    let other_parsed: Value =
+        serde_json::from_str(other_env.strip_prefix(PREFIX).unwrap()).unwrap();
+    let mut wrong_key_env: Value =
+        serde_json::from_str(valid_env.strip_prefix(PREFIX).unwrap()).unwrap();
+    wrong_key_env["signature"] = other_parsed["signature"].clone();
+    let rejected_wrong_key = receiver
+        .filter_inbox(
+            &json!({
+                "messages": [{
+                    "id": "m-wrong-key",
+                    "body": format!("{PREFIX}{wrong_key_env}"),
+                    "wake": true,
+                    "reply_to": null,
+                }],
+                "text": "",
+            }),
+            "test3/s",
+            None,
+        )
+        .unwrap();
+    assert_eq!(rejected_wrong_key["messages"], json!([]));
+    assert_eq!(
+        rejected_wrong_key["quarantined"],
+        json!([{"id": "m-wrong-key", "reason": "invalid_signature"}])
+    );
+
+    // Fresh OS CSPRNG key generation must yield distinct, non-zero 32-byte keys.
+    let rng_a_dir = root.join("rng-a");
+    let rng_b_dir = root.join("rng-b");
+    let rng_a = initialize_identity(&rng_a_dir, "rng-a", "A", "Agent", None).unwrap();
+    let rng_b = initialize_identity(&rng_b_dir, "rng-b", "B", "Agent", None).unwrap();
+    let key_a = fs::read(rng_a_dir.join("agent.key")).unwrap();
+    let key_b = fs::read(rng_b_dir.join("agent.key")).unwrap();
+    assert_eq!(key_a.len(), 32);
+    assert_eq!(key_b.len(), 32);
+    assert_ne!(key_a, [0u8; 32]);
+    assert_ne!(key_b, [0u8; 32]);
+    assert_ne!(key_a, key_b);
+    assert_ne!(rng_a.public_key, rng_b.public_key);
 }
