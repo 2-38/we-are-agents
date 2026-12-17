@@ -508,6 +508,11 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 let mut req = Map::new();
                 req.insert("from".to_string(), Value::from(self.key.as_str()));
                 req.insert("to".to_string(), Value::from(target));
+                let archive = self
+                    .identity
+                    .as_ref()
+                    .and_then(|_| std::env::var_os("WAA_SENT_HISTORY"))
+                    .map(|path| (path, final_body.clone()));
                 req.insert("body".to_string(), Value::from(final_body));
                 req.insert(
                     "reply_to".to_string(),
@@ -521,7 +526,19 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 req.insert("files".to_string(), Value::Array(Vec::new()));
                 req.insert("idempotency_key".to_string(), Value::from(final_key));
 
-                Ok(state.reason.request("send", req)?)
+                let result = state.reason.request("send", req)?;
+                // A failed optional local write must never cause a second send.
+                if let Some((path, envelope)) = archive {
+                    crate::sent_history::record(
+                        path.as_ref(),
+                        &self.binding.path,
+                        &self.session,
+                        self.adapter.as_str(),
+                        &envelope,
+                        &result,
+                    );
+                }
+                Ok(result)
             }
             _ => Err(MailboxError::msg("Unsupported bridge operation or fields")),
         }

@@ -1,0 +1,28 @@
+name: Conversation viewer
+
+on:
+  pull_request:
+    paths:
+      - 'integrations/viewer/**'
+      - 'crates/waa-mailbox/**'
+      - '.github/workflows/viewer.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/viewer/**'
+      - 'crates/waa-mailbox/**'
+      - '.github/workflows/viewer.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check UI and synthetic history and authentication fixtures
+        run: |
+          node --check integrations/viewer/app.js
+          /usr/bin/python3 -m unittest discover -s integrations/viewer
