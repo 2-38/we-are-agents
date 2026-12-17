@@ -43,7 +43,7 @@ pub enum Commands {
     /// List client names and support boundaries
     Profiles,
     /// Create a NEW private directory. Prints a settings fragment, never installs it.
-    /// For guidance only, use --profile muse without any local settings.
+    /// For guidance only, use --profile muse or --profile pickle without local settings.
     /// Local profiles require --dir, --binding, --policy, --peer and --from.
     Setup {
         #[arg(long)]
