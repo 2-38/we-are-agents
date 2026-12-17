@@ -75,6 +75,20 @@ impl WakeJournal {
         &self.binding_digest
     }
 
+    /// Returns true if `message_id` has already been recorded for this binding in `wake_messages`.
+    pub fn has_message(&self, message_id: &str) -> Result<bool, MailboxError> {
+        let exists: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT 1 FROM wake_messages WHERE binding=?1 AND message_id=?2",
+                params![self.binding_digest, message_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| MailboxError::msg("Cannot query wake journal"))?;
+        Ok(exists.is_some())
+    }
+
     /// Atomically claims up to 100 fresh (not yet admitted) message IDs for this binding
     /// under `BEGIN IMMEDIATE`, recording `status = "submitted"` before any side effect.
     pub fn claim(

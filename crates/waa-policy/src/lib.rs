@@ -29,7 +29,9 @@ pub use group_guard::{
     GroupGuardStore, GroupPauseState, GuardDecision, ThreadGuardState, ThreadStatus,
     WorkerSlotDecision,
 };
-pub use group_history::{GroupHistoryEntry, GroupHistoryStore};
+pub use group_history::{
+    GroupHistoryEntry, GroupHistoryStore, PostReservation, PostReservationRequest,
+};
 pub use llm::{
     CliLlmDriver, CliProvider, HttpLlmDriver, LlmDriver, LlmDriverError, OrcaConnectedLlmDriver,
     build_driver_from_policy, detect_installed_drivers,

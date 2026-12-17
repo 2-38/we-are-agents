@@ -1,14 +1,19 @@
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
-use waa_core::ReasonClient;
 use waa_core::validation::{expand_tilde, resolve_path};
+use waa_core::{ReasonClient, ReasonTransport};
 use waa_identity::{GroupManifest, GroupMember, GroupRole, IdentityError, IdentityGate};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, MailboxError};
-use waa_policy::{GroupHistoryEntry, GroupHistoryStore, PolicyError, utc_now_iso8601};
+use waa_policy::{
+    GroupHistoryEntry, GroupHistoryStore, PolicyConfig, PolicyError, PostReservationRequest,
+    utc_now_iso8601,
+};
 
 pub const DEFAULT_GROUP_SESSION: &str = "group-cli";
 
@@ -85,8 +90,116 @@ fn resolve_gate_and_binding(
     Ok((gate, binding))
 }
 
-fn history_db_path(gate: &IdentityGate) -> PathBuf {
-    gate.groups_dir().join("history.sqlite3")
+struct ResolvedHistoryPaths {
+    primary: PathBuf,
+    legacy_fallback: Option<PathBuf>,
+}
+
+/// Resolves the group history SQLite path(s) for `waa group show` / `waa group post`.
+///
+/// Priority:
+/// 1. Explicit `--history <path>` always wins exclusively.
+/// 2. When `groups_dir` is `<orca_dir>/groups` and `<orca_dir>/policy.toml` exists,
+///    resolves `PolicyConfig::group_history_db_path()` (honoring custom `state_dir`, defaulting
+///    to `<orca_dir>/state/group-history.sqlite3`), while retaining read/turn_seq compatibility
+///    with any existing legacy `<groups_dir>/history.sqlite3`.
+/// 3. Otherwise uses `<groups_dir>/history.sqlite3`.
+fn resolve_history_paths(gate: &IdentityGate, explicit: Option<&Path>) -> ResolvedHistoryPaths {
+    if let Some(p) = explicit {
+        return ResolvedHistoryPaths {
+            primary: p.to_path_buf(),
+            legacy_fallback: None,
+        };
+    }
+    let groups_dir = gate.groups_dir();
+    let legacy = groups_dir.join("history.sqlite3");
+    if groups_dir.file_name() == Some(OsStr::new("groups"))
+        && let Some(parent) = groups_dir.parent()
+    {
+        let policy_path = parent.join("policy.toml");
+        if policy_path.is_file() {
+            let primary = PolicyConfig::load(&policy_path)
+                .map(|cfg| cfg.group_history_db_path())
+                .unwrap_or_else(|_| parent.join("state").join("group-history.sqlite3"));
+            let legacy_fallback = if primary == legacy {
+                None
+            } else {
+                Some(legacy)
+            };
+            return ResolvedHistoryPaths {
+                primary,
+                legacy_fallback,
+            };
+        }
+    }
+    ResolvedHistoryPaths {
+        primary: legacy,
+        legacy_fallback: None,
+    }
+}
+
+fn load_merged_history(
+    paths: &ResolvedHistoryPaths,
+    group_id: &str,
+    thread_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<GroupHistoryEntry>, GroupCliError> {
+    let primary_exists = paths.primary.exists();
+    let legacy_path = paths.legacy_fallback.as_deref().filter(|p| p.exists());
+
+    match (primary_exists, legacy_path) {
+        (false, None) => Ok(Vec::new()),
+        (true, None) => {
+            let store = GroupHistoryStore::open(&paths.primary)?;
+            Ok(store.list_messages(group_id, thread_id, limit)?)
+        }
+        (false, Some(legacy)) => {
+            let store = GroupHistoryStore::open(legacy)?;
+            Ok(store.list_messages(group_id, thread_id, limit)?)
+        }
+        (true, Some(legacy)) => {
+            let primary_store = GroupHistoryStore::open(&paths.primary)?;
+            let legacy_store = GroupHistoryStore::open(legacy)?;
+            let mut dedup: BTreeMap<String, GroupHistoryEntry> = BTreeMap::new();
+            for entry in primary_store.list_messages(group_id, thread_id, limit)? {
+                dedup.insert(entry.logical_msg_id.clone(), entry);
+            }
+            // Check every legacy row against the full primary DB so primary ALWAYS takes
+            // precedence over a stale/duplicate legacy row before `limit` is applied.
+            for entry in legacy_store.list_messages(group_id, thread_id, usize::MAX)? {
+                if dedup.contains_key(&entry.logical_msg_id) {
+                    continue;
+                }
+                if primary_store
+                    .find_by_logical_id(group_id, &entry.logical_msg_id)?
+                    .is_some()
+                {
+                    continue;
+                }
+                dedup.insert(entry.logical_msg_id.clone(), entry);
+            }
+            let mut merged: Vec<GroupHistoryEntry> = dedup.into_values().collect();
+            if thread_id.is_some() {
+                merged.sort_by(|a, b| {
+                    a.turn_seq
+                        .cmp(&b.turn_seq)
+                        .then_with(|| a.logical_msg_id.cmp(&b.logical_msg_id))
+                });
+            } else {
+                merged.sort_by(|a, b| {
+                    a.recorded_at
+                        .cmp(&b.recorded_at)
+                        .then_with(|| a.turn_seq.cmp(&b.turn_seq))
+                        .then_with(|| a.logical_msg_id.cmp(&b.logical_msg_id))
+                });
+            }
+            if merged.len() > limit {
+                let drop_n = merged.len() - limit;
+                merged.drain(0..drop_n);
+            }
+            Ok(merged)
+        }
+    }
 }
 
 fn connect_group_mailbox(
@@ -324,15 +437,8 @@ pub fn run_show(
 ) -> Result<Value, GroupCliError> {
     let (gate, _) = resolve_gate_and_binding(profile, binding_path, groups_dir)?;
     let manifest = gate.group_store().load(group_id)?;
-    let hpath = history_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| history_db_path(&gate));
-    let messages = if hpath.exists() {
-        let store = GroupHistoryStore::open(&hpath)?;
-        store.list_messages(group_id, thread_id, limit)?
-    } else {
-        Vec::new()
-    };
+    let paths = resolve_history_paths(&gate, history_path);
+    let messages = load_merged_history(&paths, group_id, thread_id, limit)?;
     Ok(json!({
         "manifest": manifest,
         "messages": messages,
@@ -475,6 +581,28 @@ pub fn run_resume(
     }))
 }
 
+fn validate_post_permission(
+    gate: &IdentityGate,
+    group_id: &str,
+) -> Result<(GroupManifest, GroupMember), GroupCliError> {
+    let manifest = gate.group_store().load(group_id)?;
+    if manifest.archived {
+        return Err(GroupCliError::new("Cannot post to an archived group"));
+    }
+    let self_member = manifest
+        .find_member(gate.public_key())
+        .cloned()
+        .ok_or_else(|| {
+            GroupCliError::new("Local signing identity is not a member of this group")
+        })?;
+    if !self_member.role.can_post() {
+        return Err(GroupCliError::new(
+            "Observers cannot post messages to a group",
+        ));
+    }
+    Ok((manifest, self_member))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_post(
     group_id: &str,
@@ -490,38 +618,88 @@ pub fn run_post(
 ) -> Result<Value, GroupCliError> {
     let (gate, binding) = resolve_gate_and_binding(None, Some(binding_path), groups_dir)?;
     let b = binding.ok_or_else(|| GroupCliError::new("--binding is required for post"))?;
-    let manifest = gate.group_store().load(group_id)?;
-    if manifest.archived {
-        return Err(GroupCliError::new("Cannot post to an archived group"));
-    }
-    let self_member = manifest.find_member(gate.public_key()).ok_or_else(|| {
-        GroupCliError::new("Local signing identity is not a member of this group")
-    })?;
-    if !self_member.role.can_post() {
-        return Err(GroupCliError::new(
-            "Observers cannot post messages to a group",
-        ));
-    }
+    // Enforce local manifest/archived/membership/role rejections BEFORE connecting to Reason.
+    let _ = validate_post_permission(&gate, group_id)?;
+    let mb = connect_group_mailbox(&b, gate.groups_dir(), session)?;
+    run_post_with_mailbox(
+        &gate,
+        &mb,
+        group_id,
+        thread_id,
+        message,
+        reply_to,
+        wake,
+        history_path,
+        idempotency_key,
+    )
+}
 
-    let hpath = history_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| history_db_path(&gate));
-    let mut history = GroupHistoryStore::open(&hpath)?;
+#[allow(clippy::too_many_arguments)]
+pub fn run_post_with_mailbox<R: ReasonTransport>(
+    gate: &IdentityGate,
+    mb: &AgentMailbox<R>,
+    group_id: &str,
+    thread_id: Option<&str>,
+    message: &str,
+    reply_to: Option<&str>,
+    wake: bool,
+    history_path: Option<&Path>,
+    idempotency_key: Option<&str>,
+) -> Result<Value, GroupCliError> {
+    let (manifest, self_member) = validate_post_permission(gate, group_id)?;
 
-    let resolved_thread = match thread_id {
-        Some(t) => t.to_string(),
-        None => format!("thr_{}", &Uuid::new_v4().simple().to_string()[..12]),
+    let paths = resolve_history_paths(gate, history_path);
+    let mut history = GroupHistoryStore::open(&paths.primary)?;
+    let legacy_store = match paths.legacy_fallback.as_deref() {
+        Some(p) if p.exists() => Some(GroupHistoryStore::open(p)?),
+        _ => None,
     };
-    let turn_seq = history.next_turn_seq(group_id, &resolved_thread)?;
+
     let idem = match idempotency_key {
         Some(k) => k.to_string(),
         None => format!("waa-post-{}", &Uuid::new_v4().simple().to_string()[..16]),
     };
 
-    let mb = connect_group_mailbox(&b, gate.groups_dir(), session)?;
-    let sender_addr = mb
-        .address_snapshot()
-        .unwrap_or_else(|| self_member.address.clone());
+    let (sender_addr, preview_logical_id) = mb.preview_group_logical_msg_id(group_id, &idem)?;
+
+    let legacy_existing = match legacy_store.as_ref() {
+        Some(ls) => ls.find_by_logical_id(group_id, &preview_logical_id)?,
+        None => None,
+    };
+    let default_thread_id = format!("thr_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let floor_thread = thread_id.unwrap_or(&default_thread_id);
+    let legacy_min_floor = match legacy_store.as_ref() {
+        Some(ls) => ls.next_turn_seq(group_id, floor_thread)?.saturating_sub(1),
+        None => 0,
+    };
+
+    // Atomically reserve `(thread_id, turn_seq, recorded_at)` BEFORE network fanout under
+    // `BEGIN IMMEDIATE` so concurrent CLI invocations, partial failures, and post-send DB
+    // failures all retry with the exact same signed envelope and preserve original `recorded_at`.
+    let reservation = history.reserve_post(
+        &PostReservationRequest {
+            group_id,
+            logical_msg_id: &preview_logical_id,
+            requested_thread_id: thread_id,
+            default_thread_id: &default_thread_id,
+            group_epoch: manifest.group_epoch,
+            sender_pubkey: gate.public_key(),
+            reply_to,
+            wake,
+            body: message,
+        },
+        legacy_min_floor,
+        legacy_existing.as_ref(),
+    )?;
+
+    let resolved_thread = reservation.thread_id;
+    let turn_seq = reservation.turn_seq;
+    let recorded_at = if reservation.recorded_at.is_empty() {
+        utc_now_iso8601()
+    } else {
+        reservation.recorded_at
+    };
+
     let fanout = mb.send_group_message(
         &manifest,
         &resolved_thread,
@@ -553,7 +731,7 @@ pub fn run_post(
         reply_to: reply_to.map(ToString::to_string),
         wake,
         body: message.to_string(),
-        recorded_at: utc_now_iso8601(),
+        recorded_at,
     })?;
 
     let partial_failure = !fanout.failed.is_empty();

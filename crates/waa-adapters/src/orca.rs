@@ -614,6 +614,33 @@ pub async fn daemon_poll_once<R: ReasonTransport>(
     .await
 }
 
+/// Records a sanitized quarantine audit entry at most once per `(reason, msg_id)` in `WakeJournal`.
+///
+/// Only persists the deduplication marker AFTER `audit.record(entry)` succeeds so transient
+/// audit-file write failures are automatically retried on subsequent poll ticks.
+fn record_quarantine_audit_once(
+    journal: &mut WakeJournal,
+    audit: &AuditLog,
+    reason: &str,
+    msg_id: Option<&str>,
+    entry: &AuditEntry,
+) -> bool {
+    let Some(mid) = msg_id else {
+        return audit.record(entry).is_ok();
+    };
+    let dedup_key = format!("q:{reason}:{}", hex::encode(Sha256::digest(mid.as_bytes())));
+    if journal.has_message(&dedup_key).unwrap_or(false) {
+        return false;
+    }
+    if audit.record(entry).is_err() {
+        return false;
+    }
+    if let Ok(Some((op_id, _))) = journal.claim(&[dedup_key], "orca-quarantine:") {
+        let _ = journal.finish(&op_id, "accepted", None);
+    }
+    true
+}
+
 /// Full v0.4.0 daemon poll cycle supporting both `personal_projection` 1-to-1 DMs and
 /// `waa-group-v1:` group conversations, in-band `manifest_sync`/`manifest_request`,
 /// anti-runaway `group-guard.sqlite3`, and `project_collab` Action Gate + Worker dispatch.
@@ -651,23 +678,18 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
         for q in quarantined {
             let reason = q.get("reason").and_then(Value::as_str).unwrap_or("");
             let gid = q.get("group_id").and_then(Value::as_str);
+            let q_id = q.get("id").and_then(Value::as_str);
             match (reason, gid) {
                 ("manifest_equivocation", Some(group_id)) => {
+                    let epoch = q.get("group_epoch").and_then(Value::as_u64);
                     let prev_state = group_guard.get_group_state(group_id)?;
                     if !prev_state.equivocation {
-                        let epoch = q.get("group_epoch").and_then(Value::as_u64);
                         group_guard.set_group_paused(
                             group_id,
                             true,
                             true,
                             Some("manifest_equivocation_detected"),
                         )?;
-                        let mut entry =
-                            AuditEntry::new("manifest_equivocation_quarantined", "group_paused");
-                        entry.group_id = Some(group_id.to_string());
-                        entry.group_epoch = epoch;
-                        entry.guard_event = Some("manifest_equivocation".to_string());
-                        let _ = audit.record(&entry);
 
                         let esc = EscalationPayload {
                             schema: ESCALATION_SCHEMA.to_string(),
@@ -690,23 +712,46 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                             report.escalated += 1;
                         }
                     }
-                    report.blocked_or_denied += 1;
+                    let mut entry =
+                        AuditEntry::new("manifest_equivocation_quarantined", "group_paused");
+                    entry.group_id = Some(group_id.to_string());
+                    entry.group_epoch = epoch;
+                    entry.guard_event = Some("manifest_equivocation".to_string());
+                    if record_quarantine_audit_once(
+                        journal,
+                        audit,
+                        "manifest_equivocation",
+                        q_id,
+                        &entry,
+                    ) {
+                        report.blocked_or_denied += 1;
+                    }
                 }
                 ("manifest_epoch_rollback", Some(group_id)) => {
+                    // Quarantined messages remain un-ACKed in the inbox by design; deduplicate
+                    // audit entries by message ID in WakeJournal (persisted only after audit write
+                    // succeeds) so a stale out-of-order `manifest_sync` never spams `audit.jsonl`.
                     let mut entry = AuditEntry::new("manifest_epoch_rollback", "quarantined");
                     entry.group_id = Some(group_id.to_string());
                     entry.group_epoch = q.get("incoming_epoch").and_then(Value::as_u64);
                     entry.guard_event = Some("manifest_epoch_rollback".to_string());
-                    let _ = audit.record(&entry);
-                    report.blocked_or_denied += 1;
+                    if record_quarantine_audit_once(
+                        journal,
+                        audit,
+                        "manifest_epoch_rollback",
+                        q_id,
+                        &entry,
+                    ) {
+                        report.blocked_or_denied += 1;
+                    }
                 }
                 ("group_epoch_mismatch", Some(group_id)) => {
-                    let local_ep = q.get("local_epoch").and_then(Value::as_u64).unwrap_or(0);
                     let obs_ep = q.get("observed_epoch").and_then(Value::as_u64).unwrap_or(0);
-                    if obs_ep > local_ep
-                        && let Some(gate) = mailbox.identity_gate()
+                    if let Some(gate) = mailbox.identity_gate()
                         && let Ok(local_manifest) = gate.group_store().load(group_id)
+                        && obs_ep > local_manifest.group_epoch
                     {
+                        let local_ep = local_manifest.group_epoch;
                         let cooldown = policy
                             .groups
                             .get(group_id)
@@ -1815,7 +1860,8 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                                 group_cfg,
                             )?
                     {
-                        let next_seq = group_history.next_turn_seq(group_id, thread_id)?;
+                        let next_seq =
+                            group_history.allocate_next_turn_seq(group_id, thread_id, 0)?;
                         let idem = format!("waa-grp-reply-{logical_msg_id}");
                         let fanout = mailbox.send_group_message(
                             &manifest,
@@ -1957,7 +2003,8 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                                 group_cfg,
                             )?
                     {
-                        let next_seq = group_history.next_turn_seq(group_id, thread_id)?;
+                        let next_seq =
+                            group_history.allocate_next_turn_seq(group_id, thread_id, 0)?;
                         let idem = format!("waa-grp-reply-{logical_msg_id}");
                         let fanout = mailbox.send_group_message(
                             &manifest,
@@ -2986,7 +3033,7 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
                                             .lock()
                                             .map_err(|_| "Group history lock poisoned".to_string())?;
                                         let next_seq = gh_lock
-                                            .next_turn_seq(group_id, thread_id)
+                                            .allocate_next_turn_seq(group_id, thread_id, 0)
                                             .map_err(|e| e.to_string())?;
                                         let fanout = mb
                                             .send_group_message(
@@ -3256,7 +3303,7 @@ where
                 .clone()
                 .unwrap_or_else(|| format!("thr_{}", &Uuid::new_v4().simple().to_string()[..12]));
             let mut history = GroupHistoryStore::open(&policy.group_history_db_path())?;
-            let next_seq = history.next_turn_seq(gid, &tid)?;
+            let next_seq = history.allocate_next_turn_seq(gid, &tid, 0)?;
             let fanout = mailbox.send_group_message(
                 &manifest,
                 &tid,
