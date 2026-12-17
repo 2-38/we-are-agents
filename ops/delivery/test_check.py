@@ -171,3 +171,144 @@ class Tunnel(unittest.TestCase):
             self.assertEqual(check.tunnel(self.path)["reason"], "file_changed")
         Path(str(self.path) + "-journal").touch()
         self.assertEqual(check.tunnel(self.path)["reason"], "journal_present")
+
+
+class Latest(unittest.TestCase):
+    def latest(self, changes=None):
+        project = {"id": 1459502498, "full_name": check.REPO, "default_branch": "main"}
+        ref = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": COMMIT}}
+        calls = [project, ref, project, ref]
+        if changes:
+            calls[changes[0]] = changes[1]
+        responses = iter(calls)
+
+        def fetch(path):
+            if path in (check.PROJECT, check.REF):
+                obj = next(responses)
+                if isinstance(obj, Exception):
+                    raise obj
+                return json.dumps(obj).encode()
+            if path == check.MANIFEST:
+                return json.dumps(manifest()).encode()
+            return BODY
+
+        with patch("check.get", side_effect=fetch):
+            return check.delivery(None, None)
+
+    def test_matching_and_changed_tip(self):
+        result = self.latest()
+        self.assertEqual(check.outcome(result, check.tunnel(None)), 0)
+        change = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": "e" * 40}}
+        for index, data, reason in [
+            (3, change, "changed"), (0, {"id": 1}, "unavailable"),
+            (2, {"id": 1459502498, "full_name": check.REPO, "default_branch": "other"}, "unavailable"),
+            (1, OSError("sensitive"), "unavailable"), (3, check.RateLimit(), "rate_limited_or_denied")
+        ]:
+            result = self.latest((index, data))
+            self.assertEqual(result["main_source"], reason)
+            self.assertNotIn("main_match", result)
+            self.assertEqual(check.outcome(result, check.tunnel(None)), 2)
+
+    @patch("check.http.client.HTTPSConnection")
+    def test_anonymous_fixed_api(self, https):
+        for status in (403, 429, 301):
+            conn = https.return_value
+            response = io.BytesIO()
+            response.status = status
+            response.headers = Message()
+            conn.getresponse.return_value = response
+            with self.assertRaises(check.Invalid if status == 301 else check.RateLimit):
+                check.get(check.REF)
+            self.assertEqual(https.call_args.args, ("api.github.com",))
+            verb, path = conn.request.call_args.args
+            self.assertEqual(verb, "GET")
+            self.assertRegex(path, r"^/repos/kandotrun/we-are-agents/git/ref/heads/main\?_waa=[0-9]+$")
+            self.assertEqual(set(conn.request.call_args.kwargs["headers"]),
+                             {"User-Agent", "Cache-Control", "Accept-Encoding"})
+
+
+class Live(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name).resolve() / "sample"
+        self.write("CREATE TABLE cloudflared_samples(ts_epoch_secs,total_requests,request_errors,ha_connections)")
+        self.write("INSERT INTO cloudflared_samples VALUES (900,3,0,1)")
+
+    def write(self, sql):
+        with check.closing(sqlite3.connect(self.path, timeout=0)) as db:
+            db.executescript(sql)
+
+    def interval(self, action):
+        with patch("check.time.sleep", side_effect=lambda _: action()), patch("check.time.time", return_value=1000):
+            return check.tunnel(self.path, 75)
+
+    def test_idle_and_recovery(self):
+        with patch("check.sqlite3.connect", wraps=sqlite3.connect) as connect:
+            self.assertEqual(self.interval(lambda: self.path.touch())["observation"], "no_addition")
+            self.assertEqual(connect.call_count, 2)
+            for call in connect.call_args_list:
+                self.assertTrue(call.args[0].endswith("?mode=ro"))
+        self.assertEqual(self.interval(lambda: self.write(
+            "INSERT INTO cloudflared_samples VALUES (900,3,0,1)"))["observation"], "ambiguous")
+        self.assertEqual(self.interval(lambda: self.write(
+            "DELETE FROM cloudflared_samples"))["observation"], "ambiguous")
+        result = self.interval(lambda: self.write("INSERT INTO cloudflared_samples VALUES (100,1,1,0)"))
+        self.assertEqual((result["observation"], result["reported_time"]), ("added", "stale"))
+        self.assertEqual(check.outcome(probe(manifest())[0], result), 3)
+
+    def test_rotation_and_removal(self):
+        result = self.interval(lambda: self.write(
+            "DELETE FROM cloudflared_samples; INSERT INTO cloudflared_samples VALUES (960,4,0,1)"))
+        self.assertEqual((result["observation"], result["removed"]), ("added", True))
+        self.assertEqual(self.interval(lambda: self.path.unlink())["observation"], "unavailable")
+
+    def test_replace(self):
+        def replace():
+            self.path.rename(self.path.with_name("other"))
+            self.write("CREATE TABLE cloudflared_samples(ts_epoch_secs,total_requests,request_errors,ha_connections)")
+        self.assertEqual(self.interval(replace)["reason"], "file_changed")
+
+    def test_no_wal_creation(self):
+        self.write("PRAGMA journal_mode=WAL")
+        self.assertEqual(check.tunnel(self.path, 1)["reason"], "wal_present")
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_writer_during_real_wait(self):
+        import subprocess
+        import sys
+        import time
+        sleep = time.sleep
+
+        def writer(seconds):
+            subprocess.run([sys.executable, "-B", "-c", """
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=0) as db:
+    db.execute("INSERT INTO cloudflared_samples VALUES (960,4,0,1)")
+""", str(self.path)], check=True)
+            sleep(seconds)
+
+        with patch("check.time.sleep", side_effect=writer), patch("check.time.time", return_value=1000):
+            result = check.tunnel(self.path, 1)
+        self.assertEqual(result["observation"], "added")
+        self.assertEqual(check.outcome(probe(manifest())[0], result), 0)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_busy_then_recovered(self):
+        import subprocess
+        import sys
+        with subprocess.Popen([sys.executable, "-B", "-c", """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=0)
+db.execute("BEGIN EXCLUSIVE")
+print("ready", flush=True)
+sys.stdin.readline()
+db.close()
+""", str(self.path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
+            self.assertEqual(writer.stdout.readline(), b"ready\n")
+            with patch("check.time.sleep") as sleep:
+                self.assertEqual(check.tunnel(self.path, 1)["reason"], "busy")
+                sleep.assert_not_called()
+            writer.communicate(input=b"done\n", timeout=3)
+        self.assertEqual(self.interval(lambda: self.write(
+            "INSERT INTO cloudflared_samples VALUES (960,4,0,1)"))["observation"], "added")
