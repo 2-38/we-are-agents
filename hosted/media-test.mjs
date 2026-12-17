@@ -20,158 +20,192 @@ test("signal classification is authenticated", async () => {
   assert.equal(await rx.open(msg), "test");
   await assert.rejects(rx.open(msg));
 });
-test(
-  "paired CLI helpers transfer only explicitly accepted files",
-  { timeout: 90000 },
-  async (t) => {
-    const dir = mkdtempSync(tmpdir() + "/waa-media-");
-    const origin = "http://localhost:18476";
-    const server = spawn(process.execPath, ["server.mjs"], {
-      env: { WAA_TEST: "1" },
-      stdio: "ignore",
-    });
-    t.after(() => {
-      server.kill();
-      rmSync(dir, { recursive: true, force: true });
-    });
-    for (let i = 0; i < 120; i++) {
-      if (server.exitCode !== null) throw Error();
-      if (await fetch(origin).catch(() => null)) break;
-      await delay(100);
-    }
-    const path = dir + "/client.mjs";
-    writeFileSync(path, clientSource(origin));
-    const child = spawn(
-      "python3",
-      ["pair_test.py", path, process.execPath, "media"],
-      { stdio: ["pipe", "ignore", "inherit", "pipe"] },
-    );
-    const result = once(child, "exit");
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROME,
-    });
-    t.after(async () => {
-      child.stdin.end();
-      await browser.close();
-    });
-    const { value } = await createInterface({ input: child.stdio[3] })
-      [Symbol.asyncIterator]()
-      .next();
-    if (!value) throw Error("Test clients unavailable");
-    const pages = [];
-    for (const [url, code] of JSON.parse(value)) {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(14000);
-      await page.addInitScript(() => {
-        // Record requested servers, but never contact external services in CI.
-        window.servers = [];
-        window.RTCPeerConnection = class extends RTCPeerConnection {
-          constructor(config) {
-            super({ iceServers: [] });
-            window.servers.push(config.iceServers);
-          }
-        };
-        window.showSaveFilePicker = async (opts) => {
-          const root = await navigator.storage.getDirectory();
-          window.saved = await root.getFileHandle(opts.suggestedName, {
-            create: true,
-          });
-          return window.saved;
-        };
+for (const vpn of [false, true])
+  test(
+    "paired CLI helpers transfer only explicitly accepted files via " +
+      (vpn ? "loopback TLS" : "WebRTC"),
+    { timeout: 90000, skip: vpn && process.platform !== "linux" },
+    async (t) => {
+      const dir = mkdtempSync(tmpdir() + "/waa-media-");
+      const origin = "http://localhost:18476";
+      const server = spawn(process.execPath, ["server.mjs"], {
+        env: { WAA_TEST: "1" },
+        stdio: "ignore",
       });
-      await page.goto(url);
-      const denied = await page.request.post(url + "signal", {
-        data: {},
-        headers: { Origin: "https://unrelated.invalid" },
+      t.after(() => {
+        server.kill();
+        rmSync(dir, { recursive: true, force: true });
       });
-      assert.equal(denied.status(), 403);
-      await page.fill("#key", code);
-      await page.click("#pair button");
-      await page.locator("details summary").first().click();
-      pages.push(page);
-    }
-    const [a, b] = pages;
-    const png = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    );
-    const select = async (source) => {
-      await a.locator("input[type=checkbox]").first().check();
-      await a.locator("input[type=file]").setInputFiles(source);
-      await a.getByText("転送を申請", { exact: true }).click();
-    };
-    const sample = { name: "test.png", mimeType: "image/png", buffer: png };
-    assert.ok(await a.locator("input[type=file]").isDisabled());
-    await select({ ...sample, buffer: Buffer.alloc(55) });
-    await a.getByText(/形式を確認できません/).waitFor();
-    const jpg = Buffer.from(
-      await a.evaluate(
-        () =>
-          document
-            .createElement("canvas")
-            .toDataURL("image/jpeg")
-            .split(",")[1],
-      ),
-      "base64",
-    );
-    await select({
-      name: "invalid.jpg",
-      mimeType: "image/jpeg",
-      buffer: Buffer.concat([jpg, Buffer.alloc(1)]),
-    });
-    await a.getByText(/形式を確認できません/).waitFor();
-    await select(sample);
-    await b.getByText(/受信申請/).waitFor();
-    assert.ok(await b.getByText("保存先を選んで受信").isDisabled());
-    await b.getByText("拒否・中止").click();
-    await a.getByText("相手が中止しました。").waitFor();
-    for (const [tx, rx] of [
-      [true, false],
-      [false, true],
-      [true, true],
-      [false, false],
-    ]) {
-      const opt = (page) => page.locator("input[type=checkbox]").last();
-      assert.equal(await opt(a).isChecked(), false);
-      assert.equal(await opt(b).isChecked(), false);
-      if (tx) await opt(a).check();
-      const photo = tx && rx;
-      await select(
-        photo
-          ? { name: "photo.jpeg", mimeType: "image/jpeg", buffer: jpg }
-          : sample,
+      for (let i = 0; i < 120; i++) {
+        if (server.exitCode !== null) throw Error();
+        if (await fetch(origin).catch(() => null)) break;
+        await delay(100);
+      }
+      const path = dir + "/client.mjs";
+      const source = clientSource(origin);
+      // Run two synthetic addresses on Linux loopback, never on a real VPN.
+      const local = source.replace(
+        "if (!isIPv4(value)) return false;",
+        'return ["127.0.0.1","127.0.0.2"].includes(value);',
       );
+      assert.notEqual(source === local, true);
+      writeFileSync(path, vpn ? local : source);
+      const child = spawn(
+        "python3",
+        [
+          "pair_test.py",
+          path,
+          process.execPath,
+          ...(vpn
+            ? ["vpn", String(51000 + Math.floor(Math.random() * 9500))]
+            : ["media"]),
+        ],
+        { stdio: ["pipe", "ignore", "inherit", "pipe"] },
+      );
+      const result = once(child, "exit");
+      const browser = await chromium.launch({
+        executablePath: process.env.CHROME,
+      });
+      t.after(async () => {
+        child.stdin.end();
+        await browser.close();
+      });
+      const { value } = await createInterface({ input: child.stdio[3] })
+        [Symbol.asyncIterator]()
+        .next();
+      if (!value) throw Error("Test clients unavailable");
+      const pages = [];
+      const pairs = JSON.parse(value);
+      for (const [url, code] of pairs) {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(14000);
+        await page.addInitScript(() => {
+          // Record requested servers, but never contact external services in CI.
+          window.servers = [];
+          window.RTCPeerConnection = class extends RTCPeerConnection {
+            constructor(config) {
+              super({ iceServers: [] });
+              window.servers.push(config.iceServers);
+            }
+          };
+          window.showSaveFilePicker = async (opts) => {
+            const root = await navigator.storage.getDirectory();
+            window.saved = await root.getFileHandle(opts.suggestedName, {
+              create: true,
+            });
+            return window.saved;
+          };
+        });
+        await page.goto(url);
+        const denied = await page.request.post(url + "signal", {
+          data: {},
+          headers: { Origin: "https://unrelated.invalid" },
+        });
+        assert.equal(denied.status(), 403);
+        const wrong = pairs.find((pair) => pair[0] !== url)[1];
+        const pair = (pin) =>
+          page.request.post(url + "pair", {
+            headers: {
+              Origin: new URL(url).origin,
+              Authorization: "Bearer " + pin,
+            },
+            data: {},
+          });
+        assert.equal((await pair(wrong)).status(), 403);
+        await page.fill("#key", code);
+        await page.click("#pair button");
+        await page.locator("details summary").first().click();
+        assert.equal((await pair(code)).status(), 403);
+        pages.push(page);
+      }
+      const [a, b] = pages;
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const select = async (source) => {
+        await a.locator("input[type=checkbox]").first().check();
+        await a.locator("input[type=file]").setInputFiles(source);
+        await a.getByText("転送を申請", { exact: true }).click();
+      };
+      const sample = { name: "test.png", mimeType: "image/png", buffer: png };
+      assert.ok(await a.locator("input[type=file]").isDisabled());
+      await select({ ...sample, buffer: Buffer.alloc(55) });
+      await a.getByText(/形式を確認できません/).waitFor();
+      const jpg = Buffer.from(
+        await a.evaluate(
+          () =>
+            document
+              .createElement("canvas")
+              .toDataURL("image/jpeg")
+              .split(",")[1],
+        ),
+        "base64",
+      );
+      await select({
+        name: "invalid.jpg",
+        mimeType: "image/jpeg",
+        buffer: Buffer.concat([jpg, Buffer.alloc(1)]),
+      });
+      await a.getByText(/形式を確認できません/).waitFor();
+      await select(sample);
       await b.getByText(/受信申請/).waitFor();
-      if (!tx) assert.ok(await opt(b).isHidden());
-      if (rx && tx) await opt(b).check();
-      await b.locator("input[type=checkbox]").first().check();
-      await b.getByText("保存先を選んで受信").click();
-      await b.getByText(/保存完了/).waitFor();
-      await a.getByText(/送信完了/).waitFor();
-      assert.ok(
-        (photo ? jpg : png).equals(
-          Buffer.from(
-            await b.evaluate(async () =>
-              Array.from(
-                new Uint8Array(
-                  await (await window.saved.getFile()).arrayBuffer(),
+      assert.ok(await b.getByText("保存先を選んで受信").isDisabled());
+      await b.getByText("拒否・中止").click();
+      await a.getByText("相手が中止しました。").waitFor();
+      for (const [tx, rx] of vpn
+        ? [[false, false]]
+        : [
+            [true, false],
+            [false, true],
+            [true, true],
+            [false, false],
+          ]) {
+        const opt = (page) => page.locator("input[type=checkbox]").last();
+        assert.equal(await opt(a).isChecked(), false);
+        assert.equal(await opt(b).isChecked(), false);
+        if (tx) await opt(a).check();
+        const photo = tx && rx;
+        await select(
+          photo
+            ? { name: "photo.jpeg", mimeType: "image/jpeg", buffer: jpg }
+            : sample,
+        );
+        await b.getByText(/受信申請/).waitFor();
+        if (!tx) assert.ok(await opt(b).isHidden());
+        if (rx && tx) await opt(b).check();
+        await b.locator("input[type=checkbox]").first().check();
+        await b.getByText("保存先を選んで受信").click();
+        await b.getByText(/保存完了/).waitFor();
+        await a.getByText(/送信完了/).waitFor();
+        assert.ok(
+          (photo ? jpg : png).equals(
+            Buffer.from(
+              await b.evaluate(async () =>
+                Array.from(
+                  new Uint8Array(
+                    await (await window.saved.getFile()).arrayBuffer(),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      );
-      for (const page of pages) {
-        assert.deepEqual(
-          await page.evaluate(() => window.servers.shift()),
-          tx && rx ? [{ urls: "stun:stun.cloudflare.com:3478" }] : [],
         );
+        for (const page of pages) {
+          assert.deepEqual(
+            await page.evaluate(() => window.servers.shift()),
+            vpn
+              ? undefined
+              : tx && rx
+                ? [{ urls: "stun:stun.cloudflare.com:3478" }]
+                : [],
+          );
+        }
       }
-    }
-    child.stdin.end("done\n");
-    assert.equal((await result)[0], 0);
-  },
-);
+      child.stdin.end("done\n");
+      assert.equal((await result)[0], 0);
+    },
+  );
 
 test("media invitation limits, no picker, expiry and cancellation abort pending writes", async (t) => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });

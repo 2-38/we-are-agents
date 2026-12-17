@@ -130,6 +130,12 @@ shasum -a 256 waa-session.mjs</pre>
       <p>Webは相手欄の「画像・動画を直接転送」を開きます。CLIは両端に WAA_MEDIA=1 を付けます。端末に表示されたローカル画面だけに連携コードを入力します。受け取りには分割保存できるPCのChromeやEdgeが必要です。</p>
       <pre>WAA_MEDIA=1 WAA_MINUTES=120 node waa-session.mjs host
 WAA_MEDIA=1 node waa-session.mjs prepare</pre>
+      <h3>専用 VPN で直送する</h3>
+      <p>WebRTC でつながらないときの別の選択肢です。両端が同じ信頼済み VPN に入り、相手本人と直接つながっていることを各端末で確認できる場合だけ使います。中継経由、経路不明、途中で経路が変わった場合は中止してください。</p>
+      <pre>WAA_MEDIA=1 WAA_VPN=1 WAA_MINUTES=120 node waa-session.mjs host
+WAA_MEDIA=1 WAA_VPN=1 node waa-session.mjs prepare</pre>
+      <p>新しい専用端末の非表示入力で、自分の VPN 内 IPv4、確認した相手の VPN 内 IPv4、合意した空きポートを指定します。本人が VPN と入力して選び、相手と照合コードを確認します。両端の専用画面で「専用 VPN 直送」と表示されていることを確かめてください。アドレス・連携コード・招待リンクを AI に渡さないでください。</p>
+      <p>送信側の一時待受は個別の許可後だけです。自動で別経路には移りません。受信側で再開、どちら側でも「拒否・中止」、専用端末で Ctrl+C を押すと接続ごと終了します。OpenSSL 3 が必要です。OS の許可を求められた場合や通信が遮断される場合は中止してください。</p>
       <p>5 GiBを毎秒1 MiBで送るには約85分以上かかります。長い転送には招待時に2時間を選びます。直通できない場合は中止してください。再開は同じ画面と接続の期限内だけです。</p>
     </section>
     <section>

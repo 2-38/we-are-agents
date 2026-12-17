@@ -13,7 +13,8 @@ from pathlib import Path
 
 
 CHECK=len(sys.argv)>3 and sys.argv[3]=="check"
-MEDIA=len(sys.argv)>3 and sys.argv[3]=="media"
+VPN=len(sys.argv)>3 and sys.argv[3]=="vpn"
+MEDIA=VPN or (len(sys.argv)>3 and sys.argv[3]=="media")
 
 class Peer:
     def __init__(self, mode, stub=None):
@@ -21,6 +22,7 @@ class Peer:
         if not self.pid:
             env = {"WAA_TTY_SEND": "1"}
             if CHECK and mode=="host": env.update(WAA_CHECK="1")
+            if VPN: env.update(WAA_VPN="1")
             if MEDIA: env.update(WAA_MEDIA="1", WAA_MINUTES="120")
             if stub:
                 env.update(WAA_ORCA_NOTIFY="1", ORCA_CLI_COMMAND=str(stub))
@@ -90,6 +92,15 @@ class Peer:
 def run(stub=None, invalid=False):
     host, guest = Peer("host",stub), Peer("prepare")
     try:
+        if VPN:
+            for peer in (host,guest):
+                for value in (["127.0.0.1","127.0.0.2"] if peer is host else ["127.0.0.2","127.0.0.1"]):
+                    peer.read("IPv4（非表示）: ")
+                    peer.type(value)
+                peer.read("非表示）: ")
+                peer.type(sys.argv[4])
+                peer.read("VPN と入力: ")
+                peer.type("VPN")
         host.read("相手に直接渡してください。\r\n")
         invite = host.read("\r\n")
         guest.read("非表示）: ")

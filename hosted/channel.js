@@ -140,7 +140,7 @@ export async function pollState(api, auth, seen, revision, active, interrupt) {
 
 // Shared by the web UI and the single-session CLI's loopback page.
 // Keep this function self-contained. Only negotiation crosses the room relay.
-export function mountMedia(parent, signal, end) {
+export function mountMedia(parent, signal, end, vpn = null) {
   const block = 1024 * 1024,
     limits = {
       jpg: 200 * block,
@@ -181,10 +181,17 @@ export function mountMedia(parent, signal, end) {
       " 終了）";
   };
   clock();
-  const status = add("p", "WebRTC 直送・未接続");
+  const route = vpn ? "専用 VPN 直送" : "WebRTC 直送";
+  add("strong", route);
+  if (vpn)
+    add(
+      "p",
+      "VPN の P2P を確認し、経路が変わったら中止してください。終了は専用端末で Ctrl+C。",
+    );
+  const status = add("p", "未接続");
   status.setAttribute("role", "status");
   if (
-    !globalThis.RTCPeerConnection ||
+    (!vpn && !globalThis.RTCPeerConnection) ||
     !globalThis.crypto?.subtle ||
     !globalThis.isSecureContext
   ) {
@@ -292,14 +299,14 @@ export function mountMedia(parent, signal, end) {
     pause.hidden = job?.stage !== "active";
     resume.hidden = job?.stage !== "paused" || !!job?.file;
     consent.hidden = !!job && !invited;
-    discovery.hidden = consent.hidden || (invited && !job.discover);
+    discovery.hidden = !!vpn || consent.hidden || (invited && !job.discover);
   }
   const make = (id, kind, size, source) => ({
     id,
     kind,
     size,
     file: source,
-    discover: !!source && stun.checked,
+    discover: !vpn && !!source && stun.checked,
     stage: source ? "checking" : "invited",
     n: 0,
     hashes: new Uint8Array(Math.ceil(size / block) * 32),
@@ -336,7 +343,12 @@ export function mountMedia(parent, signal, end) {
     if (!live(j)) return;
     j.stage = "sent";
     say("相手の許可を待っています。");
-    await tell(j, "invite", { kind, size: j.size, discover: j.discover });
+    await tell(j, "invite", {
+      kind,
+      size: j.size,
+      discover: j.discover,
+      vpn: !!vpn,
+    });
   });
   const accept = button("保存先を選んで受信", async () => {
     const j = job;
@@ -655,8 +667,15 @@ export function mountMedia(parent, signal, end) {
     refresh();
     say("直接接続を確認しています。");
     j.generation++;
+    let pin;
+    if (vpn) {
+      const dc = (j.pc = vpn(j.id + "." + j.generation));
+      pin = await dc.key();
+      if (!active(j, dc)) return;
+    }
     await tell(j, "ready", {
       n: j.n,
+      pin,
       generation: j.generation,
       discover: j.discover,
     });
@@ -806,6 +825,9 @@ export function mountMedia(parent, signal, end) {
             j.writer = null;
             if (!live(j)) return;
             if (validLink()) write("done:" + sum);
+            if (vpn)
+              while (validLink() && dc.bufferedAmount > 0) await pauseMs(5);
+            if (!live(j)) return;
             reset("保存完了・照合済み " + sum);
             return;
           }
@@ -865,7 +887,12 @@ export function mountMedia(parent, signal, end) {
     if (closed || Date.now() >= end) return;
     ok(m && typeof m.id === "string" && /^[a-f0-9-]{36}$/.test(m.id));
     if (m.action === "invite") {
-      if (job || !canSave || !valid(m.kind, m.size)) {
+      if (
+        !!vpn !== (m.vpn === true) ||
+        job ||
+        !canSave ||
+        !valid(m.kind, m.size)
+      ) {
         await signal({ id: m.id, action: "cancel" });
         return;
       }
@@ -908,10 +935,35 @@ export function mountMedia(parent, signal, end) {
       j.n = m.n;
       j.awaiting = null;
       j.sum = null;
+      if (vpn) {
+        drop(j);
+        j.stage = "connecting";
+        refresh();
+        const dc = (j.pc = vpn(j.id + "." + j.generation));
+        const pin = await dc.key();
+        if (!active(j, dc)) return;
+        bind(j, dc, dc);
+        await dc.start(true, m.pin);
+        if (active(j, dc))
+          await tell(j, "offer", { generation: j.generation, pin });
+        return;
+      }
       return connect(j);
     }
     if (m.generation !== j.generation) return;
     if (m.action === "pause") return suspend(j);
+    if (vpn) {
+      ok(
+        m.action === "offer" &&
+          !j.file &&
+          j.writer &&
+          j.pc &&
+          !j.dc &&
+          j.stage === "connecting",
+      );
+      bind(j, j.pc, j.pc);
+      return j.pc.start(false, m.pin);
+    }
     ok(
       typeof m.sdp === "string" &&
         m.sdp.length <= 3800 &&
