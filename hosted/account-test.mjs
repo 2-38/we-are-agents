@@ -1,18 +1,25 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-export async function register(page, setup = false, name = "動作確認用") {
+export async function authenticator(page) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
-  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      transport: "usb",
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-      automaticPresenceSimulation: true,
+  const { authenticatorId } = await cdp.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        protocol: "ctap2",
+        transport: "usb",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
     },
-  });
+  );
+  return { cdp, authenticatorId };
+}
+export async function register(page, setup = false, name = "動作確認用") {
+  const { cdp, authenticatorId } = await authenticator(page);
   await page.waitForSelector("#entry");
   assert.ok(await page.isHidden("#setup"));
   await page.fill("#display", name);

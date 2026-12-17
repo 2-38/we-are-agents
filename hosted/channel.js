@@ -255,7 +255,6 @@ export function mountMedia(parent, signal, end, vpn = null) {
     new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const hex = (a) =>
     Array.from(a, (v) => v.toString(16).padStart(2, "0")).join("");
-  const pauseMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const tell = (j, action, data = {}) => {
     ok(live(j));
     return signal({ action, id: j.id, ...data });
@@ -264,6 +263,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
     const pc = j.pc;
     j.pc = null;
     j.dc = null;
+    j.release?.();
     if (pc) pc.close();
     clearTimeout(j.timeout);
   }
@@ -653,13 +653,16 @@ export function mountMedia(parent, signal, end, vpn = null) {
   function suspend(j, notify = false) {
     if (!j || !live(j) || j.stage === "paused" || j.stage === "finishing")
       return;
+    const connecting = j.stage === "connecting";
     drop(j);
     j.stage = "paused";
     refresh();
     say(
-      "一時停止・検査済み " +
-        j.n +
-        " MiB。期限内に受信側で再開してください。直通できない場合は中止してください。",
+      connecting && !vpn
+        ? "直接接続できません。ファイルは中継されません。受信側で再開するか、中止して両端でガイド「専用 VPN で直送する」に従い、新しい接続を作ってください。"
+        : "一時停止・検査済み " +
+            j.n +
+            " MiB。期限内に受信側で再開してください。直通できない場合は中止してください。",
     );
     if (notify) tell(j, "pause", { generation: j.generation }).catch(() => {});
   }
@@ -717,13 +720,30 @@ export function mountMedia(parent, signal, end, vpn = null) {
       await pc.setRemoteDescription({ type: "offer", sdp: offer });
     }
     await pc.setLocalDescription();
-    for (
-      let i = 0;
-      i < 80 && pc.iceGatheringState !== "complete" && active(j, pc);
-      i++
-    )
-      await pauseMs(50);
     if (!active(j, pc)) return;
+    if (pc.iceGatheringState !== "complete")
+      await new Promise((resolve) => {
+        const release = () => {
+          clearTimeout(timer);
+          pc.onicegatheringstatechange = null;
+          delete j.release;
+          resolve();
+        };
+        const timer = setTimeout(release, 4000);
+        j.release = release;
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === "complete") release();
+        };
+      });
+    if (!active(j, pc)) return;
+    // A single side with candidates can still support peer-reflexive discovery.
+    const candidates = /^a=candidate:/m;
+    if (
+      offer &&
+      !candidates.test(offer) &&
+      !candidates.test(pc.localDescription.sdp)
+    )
+      return suspend(j, true);
     await tell(j, j.file ? "offer" : "answer", {
       sdp: pc.localDescription.sdp,
       generation: j.generation,
@@ -735,6 +755,25 @@ export function mountMedia(parent, signal, end, vpn = null) {
     let pending = null,
       used = 0;
     const validLink = () => active(j, pc) && dc.readyState === "open";
+    const drain = (threshold) =>
+      new Promise((resolve) => {
+        const release = () => {
+          clearTimeout(timer);
+          dc.onbufferedamountlow = null;
+          delete j.release;
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          release();
+          if (active(j, pc)) {
+            if (j.stage === "finishing") drop(j);
+            else suspend(j, true);
+          }
+        }, 45000);
+        j.release = dc.onbufferedamountlow = release;
+        dc.bufferedAmountLowThreshold = threshold;
+        if (!validLink() || dc.bufferedAmount <= threshold) release();
+      });
     const fail = () => {
       if (active(j, pc))
         cancel("整合性・形式・保存の検査に失敗し中止しました。");
@@ -779,7 +818,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
       const step = frame();
       ok(step >= 256);
       for (let i = 0; i < bytes.length; i += step) {
-        while (validLink() && dc.bufferedAmount > 512 * 1024) await pauseMs(3);
+        if (dc.bufferedAmount > 256 * 1024) await drain(128 * 1024);
         if (!validLink()) return;
         dc.send(bytes.subarray(i, i + step));
       }
@@ -827,8 +866,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
             j.writer = null;
             if (!live(j)) return;
             if (validLink()) write("done:" + sum);
-            if (vpn)
-              while (validLink() && dc.bufferedAmount > 0) await pauseMs(5);
+            if (vpn && validLink() && dc.bufferedAmount > 0) await drain(0);
             if (!live(j)) return;
             reset("保存完了・照合済み " + sum);
             return;

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { register, issue } from "./account-test.mjs";
+import { register, issue, authenticator } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
 import { identity, encode } from "./channel.js";
 const origin = "http://localhost:18476";
@@ -68,6 +68,65 @@ test(
       await p.click("#login");
       await p.waitForSelector("#navigation");
     }
+    await reject(anon, "permissions", {});
+    const guide = await (await browser.newContext()).newPage();
+    guide.setDefaultTimeout(6000);
+    await guide.goto(origin + "/guide#first-pickle");
+    const popup = guide.context().waitForEvent("page");
+    await guide.click("#firstLogin .ownerLink");
+    const owner = await popup;
+    owner.setDefaultTimeout(6000);
+    const key = await register(owner);
+    await owner.waitForSelector("#devices");
+    assert.equal(await owner.inputValue("#role"), "agent");
+    assert.equal(await owner.textContent("#deviceCode"), "");
+    assert.equal(
+      await owner.getAttribute("#guideBack", "href"),
+      "/guide#first-pickle",
+    );
+    await guide.waitForSelector("#firstContent");
+    const second = await browser.newPage();
+    second.setDefaultTimeout(6000);
+    await second.goto(origin);
+    const otherKey = await authenticator(second);
+    const { credentials } = await key.cdp.send("WebAuthn.getCredentials", {
+      authenticatorId: key.authenticatorId,
+    });
+    await otherKey.cdp.send("WebAuthn.addCredential", {
+      authenticatorId: otherKey.authenticatorId,
+      credential: credentials[0],
+    });
+    await second.click("#login");
+    await second.waitForSelector("#watch");
+    const old = await allow(owner, "device", { role: "local", watch: true });
+    const packet = { device: old.code, n: 1, box: "a".repeat(80) };
+    await reject(anon, "create", { ...data, device: old.code });
+    await reject(anon, "mirror", { ...packet, n: 2 });
+    await reject(anon, "mirror", { ...packet, room: "unexpected" });
+    await reject(a, "terminate", { ref: old.handle });
+    await reject(second, "watch", { handle: old.handle, seen: 0 });
+    await allow(anon, "mirror", packet);
+    await reject(anon, "mirror", packet);
+    const read = async () =>
+      (await allow(owner, "watch", { handle: old.handle, seen: 0 })).packets
+        .length;
+    assert.equal(await read(), 1);
+    assert.equal(await read(), 0);
+    const list = await allow(second, "permissions", {});
+    assert.equal(list.logins.length, 2);
+    const ref = list.logins.find((l) => !l.current).ref;
+    await reject(a, "begin", { mode: "lost", ref });
+    await nav(second, "devices");
+    second.on("dialog", (d) => d.accept());
+    await second.click("#logins button");
+    await second.waitForSelector("#logins button", { state: "detached" });
+    await reject(owner, "permissions", {});
+    await reject(anon, "mirror", packet);
+    await second.click("#logoutAll");
+    await second.waitForSelector("#entry");
+    await reject(second, "permissions", {});
+    await guide.context().close();
+    await second.close();
     const path = mkdtempSync(tmpdir() + "/waa-watch-");
     t.after(() => rmSync(path, { recursive: true, force: true }));
     writeFileSync(path + "/cli.mjs", clientSource(origin));
@@ -197,6 +256,7 @@ test(
     await allow(a, "disconnect", {});
     await reject(anon, "poll", { ...other, device });
     const unused = await issue(a, "create");
+    const staleLocal = await issue(a, "local", true);
     const advance = async (ms) => {
       const moved = once(server, "message");
       server.send(ms);
@@ -204,6 +264,7 @@ test(
     };
     await advance(181000);
     await reject(anon, "create", { ...data, device: unused });
+    await reject(anon, "mirror", { ...packet, device: staleLocal });
     const last = await allow(a, "create", data);
     await advance(8 * 3600000);
     await reject(a, "poll", last);

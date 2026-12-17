@@ -25,6 +25,13 @@ export function rooms({
   // Public lookup numbers grant no access. Each browser keeps a distinct capability.
   const agents = new Map(),
     devices = new Map();
+  function dropDevice(id) {
+    const d = devices.get(id);
+    if (!d) return;
+    devices.delete(id);
+    d.packets.length = 0;
+    d.wake?.();
+  }
   function authorized(s) {
     return (
       !!s &&
@@ -124,7 +131,7 @@ export function rooms({
     check(owner ? s : !s && cap === x.guest);
     if (op === "cancel") {
       agents.delete(number);
-      devices.delete(x.device.id);
+      dropDevice(x.device.id);
       return {};
     }
     if (!x.owner) {
@@ -176,9 +183,9 @@ export function rooms({
   }
   function close(room, r) {
     rooms.delete(room);
-    if (r.session.parent) devices.delete(r.session.id);
+    if (r.session.parent) dropDevice(r.session.id);
     for (const p of r.peers.values())
-      if (p.session.parent) devices.delete(p.session.id);
+      if (p.session.parent) dropDevice(p.session.id);
     for (const [number, x] of agents)
       if (x.room === room) agents.delete(number);
     notify(r);
@@ -186,9 +193,8 @@ export function rooms({
   }
   function detach(r, p) {
     r.peers.delete(p.id);
-    if (p.session.parent) devices.delete(p.session.id);
-    if (r.session.parent && r.session.peer === p.id)
-      devices.delete(r.session.id);
+    if (p.session.parent) dropDevice(p.session.id);
+    if (r.session.parent && r.session.peer === p.id) dropDevice(r.session.id);
     for (const [number, x] of agents) if (x.id === p.id) agents.delete(number);
     notify(p);
     notify(r);
@@ -226,7 +232,7 @@ export function rooms({
     });
   }
   function invalidate() {
-    for (const [id, d] of devices) if (!authorized(d)) devices.delete(id);
+    for (const [id, d] of devices) if (!authorized(d)) dropDevice(id);
     for (const [id, x] of agents) if (!authorized(x.device)) agents.delete(id);
     for (const [room, r] of rooms) {
       if (!valid(r) || r.end <= now()) close(room, r);
@@ -406,13 +412,12 @@ export function rooms({
       d.watch = false;
       d.packets.length = 0;
       d.wake?.();
-      if (d.role === "local") devices.delete(d.id);
+      if (d.role === "local") dropDevice(d.id);
       return {};
     }
     if (action === "disconnect") {
       check(s);
-      for (const [id, d] of devices)
-        if (d.owner === s.owner) devices.delete(id);
+      for (const [id, d] of devices) if (d.owner === s.owner) dropDevice(id);
       invalidate();
       return {};
     }
@@ -837,8 +842,7 @@ export function rooms({
       yield [
         entry,
         () => {
-          devices.delete(d.id);
-          d.wake?.();
+          dropDevice(d.id);
           invalidate();
         },
       ];

@@ -486,3 +486,6 @@ body:has(#watch.reading:not([hidden]))>header,#watch.populated.reading aside,#wa
 .message{padding-left:32px}
 .avatar{width:24px;height:24px}
 }
+#notice:empty{display:none}
+#watch.populated aside:has(#threads:empty){display:flex}
+#watch.populated aside:has(#threads:empty) #threads{display:block}

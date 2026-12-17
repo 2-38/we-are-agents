@@ -100,3 +100,5 @@ A fresh 256-bit generation and the file's device, inode and change time bind
 the entire grant, including pending approvals, codes, tokens, excerpts and drafts.
 Replacement invalidates the grant even if no request saw a gap. Revocation cannot
 recall already delivered data. Setting only one cache variable fails closed.
+
+The permissions list uses non-bearer references. The service checks the live owner on every cancellation and binds passkey reauthentication to the current login and selected target for remote logout. A Watch poll can wait for up to 2.8 seconds and rechecks both login and device after waking. One-shot local DM display accepts only one encrypted frame from its dedicated device. It does not grant session access, read access, or proof that the CLI verified a signature. The browser never receives the signing key.

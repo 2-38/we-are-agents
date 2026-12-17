@@ -133,6 +133,8 @@ function mediaPage() {
           pending = [];
           await (await post("write", {}, batch)).arrayBuffer();
           dc.bufferedAmount -= batch.length;
+          if (dc.bufferedAmount <= dc.bufferedAmountLowThreshold)
+            dc.onbufferedamountlow?.();
         }
         flushing = false;
       }

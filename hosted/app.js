@@ -98,15 +98,30 @@ addEventListener("pagehide", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     lockHistory();
-    clearCode();
+    deviceGeneration++;
+    // The user may switch to a terminal before entering the check digits.
+    $("deviceCode").textContent = "";
+    prior = "";
+    reading = undefined;
     $("filter").value = "";
     needsRedraw = true;
   } else {
     prune();
-    if (mirrors.size) resumeWatch();
-    else drawWatch();
+    if (login) void resumeView();
   }
 });
+async function resumeView() {
+  const current = login;
+  const me = await api("me").catch(() => ({}));
+  if (login !== current || document.hidden) return;
+  if (me.login !== current) {
+    clearAccount();
+    return location.replace("/");
+  }
+  if (panel === "devices") run(permissions)();
+  if (mirrors.size) resumeWatch();
+  else drawWatch();
+}
 $("keep").onchange = () => {
   if (!$("keep").checked) return resetSaving();
   $("generated").textContent = newCode();
@@ -217,6 +232,8 @@ function clearDevices() {
   monitor = 0;
   for (const d of mirrors.values()) clearTimeout(d.timer);
   mirrors.clear();
+  prior = "";
+  reading = undefined;
   mobileOpen = false;
   clearCode();
   $("filter").value = "";
@@ -724,6 +741,8 @@ function follow(handle, cipher, local) {
 let permissionsEpoch = 0;
 async function permissions() {
   const id = ++permissionsEpoch;
+  $("permissions").replaceChildren();
+  $("logins").replaceChildren();
   const { connections, logins } = await api("permissions");
   if (id !== permissionsEpoch || panel !== "devices" || !login) return;
   const rows = $("permissions");
@@ -850,6 +869,7 @@ $("issue").onclick = run(async () => {
     current !== login ||
     version !== deviceGeneration ||
     panel !== "devices" ||
+    document.hidden ||
     role !== $("role").value ||
     (role !== "local" && watch !== $("mirror").checked)
   )

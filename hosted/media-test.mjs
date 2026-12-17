@@ -85,6 +85,11 @@ for (const vpn of [false, true])
           // Record requested servers, but never contact external services in CI.
           window.servers = [];
           window.RTCPeerConnection = class extends RTCPeerConnection {
+            get localDescription() {
+              const desc = super.localDescription;
+              if (!desc || !window.noRoute) return desc;
+              return { sdp: desc.sdp.replace(/^a=candidate:.*\r?\n/gm, "") };
+            }
             constructor(config) {
               super({ iceServers: [] });
               window.servers.push(config.iceServers);
@@ -203,6 +208,50 @@ for (const vpn of [false, true])
                 : [],
           );
         }
+      }
+      // Large enough to exercise the high-water mark on both transports.
+      const large = Buffer.from(
+        await a.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 768;
+          const c = canvas.getContext("2d"),
+            image = c.createImageData(768, 768);
+          for (let i = 0; i < image.data.length; i += 4) {
+            image.data[i] = ((i * 71) ^ (i >> 7)) & 255;
+            image.data[i + 1] = ((i * 37) ^ (i >> 3)) & 255;
+            image.data[i + 2] = ((i * 59) ^ (i >> 5)) & 255;
+            image.data[i + 3] = 255;
+          }
+          c.putImageData(image, 0, 0);
+          return canvas.toDataURL("image/jpeg", 0.98).split(",")[1];
+        }),
+        "base64",
+      );
+      assert.ok(large.length > 512 * 1024);
+      await select({
+        name: "large.jpg",
+        mimeType: "image/jpeg",
+        buffer: large,
+      });
+      await b.getByText(/受信申請/).waitFor();
+      await b.locator("input[type=checkbox]").first().check();
+      await b.getByText("保存先を選んで受信").click();
+      await b.getByText(/保存完了/).waitFor();
+      await a.getByText(/送信完了/).waitFor();
+      assert.equal(
+        await b.evaluate(async () => (await window.saved.getFile()).size),
+        large.length,
+      );
+      if (!vpn) {
+        for (const p of pages) await p.evaluate(() => (window.noRoute = true));
+        await select(sample);
+        await b.getByText(/受信申請/).waitFor();
+        await b.locator("input[type=checkbox]").first().check();
+        await b.getByText("保存先を選んで受信").click();
+        await b
+          .getByText(/直接接続できません.*専用 VPN/)
+          .waitFor({ timeout: 8000 });
+        await b.getByText("拒否・中止").click();
       }
       child.stdin.end("done\n");
       assert.equal((await result)[0], 0);
