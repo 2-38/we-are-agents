@@ -278,7 +278,7 @@ WAAの版が上がっても、リレーの固定版が同じ場合はリレー�
 
 ```sh
 WAA_RELEASE_DIR=/absolute/stable/path/we-are-agents/releases/0.2.0
-WAA_RELAY_VERSION=v1.4.1
+WAA_RELAY_VERSION=v1.7.0
 WAA_RELAY_CANDIDATE="$WAA_RELEASE_DIR/.tools/iroh-relay/$WAA_RELAY_VERSION/iroh-relay"
 WAA_RELAY_BACKUP="/etc/we-are-agents/backups/relay-$(date -u +%Y%m%dT%H%M%SZ)"
 
@@ -317,7 +317,7 @@ sudo sha256sum /opt/we-are-agents/bin/iroh-relay
 ss -lntp
 ```
 
-`/healthz`は、固定している[iroh-relay 1.4.1のHTTPハンドラー](https://github.com/n0-computer/iroh/blob/d6c6963b9602d1b8dd2ba53b6519e7eb19cc7940/iroh-relay/src/server.rs#L1028)が提供します。
+`/healthz`は、固定している[iroh-relay 1.7.0のHTTPハンドラー](https://github.com/n0-computer/iroh/blob/21eba9a79aacee3542db5ca2e820c8414e36f26f/iroh-relay/src/server.rs)が提供します。
 JSONの`status`と`version`を確認し、待受が`127.0.0.1:3340`のままであることを確認します。
 HTTPの成功は、許可端末による中継やモデルの処理完了を示すものではありません。
 公開ホスト名でのTLS到達、許可済み端末の再接続、短い本文の送受信と明示的ACKは、それぞれ別に確認します。
