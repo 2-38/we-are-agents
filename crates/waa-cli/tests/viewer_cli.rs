@@ -6,17 +6,52 @@ use std::net::TcpStream;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// Generous limit for any single CLI step; a hang fails the test instead of blocking CI.
+const DEADLINE: Duration = Duration::from_secs(30);
+
 fn waa(args: &[&str], config: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_waa"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_waa"))
         .args(args)
         .arg(config)
-        .output()
-        .unwrap()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).unwrap();
+            bytes
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().unwrap()));
+    let stderr = drain(Box::new(child.stderr.take().unwrap()));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "waa {args:?} did not exit within {DEADLINE:?}; stderr: {}",
+                String::from_utf8_lossy(&stderr.join().unwrap())
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
 }
 
 fn stderr(output: &Output) -> String {
@@ -99,7 +134,23 @@ fn code_issues_a_fresh_code_and_stores_only_its_digest() {
         hex::encode(Sha256::digest(code.as_bytes()))
     );
     let again = waa(&["viewer", "code"], &config);
-    assert_ne!(String::from_utf8(again.stdout).unwrap().trim_end(), code);
+    assert!(again.status.success(), "{}", stderr(&again));
+    let fresh = String::from_utf8(again.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    assert_eq!(fresh.len(), 16);
+    assert!(
+        fresh
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert_ne!(fresh, code);
+    assert_eq!(
+        fs::read_to_string(&otp).unwrap(),
+        hex::encode(Sha256::digest(fresh.as_bytes())),
+        "re-issuing replaces the stored digest"
+    );
 }
 
 #[test]
@@ -247,9 +298,20 @@ fn serve_listens_on_the_announced_port_and_logs_nothing_else() {
             .spawn()
             .unwrap(),
     );
+    // Read the announcement on a thread so a server that never prints it fails the test
+    // (the child is killed on drop) instead of blocking forever.
+    let (sent, announced) = mpsc::channel();
     let mut stderr = BufReader::new(child.0.stderr.take().unwrap());
-    let mut line = String::new();
-    stderr.read_line(&mut line).unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        stderr.read_line(&mut line).unwrap();
+        sent.send(line).unwrap();
+        stderr
+    });
+    let line = announced
+        .recv_timeout(DEADLINE)
+        .unwrap_or_else(|_| panic!("no announcement within {DEADLINE:?}"));
+    let mut stderr = reader.join().unwrap();
     let url = line
         .strip_prefix("waa viewer listening on http://")
         .and_then(|rest| rest.trim_end().strip_suffix('/'))

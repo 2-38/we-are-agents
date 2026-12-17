@@ -721,6 +721,7 @@ fn slow_clients_are_cut_off() {
 fn connections_beyond_the_limit_are_closed() {
     let options = ServerOptions {
         max_connections: 1,
+        header_read_timeout: Duration::from_secs(60),
         ..ServerOptions::default()
     };
     let server = start_with(json!({}), options);
@@ -730,12 +731,19 @@ fn connections_beyond_the_limit_are_closed() {
     extra
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
+    // The header deadline (60 s here) is far beyond this read timeout, so only the
+    // connection limit can close the extra connection in time; a timeout is a failure.
     let mut buffer = [0u8; 1];
-    assert_eq!(
-        extra.read(&mut buffer).unwrap_or(0),
-        0,
-        "closed without a response"
-    );
+    match extra.read(&mut buffer) {
+        Ok(read) => assert_eq!(read, 0, "closed without a response"),
+        Err(e) => assert!(
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ),
+            "the extra connection was left open: {e}"
+        ),
+    }
     drop(held);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(server.get("/").status, 200, "the slot is released");

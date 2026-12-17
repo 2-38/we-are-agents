@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -74,24 +75,29 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Stamp {
+    /// `None` when the file cannot be inspected (anything but "not there"): such a state
+    /// must never match a cached fingerprint.
+    fn of(path: &Path) -> Option<Stamp> {
         match fs::symlink_metadata(path) {
-            Ok(m) => Stamp {
+            Ok(m) => Some(Stamp {
                 exists: true,
                 dev: m.dev(),
                 ino: m.ino(),
                 len: m.len(),
                 mtime_ns: nanos(m.mtime(), m.mtime_nsec()),
                 ctime_ns: nanos(m.ctime(), m.ctime_nsec()),
-            },
-            Err(_) => Stamp {
-                exists: false,
-                dev: 0,
-                ino: 0,
-                len: 0,
-                mtime_ns: 0,
-                ctime_ns: 0,
-            },
+            }),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Some(Stamp {
+                    exists: false,
+                    dev: 0,
+                    ino: 0,
+                    len: 0,
+                    mtime_ns: 0,
+                    ctime_ns: 0,
+                })
+            }
+            Err(_) => None,
         }
     }
 }
@@ -104,16 +110,26 @@ fn nanos(seconds: i64, nanoseconds: i64) -> i128 {
 struct Fingerprint(Vec<Stamp>);
 
 impl Fingerprint {
-    fn of(config: &Config) -> Fingerprint {
+    /// `None` when the cache must not be trusted: a file could not be inspected, or an
+    /// existing database is no longer at its canonical path (a parent swapped for a
+    /// symlink keeps the file's metadata, but a direct read refuses the path).
+    fn of(config: &Config) -> Option<Fingerprint> {
         let mut stamps = Vec::new();
         for database in config.databases() {
             for suffix in COMPANIONS {
                 let mut path = OsString::from(database.as_os_str());
                 path.push(suffix);
-                stamps.push(Stamp::of(Path::new(&path)));
+                let stamp = Stamp::of(Path::new(&path))?;
+                if suffix.is_empty()
+                    && stamp.exists
+                    && fs::canonicalize(database).ok().as_deref() != Some(database)
+                {
+                    return None;
+                }
+                stamps.push(stamp);
             }
         }
-        Fingerprint(stamps)
+        Some(Fingerprint(stamps))
     }
 
     /// True when any file changed within `window` before `now` (or claims a future time).
@@ -252,9 +268,9 @@ fn check(
     // Taken before reading, so a write during the read changes the next fingerprint.
     let now = SystemTime::now();
     let fingerprint = Fingerprint::of(config);
-    if let Some(cached) = &state.cached
+    if let (Some(cached), Some(fingerprint)) = (&state.cached, &fingerprint)
         && cached.trusted
-        && cached.fingerprint == fingerprint
+        && &cached.fingerprint == fingerprint
     {
         return Ok(cached.snapshot.clone());
     }
@@ -271,7 +287,7 @@ fn check(
         }
     };
     counters.rebuilds.fetch_add(1, Ordering::Relaxed);
-    state.cached = Some(Cached {
+    state.cached = fingerprint.map(|fingerprint| Cached {
         trusted: !fingerprint.is_racy(now, window),
         fingerprint,
         snapshot: snapshot.clone(),

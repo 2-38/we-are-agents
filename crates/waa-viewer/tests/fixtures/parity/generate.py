@@ -3,14 +3,17 @@
 
 From the repository root:
 
-    uv run --with cryptography python3 crates/waa-viewer/tests/fixtures/parity/generate.py
+    uv run --python 3.13 --with cryptography python crates/waa-viewer/tests/fixtures/parity/generate.py
+
+Python 3.11 or later is required (`datetime.fromisoformat` accepts a trailing `Z` only from
+3.11); `--python 3.13` matches the runtime the repository's other Python tools use.
 
 The reference is the Python viewer's `history.py` (main #21, commit 057dc85), loaded from
 `integrations/viewer/` by default. If that file is gone, extract it and pass its directory:
 
     mkdir -p /tmp/waa-viewer-reference
     git show 057dc85:integrations/viewer/history.py > /tmp/waa-viewer-reference/history.py
-    uv run --with cryptography python3 crates/waa-viewer/tests/fixtures/parity/generate.py \
+    uv run --python 3.13 --with cryptography python crates/waa-viewer/tests/fixtures/parity/generate.py \
         --reference /tmp/waa-viewer-reference
 
 Everything here is synthetic: fixed Ed25519 seeds, invented names and bodies, no secrets.
@@ -28,6 +31,9 @@ import tempfile
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("Python 3.11 or later is required (see the module docstring)")
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat

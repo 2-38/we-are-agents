@@ -137,9 +137,11 @@ test.describe("mobile", () => {
 // Keep last: it writes a new row into the shared group database.
 test("picks up a message written to the database while open", async ({ page }) => {
   await login(page);
-  await expect(page.locator("#flow .msg")).toHaveCount(9);
+  // Relative to what is shown now, so a retry after a failed first attempt (row already added) still holds.
+  await expect(page.locator("#flow .msg").last()).toContainText(/./);
+  const before = await page.locator("#flow .msg").count();
   appendLive(state().cfg);
   await refresh(page);
   await expect(page.locator("#flow .msg").last()).toContainText(LIVE_MESSAGE);
-  await expect(page.locator("#flow .msg")).toHaveCount(10);
+  await expect(page.locator("#flow .msg")).toHaveCount(before + 1);
 });
