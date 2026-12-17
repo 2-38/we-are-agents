@@ -738,9 +738,9 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         );
         let logical_msg_id = compute_logical_msg_id(&sender, &manifest.group_id, &scoped_key)?;
 
-        let mut delivered = Vec::new();
-        let mut failed = Vec::new();
-
+        // Pre-sign ALL recipient envelopes before sending to ANY recipient so an oversize
+        // or signing error for a later address never leaves partial deliveries unreturned.
+        let mut prepared: Vec<(&str, String, String)> = Vec::with_capacity(targets.len());
         for target in &targets {
             let (signed_envelope, _, _) = gate.sign_group(&GroupSignParams {
                 group_id: &manifest.group_id,
@@ -764,10 +764,16 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             }))?;
             let per_target_key =
                 format!("waa-grp-{}", hex::encode(Sha256::digest(&per_target_input)));
+            prepared.push((target.as_str(), signed_envelope, per_target_key));
+        }
 
+        let mut delivered = Vec::new();
+        let mut failed = Vec::new();
+
+        for (target, signed_envelope, per_target_key) in prepared {
             let mut req = Map::new();
             req.insert("from".to_string(), Value::from(self.key.as_str()));
-            req.insert("to".to_string(), Value::from(target.as_str()));
+            req.insert("to".to_string(), Value::from(target));
             req.insert("body".to_string(), Value::from(signed_envelope));
             // Outer transport reply_to is null; logical reply_to is inside signed waa-group-v1 payload.
             req.insert("reply_to".to_string(), Value::Null);
@@ -788,13 +794,13 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                         })
                         .unwrap_or_default();
                     delivered.push(GroupRecipientDelivery {
-                        recipient: target.clone(),
+                        recipient: target.to_string(),
                         message_ids: ids,
                     });
                 }
                 Err(err) => {
                     failed.push(GroupRecipientFailure {
-                        recipient: target.clone(),
+                        recipient: target.to_string(),
                         error: err.to_string(),
                     });
                 }

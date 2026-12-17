@@ -144,25 +144,46 @@ Always produce a neutral, sanitized safe_summary (<=250 chars) without quoting s
         .complete_json(system_prompt, &user_prompt, &schema, timeout)
         .await
     {
-        Ok(val) => match serde_json::from_value::<ProjectTriageOutput>(val) {
-            Ok(mut parsed) => {
-                parsed.safe_summary =
-                    sanitize_summary(&parsed.safe_summary, &input.sender_label, dlp);
-                parsed
+        Ok(val) => {
+            // Strictly enforce all 7 required schema fields before deserialization so a
+            // missing `risk_flags` field from http_override fails closed to NEEDS_OWNER_APPROVAL.
+            let schema_ok = val.as_object().is_some_and(|obj| {
+                obj.len() == 7
+                    && obj.contains_key("intent")
+                    && obj.contains_key("requested_repo")
+                    && obj.contains_key("requested_actions")
+                    && obj.contains_key("risk_flags")
+                    && obj.contains_key("draft_reply")
+                    && obj.contains_key("sanitized_task_brief")
+                    && obj.contains_key("safe_summary")
+            });
+            match if schema_ok {
+                serde_json::from_value::<ProjectTriageOutput>(val)
+            } else {
+                Err(serde_json::Error::io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "missing required triage fields",
+                )))
+            } {
+                Ok(mut parsed) => {
+                    parsed.safe_summary =
+                        sanitize_summary(&parsed.safe_summary, &input.sender_label, dlp);
+                    parsed
+                }
+                Err(_) => ProjectTriageOutput {
+                    intent: ProjectTriageIntent::NeedsOwnerApproval,
+                    requested_repo: None,
+                    requested_actions: Vec::new(),
+                    risk_flags: vec!["triage:invalid_output".to_string()],
+                    draft_reply: None,
+                    sanitized_task_brief: None,
+                    safe_summary: format!(
+                        "Group message from {} requires owner review (triage output invalid).",
+                        input.sender_label
+                    ),
+                },
             }
-            Err(_) => ProjectTriageOutput {
-                intent: ProjectTriageIntent::NeedsOwnerApproval,
-                requested_repo: None,
-                requested_actions: Vec::new(),
-                risk_flags: vec!["triage:invalid_output".to_string()],
-                draft_reply: None,
-                sanitized_task_brief: None,
-                safe_summary: format!(
-                    "Group message from {} requires owner review (triage output invalid).",
-                    input.sender_label
-                ),
-            },
-        },
+        }
         Err(_) => ProjectTriageOutput {
             intent: ProjectTriageIntent::NeedsOwnerApproval,
             requested_repo: None,
@@ -303,11 +324,9 @@ pub fn evaluate_project_action_gate(
             }
         }
     }
-    for flag in &triage.risk_flags {
-        let trimmed = flag.trim();
-        if !trimmed.is_empty() {
-            hard_reasons.push(format!("risk_flag:{trimmed}"));
-        }
+    if triage.risk_flags.iter().any(|f| !f.trim().is_empty()) {
+        // Use a fixed static code so model-controlled strings never leak into outbox/audit/webhook.
+        hard_reasons.push("triage:risk_flag_present".to_string());
     }
 
     // Any hard-blocked pattern or risk flag ALWAYS escalates to owner (never auto-executes).
@@ -377,7 +396,7 @@ pub fn evaluate_project_action_gate(
 
             if !pc.allowed_repos.iter().any(|r| r == repo) {
                 return ActionGateDecision::RequireOwnerApproval {
-                    reasons: vec![format!("hard_block:repo_not_allowed({repo})")],
+                    reasons: vec!["hard_block:repo_not_allowed".to_string()],
                     safe_summary: triage.safe_summary.clone(),
                 };
             }
@@ -390,14 +409,27 @@ pub fn evaluate_project_action_gate(
             }
 
             let mut denied_actions = Vec::new();
+            let mut normalized_actions = Vec::with_capacity(triage.requested_actions.len());
             for action in &triage.requested_actions {
                 let a = action.trim();
                 if UNBREAKABLE_HARD_DENY_ACTIONS.contains(&a)
                     || pc.hard_deny_actions.iter().any(|d| d == a)
                 {
-                    denied_actions.push(format!("hard_deny_action:{a}"));
+                    if !denied_actions
+                        .iter()
+                        .any(|r| r == "action_gate:hard_deny_action")
+                    {
+                        denied_actions.push("action_gate:hard_deny_action".to_string());
+                    }
                 } else if !pc.allowed_actions.iter().any(|ok| ok == a) {
-                    denied_actions.push(format!("unlisted_action:{a}"));
+                    if !denied_actions
+                        .iter()
+                        .any(|r| r == "action_gate:unlisted_action")
+                    {
+                        denied_actions.push("action_gate:unlisted_action".to_string());
+                    }
+                } else {
+                    normalized_actions.push(a.to_string());
                 }
             }
             if !denied_actions.is_empty() {
@@ -428,7 +460,7 @@ pub fn evaluate_project_action_gate(
 
             ActionGateDecision::ApproveWorkerDispatch {
                 repo: repo.to_string(),
-                actions: triage.requested_actions.clone(),
+                actions: normalized_actions,
                 sanitized_task_brief: brief.to_string(),
                 safe_summary: triage.safe_summary.clone(),
             }

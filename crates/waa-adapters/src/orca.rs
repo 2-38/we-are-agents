@@ -686,8 +686,9 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                                 "グループマニフェストの同一エポック衝突（equivocation）を検知したため自動動作を停止しました。"
                                     .to_string(),
                         };
-                        let _ = escalator.escalate(&esc).await;
-                        report.escalated += 1;
+                        if escalator.escalate(&esc).await.is_ok() {
+                            report.escalated += 1;
+                        }
                     }
                     report.blocked_or_denied += 1;
                 }
@@ -716,10 +717,17 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                                 "waa-mreq-{group_id}-e{local_ep}-to-{obs_ep}-{}",
                                 &Uuid::new_v4().simple().to_string()[..8]
                             );
-                            let _ =
-                                mailbox.send_manifest_request(&local_manifest, obs_ep, None, &idem);
+                            let req_outcome = match mailbox.send_manifest_request(
+                                &local_manifest,
+                                obs_ep,
+                                None,
+                                &idem,
+                            ) {
+                                Ok(res) if !res.delivered.is_empty() => "requested",
+                                _ => "send_failed",
+                            };
                             let mut entry =
-                                AuditEntry::new("group_manifest_request_sent", "requested");
+                                AuditEntry::new("group_manifest_request_sent", req_outcome);
                             entry.group_id = Some(group_id.to_string());
                             entry.group_epoch = Some(obs_ep);
                             let _ = audit.record(&entry);
@@ -1169,21 +1177,25 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                     .get("manifest_sync_outcome")
                     .and_then(Value::as_str)
                     .unwrap_or("applied");
-                if let Some(gate) = mailbox.identity_gate()
+                // Only sync manifest.paused into group_guard when a strictly newer epoch was
+                // applied (`applied`), never clearing an owner-initiated pause on `already_current`.
+                if outcome == "applied"
+                    && let Some(gate) = mailbox.identity_gate()
                     && let Ok(fresh_manifest) = gate.group_store().load(group_id)
                 {
                     let cur_pause = group_guard.get_group_state(group_id)?;
-                    if !cur_pause.equivocation {
+                    if !cur_pause.equivocation && fresh_manifest.paused {
                         group_guard.set_group_paused(
                             group_id,
-                            fresh_manifest.paused,
+                            true,
                             false,
-                            if fresh_manifest.paused {
-                                Some("manifest_paused")
-                            } else {
-                                None
-                            },
+                            Some("manifest_paused"),
                         )?;
+                    } else if !cur_pause.equivocation
+                        && !fresh_manifest.paused
+                        && cur_pause.reason.as_deref() == Some("manifest_paused")
+                    {
+                        group_guard.set_group_paused(group_id, false, false, None)?;
                     }
                 }
                 let mut entry = AuditEntry::new("group_manifest_synced", outcome);
@@ -1209,11 +1221,19 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                         &Uuid::new_v4().simple().to_string()[..8]
                     );
                     let target = [sender_addr.to_string()];
-                    if mailbox
-                        .broadcast_manifest_sync(&local_manifest, Some(&target), &[], &[], &idem)
-                        .is_ok()
-                    {
-                        served = "served_manifest_sync";
+                    match mailbox.broadcast_manifest_sync(
+                        &local_manifest,
+                        Some(&target),
+                        &[],
+                        &[],
+                        &idem,
+                    ) {
+                        Ok(res) if !res.delivered.is_empty() => {
+                            served = "served_manifest_sync";
+                        }
+                        _ => {
+                            served = "serve_failed";
+                        }
                     }
                 }
                 let mut entry = AuditEntry::new("group_manifest_request_received", served);
@@ -1229,15 +1249,16 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                     reason,
                 }) = GroupControlAction::parse(body)
                 {
-                    if let Some(tid) = target_thread {
-                        let _ = group_guard.set_thread_status(
-                            group_id,
-                            &tid,
-                            ThreadStatus::PausedOwner,
-                        );
+                    let persist_res = if let Some(tid) = target_thread {
+                        group_guard
+                            .set_thread_status(group_id, &tid, ThreadStatus::PausedOwner)
+                            .map(|_| ())
                     } else {
-                        let _ =
-                            group_guard.set_group_paused(group_id, true, false, reason.as_deref());
+                        group_guard.set_group_paused(group_id, true, false, reason.as_deref())
+                    };
+                    if let Err(err) = persist_res {
+                        let _ = journal.finish(operation_id, "unknown", None);
+                        return Err(OrcaError::from(err));
                     }
                     let mut entry = AuditEntry::new("group_paused_by_owner", "paused");
                     entry.group_id = Some(group_id.to_string());
@@ -1252,10 +1273,16 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                     thread_id: target_thread,
                 }) = GroupControlAction::parse(body)
                 {
-                    if let Some(tid) = target_thread {
-                        let _ = group_guard.set_thread_status(group_id, &tid, ThreadStatus::Active);
+                    let persist_res = if let Some(tid) = target_thread {
+                        group_guard
+                            .set_thread_status(group_id, &tid, ThreadStatus::Active)
+                            .map(|_| ())
                     } else {
-                        let _ = group_guard.set_group_paused(group_id, false, false, None);
+                        group_guard.set_group_paused(group_id, false, false, None)
+                    };
+                    if let Err(err) = persist_res {
+                        let _ = journal.finish(operation_id, "unknown", None);
+                        return Err(OrcaError::from(err));
                     }
                     let mut entry = AuditEntry::new("group_resumed_by_owner", "resumed");
                     entry.group_id = Some(group_id.to_string());
@@ -1384,7 +1411,27 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
         return Ok(());
     }
 
-    // 7. Anti-runaway guardrails (`group-guard.sqlite3`).
+    // 7. Anti-runaway guardrails (`group-guard.sqlite3`) + on-disk manifest pause/archive check.
+    if let Some(gate) = mailbox.identity_gate()
+        && let Ok(current_manifest) = gate.group_store().load(group_id)
+        && (current_manifest.paused || current_manifest.archived)
+    {
+        let reason = if current_manifest.archived {
+            "manifest_archived"
+        } else {
+            "manifest_paused"
+        };
+        let mut entry =
+            AuditEntry::new("group_guard_paused", "skipped_group_paused").with_body_hash(body);
+        entry.group_id = Some(group_id.to_string());
+        entry.thread_id = Some(thread_id.to_string());
+        entry.guard_event = Some(reason.to_string());
+        let _ = audit.record(&entry);
+        let _ = journal.finish(operation_id, "accepted", Some(&json!({"outcome": reason})));
+        ack_single(mailbox, msg_id);
+        report.blocked_or_denied += 1;
+        return Ok(());
+    }
     match group_guard.check_inbound_message(
         group_id,
         thread_id,
@@ -1454,7 +1501,7 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                     "ボット連続自動往復上限（{max_rounds}往復）に到達したため一時停止しました。"
                 ),
             };
-            let _ = escalator.escalate(&esc).await;
+            let escalated_ok = escalator.escalate(&esc).await.is_ok();
 
             let mut entry = AuditEntry::new("group_checkpoint_reached", "paused_checkpoint")
                 .with_body_hash(body);
@@ -1469,7 +1516,9 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                 Some(&json!({"outcome": "checkpoint_reached"})),
             );
             ack_single(mailbox, msg_id);
-            report.escalated += 1;
+            if escalated_ok {
+                report.escalated += 1;
+            }
             return Ok(());
         }
         GuardDecision::LoopDetected { reason } => {
@@ -1488,7 +1537,7 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                 judge_reason_ja: "ボット間の反復ループを検知したためスレッドを一時停止しました。"
                     .to_string(),
             };
-            let _ = escalator.escalate(&esc).await;
+            let escalated_ok = escalator.escalate(&esc).await.is_ok();
 
             let mut entry =
                 AuditEntry::new("group_loop_detected", "paused_loop").with_body_hash(body);
@@ -1502,7 +1551,9 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                 Some(&json!({"outcome": "loop_detected"})),
             );
             ack_single(mailbox, msg_id);
-            report.escalated += 1;
+            if escalated_ok {
+                report.escalated += 1;
+            }
             return Ok(());
         }
         GuardDecision::RateLimited { reason } | GuardDecision::CooldownActive { reason } => {
@@ -1559,7 +1610,10 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
             judge_verdict: "NEEDS_OWNER".to_string(),
             judge_reason_ja: record.judge_reason_ja,
         };
-        escalator.escalate(&esc).await?;
+        if let Err(err) = escalator.escalate(&esc).await {
+            let _ = journal.finish(operation_id, "unknown", None);
+            return Err(err);
+        }
         let _ = journal.finish(
             operation_id,
             "accepted",
@@ -1664,7 +1718,10 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                 judge_verdict: "NEEDS_OWNER".to_string(),
                 judge_reason_ja: reason_ja,
             };
-            escalator.escalate(&esc).await?;
+            if let Err(err) = escalator.escalate(&esc).await {
+                let _ = journal.finish(operation_id, "unknown", None);
+                return Err(err);
+            }
 
             let mut entry = AuditEntry::new("group_action_gate_blocked", "escalated_needs_owner")
                 .with_body_hash(body);
@@ -1734,14 +1791,8 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                     confidence,
                     reason_ja,
                     latency_ms,
-                }
-                | OutboundDecision::AskOwner {
-                    verdict,
-                    confidence,
-                    reason_ja,
-                    latency_ms,
-                    ..
                 } => {
+                    let violated_rules: Vec<String> = Vec::new();
                     let can_auto = verdict == JudgeVerdict::Allow
                         && confidence == JudgeConfidence::High
                         && group_cfg.autonomy != AutonomyMode::AlwaysAsk;
@@ -1751,6 +1802,10 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                         .unwrap_or_default();
 
                     if can_auto
+                        && let Some(gate) = mailbox.identity_gate()
+                        && let Ok(manifest) = gate.group_store().load(group_id)
+                        && !manifest.paused
+                        && !manifest.archived
                         && let GuardDecision::Allow { auto_rounds } = group_guard
                             .check_and_record_bot_round(
                                 group_id,
@@ -1759,8 +1814,6 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                                 Some(&draft_reply),
                                 group_cfg,
                             )?
-                        && let Some(gate) = mailbox.identity_gate()
-                        && let Ok(manifest) = gate.group_store().load(group_id)
                     {
                         let next_seq = group_history.next_turn_seq(group_id, thread_id)?;
                         let idem = format!("waa-grp-reply-{logical_msg_id}");
@@ -1773,6 +1826,155 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                             true,
                             &idem,
                         )?;
+                        if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
+                            let _ = journal.finish(operation_id, "unknown", None);
+                            return Err(OrcaError::fatal(format!(
+                                "Group auto-reply delivery failed for all {} recipient(s)",
+                                fanout.failed.len()
+                            )));
+                        }
+                        group_history.record(&GroupHistoryEntry {
+                            group_id: group_id.to_string(),
+                            thread_id: thread_id.to_string(),
+                            turn_seq: next_seq,
+                            logical_msg_id: fanout.logical_msg_id,
+                            group_epoch: manifest.group_epoch,
+                            sender_pubkey: own_pub,
+                            sender_address: mailbox.address_snapshot().unwrap_or_default(),
+                            sender_role: "project_bot".to_string(),
+                            sender_label: pc.bot_name.clone(),
+                            kind: "message".to_string(),
+                            reply_to: Some(logical_msg_id.to_string()),
+                            wake: true,
+                            body: draft_reply.clone(),
+                            recorded_at: utc_now_iso8601(),
+                        })?;
+
+                        let mut entry = AuditEntry::new("group_outbound_auto_sent", "sent")
+                            .with_body_hash(&draft_reply);
+                        entry.group_id = Some(group_id.to_string());
+                        entry.thread_id = Some(thread_id.to_string());
+                        entry.turn_seq = Some(next_seq);
+                        entry.auto_round = Some(auto_rounds);
+                        entry.verdict = Some(verdict.as_str().to_string());
+                        entry.confidence = Some(confidence.as_str().to_string());
+                        entry.latency_ms = Some(latency_ms);
+                        let _ = audit.record(&entry);
+                        let _ = journal.finish(
+                            operation_id,
+                            "accepted",
+                            Some(&json!({"outcome": "group_auto_sent"})),
+                        );
+                        ack_single(mailbox, msg_id);
+                        report.auto_replied += 1;
+                        return Ok(());
+                    }
+
+                    let record = outbox.create_pending_scoped(
+                        NewOutboxDraft {
+                            peer_pubkey: peer_pubkey.to_string(),
+                            peer_label: sender_label.to_string(),
+                            tier: "project_collab".to_string(),
+                            recipient: format!("group:{group_id}"),
+                            reply_to: Some(logical_msg_id.to_string()),
+                            wake: true,
+                            idempotency_key: format!("waa-grp-reply-{logical_msg_id}"),
+                            safe_summary,
+                            draft_body: Some(draft_reply.clone()),
+                            judge_verdict: verdict.as_str().to_string(),
+                            judge_confidence: confidence.as_str().to_string(),
+                            judge_reason_ja: reason_ja.clone(),
+                            violated_rules: violated_rules.clone(),
+                        },
+                        Some(group_id),
+                        Some(thread_id),
+                    )?;
+                    let preview: String = sanitize_summary(&draft_reply, sender_label, dlp)
+                        .chars()
+                        .take(240)
+                        .collect();
+                    let esc = EscalationPayload {
+                        schema: ESCALATION_SCHEMA.to_string(),
+                        approval_id: record.approval_id.clone(),
+                        sender_owner_id: sender_owner_id.to_string(),
+                        sender_label: format!("{sender_label} (group:{group_id})"),
+                        tier: "project_collab".to_string(),
+                        action: "GROUP_REPLY".to_string(),
+                        safe_summary: record.safe_summary,
+                        draft_preview: Some(preview),
+                        judge_verdict: verdict.as_str().to_string(),
+                        judge_reason_ja: reason_ja,
+                    };
+                    if let Err(err) = escalator.escalate(&esc).await {
+                        let _ = journal.finish(operation_id, "unknown", None);
+                        return Err(err);
+                    }
+                    let mut entry = AuditEntry::new("group_outbound_pending_approval", "escalated")
+                        .with_body_hash(&draft_reply);
+                    entry.group_id = Some(group_id.to_string());
+                    entry.thread_id = Some(thread_id.to_string());
+                    entry.approval_id = Some(record.approval_id.clone());
+                    entry.verdict = Some(verdict.as_str().to_string());
+                    entry.confidence = Some(confidence.as_str().to_string());
+                    entry.rule_refs = violated_rules;
+                    entry.latency_ms = Some(latency_ms);
+                    let _ = audit.record(&entry);
+                    let _ = journal.finish(
+                        operation_id,
+                        "accepted",
+                        Some(&json!({"outcome": "escalated", "approval_id": record.approval_id})),
+                    );
+                    ack_single(mailbox, msg_id);
+                    report.escalated += 1;
+                    Ok(())
+                }
+                OutboundDecision::AskOwner {
+                    verdict,
+                    confidence,
+                    violated_rules,
+                    reason_ja,
+                    latency_ms,
+                } => {
+                    let can_auto = verdict == JudgeVerdict::Allow
+                        && confidence == JudgeConfidence::High
+                        && group_cfg.autonomy != AutonomyMode::AlwaysAsk;
+                    let own_pub = mailbox
+                        .identity_gate()
+                        .map(|g| g.public_key().to_string())
+                        .unwrap_or_default();
+
+                    if can_auto
+                        && let Some(gate) = mailbox.identity_gate()
+                        && let Ok(manifest) = gate.group_store().load(group_id)
+                        && !manifest.paused
+                        && !manifest.archived
+                        && let GuardDecision::Allow { auto_rounds } = group_guard
+                            .check_and_record_bot_round(
+                                group_id,
+                                thread_id,
+                                &own_pub,
+                                Some(&draft_reply),
+                                group_cfg,
+                            )?
+                    {
+                        let next_seq = group_history.next_turn_seq(group_id, thread_id)?;
+                        let idem = format!("waa-grp-reply-{logical_msg_id}");
+                        let fanout = mailbox.send_group_message(
+                            &manifest,
+                            thread_id,
+                            next_seq,
+                            &draft_reply,
+                            Some(logical_msg_id),
+                            true,
+                            &idem,
+                        )?;
+                        if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
+                            let _ = journal.finish(operation_id, "unknown", None);
+                            return Err(OrcaError::fatal(format!(
+                                "Group auto-reply delivery failed for all {} recipient(s)",
+                                fanout.failed.len()
+                            )));
+                        }
                         group_history.record(&GroupHistoryEntry {
                             group_id: group_id.to_string(),
                             thread_id: thread_id.to_string(),
@@ -1825,7 +2027,7 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                             judge_verdict: verdict.as_str().to_string(),
                             judge_confidence: confidence.as_str().to_string(),
                             judge_reason_ja: reason_ja.clone(),
-                            violated_rules: Vec::new(),
+                            violated_rules: violated_rules.clone(),
                         },
                         Some(group_id),
                         Some(thread_id),
@@ -1846,7 +2048,10 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                         judge_verdict: verdict.as_str().to_string(),
                         judge_reason_ja: reason_ja,
                     };
-                    escalator.escalate(&esc).await?;
+                    if let Err(err) = escalator.escalate(&esc).await {
+                        let _ = journal.finish(operation_id, "unknown", None);
+                        return Err(err);
+                    }
                     let mut entry = AuditEntry::new("group_outbound_pending_approval", "escalated")
                         .with_body_hash(&draft_reply);
                     entry.group_id = Some(group_id.to_string());
@@ -1854,6 +2059,7 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                     entry.approval_id = Some(record.approval_id.clone());
                     entry.verdict = Some(verdict.as_str().to_string());
                     entry.confidence = Some(confidence.as_str().to_string());
+                    entry.rule_refs = violated_rules;
                     entry.latency_ms = Some(latency_ms);
                     let _ = audit.record(&entry);
                     let _ = journal.finish(
@@ -1873,42 +2079,36 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
             sanitized_task_brief,
             safe_summary,
         } => {
-            let own_pub = mailbox
-                .identity_gate()
-                .map(|g| g.public_key().to_string())
-                .unwrap_or_default();
-            let round_guard = group_guard
-                .check_and_record_bot_round(group_id, thread_id, &own_pub, None, group_cfg)?;
-            let auto_rounds = match round_guard {
-                GuardDecision::Allow { auto_rounds } => auto_rounds,
-                other => {
-                    let esc = EscalationPayload {
-                        schema: ESCALATION_SCHEMA.to_string(),
-                        approval_id: format!("grd_{}", &Uuid::new_v4().simple().to_string()[..12]),
-                        sender_owner_id: sender_owner_id.to_string(),
-                        sender_label: format!("{sender_label} (group:{group_id})"),
-                        tier: "project_collab".to_string(),
-                        action: "WORKER_GUARD_STOP".to_string(),
-                        safe_summary: format!(
-                            "Worker dispatch stopped by group guard ({other:?}) for {group_id}/{thread_id}."
-                        ),
-                        draft_preview: None,
-                        judge_verdict: "ASK_OWNER".to_string(),
-                        judge_reason_ja: "グループ暴走防止ガードによりワーカー起動を停止しました。"
-                            .to_string(),
-                    };
-                    let _ = escalator.escalate(&esc).await;
-                    let _ = journal.finish(
-                        operation_id,
-                        "accepted",
-                        Some(&json!({"outcome": "worker_guard_stopped"})),
-                    );
-                    ack_single(mailbox, msg_id);
-                    report.escalated += 1;
-                    return Ok(());
-                }
-            };
+            // Re-verify against the latest on-disk manifest before reserving/dispatching a worker
+            // so a member revoked or group paused by a later manifest_sync in the same batch is never dispatched.
+            if let Some(gate) = mailbox.identity_gate()
+                && let Ok(current_manifest) = gate.group_store().load(group_id)
+                && (current_manifest.paused
+                    || current_manifest.archived
+                    || current_manifest.is_revoked(peer_pubkey)
+                    || current_manifest.find_member(peer_pubkey).is_none())
+            {
+                let mut entry = AuditEntry::new(
+                    "group_worker_blocked_manifest_changed",
+                    "blocked_sender_revoked_or_paused",
+                )
+                .with_body_hash(body);
+                entry.group_id = Some(group_id.to_string());
+                entry.thread_id = Some(thread_id.to_string());
+                entry.peer_pubkey = Some(peer_pubkey.to_string());
+                let _ = audit.record(&entry);
+                let _ = journal.finish(
+                    operation_id,
+                    "accepted",
+                    Some(&json!({"outcome": "blocked_manifest_changed"})),
+                );
+                ack_single(mailbox, msg_id);
+                report.blocked_or_denied += 1;
+                return Ok(());
+            }
 
+            // Reserve worker slot BEFORE incrementing `auto_rounds` so a concurrency/hourly limit
+            // denial never burns a thread auto-round.
             let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..12]);
             let slot = group_guard.try_reserve_worker_slot_at(
                 &job_id,
@@ -1938,7 +2138,10 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                         "ワーカー上限到達（{reason}）のためオーナー確認とします。"
                     ),
                 };
-                let _ = escalator.escalate(&esc).await;
+                if let Err(err) = escalator.escalate(&esc).await {
+                    let _ = journal.finish(operation_id, "unknown", None);
+                    return Err(err);
+                }
                 let mut entry =
                     AuditEntry::new("group_worker_rate_limited", "escalated").with_body_hash(body);
                 entry.group_id = Some(group_id.to_string());
@@ -1954,6 +2157,46 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
                 report.escalated += 1;
                 return Ok(());
             }
+
+            let own_pub = mailbox
+                .identity_gate()
+                .map(|g| g.public_key().to_string())
+                .unwrap_or_default();
+            let round_guard = group_guard
+                .check_and_record_bot_round(group_id, thread_id, &own_pub, None, group_cfg)?;
+            let auto_rounds = match round_guard {
+                GuardDecision::Allow { auto_rounds } => auto_rounds,
+                other => {
+                    let _ = group_guard.complete_worker_run(&job_id, "cancelled_guard", false);
+                    let esc = EscalationPayload {
+                        schema: ESCALATION_SCHEMA.to_string(),
+                        approval_id: format!("grd_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                        sender_owner_id: sender_owner_id.to_string(),
+                        sender_label: format!("{sender_label} (group:{group_id})"),
+                        tier: "project_collab".to_string(),
+                        action: "WORKER_GUARD_STOP".to_string(),
+                        safe_summary: format!(
+                            "Worker dispatch stopped by group guard ({other:?}) for {group_id}/{thread_id}."
+                        ),
+                        draft_preview: None,
+                        judge_verdict: "ASK_OWNER".to_string(),
+                        judge_reason_ja: "グループ暴走防止ガードによりワーカー起動を停止しました。"
+                            .to_string(),
+                    };
+                    if let Err(err) = escalator.escalate(&esc).await {
+                        let _ = journal.finish(operation_id, "unknown", None);
+                        return Err(err);
+                    }
+                    let _ = journal.finish(
+                        operation_id,
+                        "accepted",
+                        Some(&json!({"outcome": "worker_guard_stopped"})),
+                    );
+                    ack_single(mailbox, msg_id);
+                    report.escalated += 1;
+                    return Ok(());
+                }
+            };
 
             let payload = ProjectWorkerPayload {
                 schema: PROJECT_WORKER_SCHEMA.to_string(),
@@ -2039,7 +2282,7 @@ pub async fn run_daemon(
     let policy = PolicyConfig::load(policy_path)?;
     let driver = build_driver_from_policy(&policy)?;
     let escalator = build_escalator(&policy)?;
-    let worker_dispatcher = build_worker_dispatcher(&policy)?;
+    let _ = build_worker_dispatcher(&policy)?;
     let audit = AuditLog::open(&policy.audit_log_path())?;
     let mut outbox = OutboxStore::open(&policy.outbox_db_path())?;
     let mut rate_limiter = RateLimiter::open(&policy.rate_limit_db_path())?;
@@ -2065,6 +2308,7 @@ pub async fn run_daemon(
             loop {
                 // Reload policy.toml on each poll cycle so owner revocations/edits take effect immediately.
                 let fresh_policy = PolicyConfig::load(policy_path)?;
+                let fresh_worker_dispatcher = build_worker_dispatcher(&fresh_policy)?;
                 daemon_poll_once_with_collab(
                     &mailbox,
                     &fresh_policy,
@@ -2077,7 +2321,7 @@ pub async fn run_daemon(
                     &mut group_history,
                     &audit,
                     escalator.as_ref(),
-                    worker_dispatcher.as_ref(),
+                    fresh_worker_dispatcher.as_ref(),
                 )
                 .await?;
                 delay = ORCA_RETRY_INITIAL;
@@ -2717,6 +2961,27 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
                                     .map_err(|e| e.to_string())?
                                 {
                                     GuardDecision::Allow { auto_rounds } => {
+                                        // Re-verify manifest after Judge completes so members revoked
+                                        // during Judge latency are never sent the message!
+                                        let latest_manifest = gate
+                                            .group_store()
+                                            .load(group_id)
+                                            .map_err(|e| e.to_string())?;
+                                        if latest_manifest.archived || latest_manifest.paused {
+                                            return Err(
+                                                "Group was paused or archived during evaluation; nothing sent"
+                                                    .to_string(),
+                                            );
+                                        }
+                                        if latest_manifest.group_epoch != manifest.group_epoch
+                                            || latest_manifest.active_participants()
+                                                != manifest.active_participants()
+                                        {
+                                            return Err(
+                                                "Group membership changed during Judge evaluation; retry with current roster"
+                                                    .to_string(),
+                                            );
+                                        }
                                         let mut gh_lock = gh
                                             .lock()
                                             .map_err(|_| "Group history lock poisoned".to_string())?;
@@ -2725,7 +2990,7 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
                                             .map_err(|e| e.to_string())?;
                                         let fanout = mb
                                             .send_group_message(
-                                                &manifest,
+                                                &latest_manifest,
                                                 thread_id,
                                                 next_seq,
                                                 message,
@@ -2734,6 +2999,12 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
                                                 idempotency_key,
                                             )
                                             .map_err(|e| e.to_string())?;
+                                        if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
+                                            return Err(
+                                                "Failed delivering group post to all recipients"
+                                                    .to_string(),
+                                            );
+                                        }
                                         let _ = gh_lock.record(&GroupHistoryEntry {
                                             group_id: group_id.to_string(),
                                             thread_id: thread_id.to_string(),
@@ -2961,79 +3232,101 @@ where
         }));
     }
 
+    // Atomically claim `pending_approval -> sending` AFTER confirmation and BEFORE dispatch
+    // so an item superseded by an owner post while the prompt was open is NEVER sent!
+    outbox.claim_for_sending(approval_id)?;
+
     let idem_key = if record.idempotency_key.is_empty() {
         format!("waa-orca-apr-{}", Uuid::new_v4().simple())
     } else {
         record.idempotency_key.clone()
     };
 
-    let sent_ids: Vec<String> = if let Some(ref gid) = record.group_id {
-        let gate = mailbox
-            .identity_gate()
-            .ok_or_else(|| OrcaError::fatal("Signed identity required to approve group post"))?;
-        let manifest = gate
-            .group_store()
-            .load(gid)
-            .map_err(|e| OrcaError::fatal(e.to_string()))?;
-        let tid = record
-            .thread_id
-            .clone()
-            .unwrap_or_else(|| format!("thr_{}", &Uuid::new_v4().simple().to_string()[..12]));
-        let mut history = GroupHistoryStore::open(&policy.group_history_db_path())?;
-        let next_seq = history.next_turn_seq(gid, &tid)?;
-        let fanout = mailbox.send_group_message(
-            &manifest,
-            &tid,
-            next_seq,
-            final_body,
-            record.reply_to.as_deref(),
-            record.wake,
-            &idem_key,
-        )?;
-        let _ = history.record(&GroupHistoryEntry {
-            group_id: gid.clone(),
-            thread_id: tid,
-            turn_seq: next_seq,
-            logical_msg_id: fanout.logical_msg_id.clone(),
-            group_epoch: manifest.group_epoch,
-            sender_pubkey: gate.public_key().to_string(),
-            sender_address: mailbox.address_snapshot().unwrap_or_default(),
-            sender_role: "project_bot".to_string(),
-            sender_label: policy
-                .project_collab
-                .as_ref()
-                .map(|p| p.bot_name.clone())
-                .unwrap_or_else(|| "approved".to_string()),
-            kind: "message".to_string(),
-            reply_to: record.reply_to.clone(),
-            wake: record.wake,
-            body: final_body.to_string(),
-            recorded_at: utc_now_iso8601(),
-        });
-        fanout
-            .delivered
-            .into_iter()
-            .flat_map(|d| d.message_ids)
-            .collect()
+    let send_res: Result<Vec<String>, OrcaError> = if let Some(ref gid) = record.group_id {
+        (|| -> Result<Vec<String>, OrcaError> {
+            let gate = mailbox.identity_gate().ok_or_else(|| {
+                OrcaError::fatal("Signed identity required to approve group post")
+            })?;
+            let manifest = gate
+                .group_store()
+                .load(gid)
+                .map_err(|e| OrcaError::fatal(e.to_string()))?;
+            let tid = record
+                .thread_id
+                .clone()
+                .unwrap_or_else(|| format!("thr_{}", &Uuid::new_v4().simple().to_string()[..12]));
+            let mut history = GroupHistoryStore::open(&policy.group_history_db_path())?;
+            let next_seq = history.next_turn_seq(gid, &tid)?;
+            let fanout = mailbox.send_group_message(
+                &manifest,
+                &tid,
+                next_seq,
+                final_body,
+                record.reply_to.as_deref(),
+                record.wake,
+                &idem_key,
+            )?;
+            if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
+                return Err(OrcaError::recoverable(
+                    "Failed delivering approved group message to all recipients",
+                ));
+            }
+            let _ = history.record(&GroupHistoryEntry {
+                group_id: gid.clone(),
+                thread_id: tid,
+                turn_seq: next_seq,
+                logical_msg_id: fanout.logical_msg_id.clone(),
+                group_epoch: manifest.group_epoch,
+                sender_pubkey: gate.public_key().to_string(),
+                sender_address: mailbox.address_snapshot().unwrap_or_default(),
+                sender_role: "project_bot".to_string(),
+                sender_label: policy
+                    .project_collab
+                    .as_ref()
+                    .map(|p| p.bot_name.clone())
+                    .unwrap_or_else(|| "approved".to_string()),
+                kind: "message".to_string(),
+                reply_to: record.reply_to.clone(),
+                wake: record.wake,
+                body: final_body.to_string(),
+                recorded_at: utc_now_iso8601(),
+            });
+            Ok(fanout
+                .delivered
+                .into_iter()
+                .flat_map(|d| d.message_ids)
+                .collect())
+        })()
     } else {
-        let mut send_args = Map::new();
-        send_args.insert("to".into(), Value::from(record.recipient.as_str()));
-        send_args.insert("message".into(), Value::from(final_body));
-        send_args.insert("idempotency_key".into(), Value::from(idem_key));
-        if let Some(ref rt_id) = record.reply_to {
-            send_args.insert("reply_to".into(), Value::from(rt_id.as_str()));
-        }
-        send_args.insert("wake".into(), Value::Bool(record.wake));
+        (|| -> Result<Vec<String>, OrcaError> {
+            let mut send_args = Map::new();
+            send_args.insert("to".into(), Value::from(record.recipient.as_str()));
+            send_args.insert("message".into(), Value::from(final_body));
+            send_args.insert("idempotency_key".into(), Value::from(idem_key));
+            if let Some(ref rt_id) = record.reply_to {
+                send_args.insert("reply_to".into(), Value::from(rt_id.as_str()));
+            }
+            send_args.insert("wake".into(), Value::Bool(record.wake));
 
-        let sent = mailbox.call("send_message", &send_args)?;
-        sent.get("ids")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
+            let sent = mailbox.call("send_message", &send_args)?;
+            Ok(sent
+                .get("ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default())
+        })()
+    };
+
+    let sent_ids = match send_res {
+        Ok(ids) => ids,
+        Err(err) => {
+            let _ = outbox.revert_sending_to_pending(approval_id);
+            return Err(err);
+        }
     };
 
     outbox.mark_approved_sent(approval_id, &sent_ids)?;
@@ -3130,6 +3423,8 @@ pub fn run_reject(
     outbox.mark_rejected(approval_id, reason)?;
 
     let mut entry = AuditEntry::new("owner_rejected", "rejected");
+    entry.group_id = rec.group_id;
+    entry.thread_id = rec.thread_id;
     entry.peer_pubkey = Some(rec.peer_pubkey);
     entry.peer_label = Some(rec.peer_label);
     entry.tier = Some(rec.tier);

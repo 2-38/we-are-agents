@@ -18,8 +18,8 @@ use waa_core::{ReasonError, ReasonTransport};
 use waa_identity::{GroupMember, GroupRole, GroupSignParams, IdentityGate, initialize_identity};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
 use waa_policy::{
-    AuditLog, GroupGuardStore, GroupHistoryStore, LlmDriver, LlmDriverError, OutboxStatus,
-    OutboxStore, PolicyConfig, PolicyMode, RateLimiter, ThreadStatus,
+    AuditEntry, AuditLog, GroupGuardStore, GroupHistoryStore, LlmDriver, LlmDriverError,
+    OutboxStatus, OutboxStore, PolicyConfig, PolicyMode, RateLimiter, ThreadStatus,
 };
 
 struct MockLlm {
@@ -753,8 +753,22 @@ manifest_request_cooldown_secs = 1
     let fanout_sent = reason.take_sent();
     assert_eq!(fanout_sent.len(), 2); // owner + partner_bot (self skipped)
 
-    // 12. Audit filtering by `--group` and `--thread` returns scoped entries.
+    // 12. Audit filtering by `--group` and `--thread` returns only matching scoped entries.
+    let mut other_thread_entry = AuditEntry::new("group_other_thread", "recorded");
+    other_thread_entry.group_id = Some("grp_koujo".to_string());
+    other_thread_entry.thread_id = Some("thr_other".to_string());
+    audit.record(&other_thread_entry).unwrap();
+
+    let mut other_group_entry = AuditEntry::new("group_other_group", "recorded");
+    other_group_entry.group_id = Some("grp_other".to_string());
+    other_group_entry.thread_id = Some("thr_csv".to_string());
+    audit.record(&other_group_entry).unwrap();
+
     let filtered =
         run_audit_filtered(&policy_path, 50, Some("grp_koujo"), Some("thr_csv")).unwrap();
-    assert!(!filtered["entries"].as_array().unwrap().is_empty());
+    let entries = filtered["entries"].as_array().unwrap();
+    assert!(!entries.is_empty());
+    assert!(entries.iter().all(|e| {
+        e["group_id"].as_str() == Some("grp_koujo") && e["thread_id"].as_str() == Some("thr_csv")
+    }));
 }

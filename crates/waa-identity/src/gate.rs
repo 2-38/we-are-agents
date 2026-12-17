@@ -644,37 +644,39 @@ impl IdentityGate {
             ));
         }
         let store = self.group_store();
-        if store.manifest_path(group_id)?.exists() {
-            return Err(IdentityError::new("Group manifest already exists"));
-        }
+        store.with_exclusive_lock(|locked| {
+            if locked.manifest_path(group_id)?.exists() {
+                return Err(IdentityError::new("Group manifest already exists"));
+            }
 
-        let owner_member = GroupMember {
-            public_key: self.public_key.clone(),
-            address: mailbox_address(owner_address, None)?,
-            owner_id: own.owner_id,
-            owner_name: own.owner_name,
-            agent_name: own.agent_name,
-            role: GroupRole::Owner,
-            label: owner_label.map(ToString::to_string),
-        };
-        let mut manifest = GroupManifest {
-            version: GROUP_MANIFEST_VERSION,
-            network_id: registry.network_id,
-            group_id: group_id.to_string(),
-            name: name.to_string(),
-            group_epoch: 1,
-            prev_manifest_sha256: None,
-            paused: false,
-            archived: false,
-            created_by: self.public_key.clone(),
-            signed_by: self.public_key.clone(),
-            members: vec![owner_member],
-            revoked_pubkeys: Vec::new(),
-            manifest_signature: String::new(),
-        };
-        manifest.sign_with(&self.signing_key)?;
-        store.save(&manifest)?;
-        Ok(manifest)
+            let owner_member = GroupMember {
+                public_key: self.public_key.clone(),
+                address: mailbox_address(owner_address, None)?,
+                owner_id: own.owner_id,
+                owner_name: own.owner_name,
+                agent_name: own.agent_name,
+                role: GroupRole::Owner,
+                label: owner_label.map(ToString::to_string),
+            };
+            let mut manifest = GroupManifest {
+                version: GROUP_MANIFEST_VERSION,
+                network_id: registry.network_id,
+                group_id: group_id.to_string(),
+                name: name.to_string(),
+                group_epoch: 1,
+                prev_manifest_sha256: None,
+                paused: false,
+                archived: false,
+                created_by: self.public_key.clone(),
+                signed_by: self.public_key.clone(),
+                members: vec![owner_member],
+                revoked_pubkeys: Vec::new(),
+                manifest_signature: String::new(),
+            };
+            manifest.sign_with(&self.signing_key)?;
+            locked.save(&manifest)?;
+            Ok(manifest)
+        })
     }
 
     fn load_and_require_owner(&self, group_id: &str) -> Result<GroupManifest, IdentityError> {
@@ -701,6 +703,7 @@ impl IdentityGate {
         manifest.group_epoch = manifest
             .group_epoch
             .checked_add(1)
+            .filter(|&e| e <= i64::MAX as u64)
             .ok_or_else(|| IdentityError::new("group_epoch overflow"))?;
         manifest.prev_manifest_sha256 = Some(prev_sha256);
         manifest.sign_with(&self.signing_key)?;
@@ -714,29 +717,31 @@ impl IdentityGate {
         group_id: &str,
         mut member: GroupMember,
     ) -> Result<GroupManifest, IdentityError> {
-        let mut manifest = self.load_and_require_owner(group_id)?;
-        if manifest.archived {
-            return Err(IdentityError::new("Cannot modify an archived group"));
-        }
         member.address = mailbox_address(&member.address, None)?;
         member.validate()?;
-
-        let prev_sha = manifest.canonical_sha256()?;
-        // Remove from revoked_pubkeys if explicitly re-admitted by owner.
-        manifest.revoked_pubkeys.retain(|k| k != &member.public_key);
-        if let Some(existing) = manifest
-            .members
-            .iter_mut()
-            .find(|m| m.public_key == member.public_key)
-        {
-            *existing = member;
-        } else {
-            if manifest.members.len() >= MAX_GROUP_PARTICIPANTS {
-                return Err(IdentityError::new("Group cannot exceed 32 active members"));
+        self.group_store().with_exclusive_lock(|_| {
+            let mut manifest = self.load_and_require_owner(group_id)?;
+            if manifest.archived {
+                return Err(IdentityError::new("Cannot modify an archived group"));
             }
-            manifest.members.push(member);
-        }
-        self.advance_and_save_manifest(manifest, prev_sha)
+
+            let prev_sha = manifest.canonical_sha256()?;
+            // Remove from revoked_pubkeys if explicitly re-admitted by owner.
+            manifest.revoked_pubkeys.retain(|k| k != &member.public_key);
+            if let Some(existing) = manifest
+                .members
+                .iter_mut()
+                .find(|m| m.public_key == member.public_key)
+            {
+                *existing = member;
+            } else {
+                if manifest.members.len() >= MAX_GROUP_PARTICIPANTS {
+                    return Err(IdentityError::new("Group cannot exceed 32 active members"));
+                }
+                manifest.members.push(member);
+            }
+            self.advance_and_save_manifest(manifest, prev_sha)
+        })
     }
 
     /// Removes a member from the group (owner-only), adds them to `revoked_pubkeys`,
@@ -749,27 +754,29 @@ impl IdentityGate {
         if !is_lower_hex_64(pubkey) {
             return Err(IdentityError::new("Invalid member public_key"));
         }
-        let mut manifest = self.load_and_require_owner(group_id)?;
-        if manifest.archived {
-            return Err(IdentityError::new("Cannot modify an archived group"));
-        }
-        let prev_sha = manifest.canonical_sha256()?;
-        let pos = manifest
-            .members
-            .iter()
-            .position(|m| m.public_key == pubkey)
-            .ok_or_else(|| IdentityError::new("Member public_key not found in group"))?;
-        let removed = manifest.members.remove(pos);
-        if !manifest.members.iter().any(|m| m.role.is_owner()) {
-            return Err(IdentityError::new(
-                "Cannot remove the last remaining owner from a group",
-            ));
-        }
-        if !manifest.revoked_pubkeys.iter().any(|k| k == pubkey) {
-            manifest.revoked_pubkeys.push(pubkey.to_string());
-        }
-        let updated = self.advance_and_save_manifest(manifest, prev_sha)?;
-        Ok((updated, Some(removed)))
+        self.group_store().with_exclusive_lock(|_| {
+            let mut manifest = self.load_and_require_owner(group_id)?;
+            if manifest.archived {
+                return Err(IdentityError::new("Cannot modify an archived group"));
+            }
+            let prev_sha = manifest.canonical_sha256()?;
+            let pos = manifest
+                .members
+                .iter()
+                .position(|m| m.public_key == pubkey)
+                .ok_or_else(|| IdentityError::new("Member public_key not found in group"))?;
+            let removed = manifest.members.remove(pos);
+            if !manifest.members.iter().any(|m| m.role.is_owner()) {
+                return Err(IdentityError::new(
+                    "Cannot remove the last remaining owner from a group",
+                ));
+            }
+            if !manifest.revoked_pubkeys.iter().any(|k| k == pubkey) {
+                manifest.revoked_pubkeys.push(pubkey.to_string());
+            }
+            let updated = self.advance_and_save_manifest(manifest, prev_sha)?;
+            Ok((updated, Some(removed)))
+        })
     }
 
     /// Changes an existing member's role (owner-only), bumps epoch, chains hash, signs & saves.
@@ -779,23 +786,25 @@ impl IdentityGate {
         pubkey: &str,
         role: GroupRole,
     ) -> Result<GroupManifest, IdentityError> {
-        let mut manifest = self.load_and_require_owner(group_id)?;
-        if manifest.archived {
-            return Err(IdentityError::new("Cannot modify an archived group"));
-        }
-        let prev_sha = manifest.canonical_sha256()?;
-        let member = manifest
-            .members
-            .iter_mut()
-            .find(|m| m.public_key == pubkey)
-            .ok_or_else(|| IdentityError::new("Member public_key not found in group"))?;
-        member.role = role;
-        if !manifest.members.iter().any(|m| m.role.is_owner()) {
-            return Err(IdentityError::new(
-                "Group must retain at least one owner member",
-            ));
-        }
-        self.advance_and_save_manifest(manifest, prev_sha)
+        self.group_store().with_exclusive_lock(|_| {
+            let mut manifest = self.load_and_require_owner(group_id)?;
+            if manifest.archived {
+                return Err(IdentityError::new("Cannot modify an archived group"));
+            }
+            let prev_sha = manifest.canonical_sha256()?;
+            let member = manifest
+                .members
+                .iter_mut()
+                .find(|m| m.public_key == pubkey)
+                .ok_or_else(|| IdentityError::new("Member public_key not found in group"))?;
+            member.role = role;
+            if !manifest.members.iter().any(|m| m.role.is_owner()) {
+                return Err(IdentityError::new(
+                    "Group must retain at least one owner member",
+                ));
+            }
+            self.advance_and_save_manifest(manifest, prev_sha)
+        })
     }
 
     /// Updates group-wide paused flag (owner-only), bumps epoch, chains hash, signs & saves.
@@ -804,10 +813,12 @@ impl IdentityGate {
         group_id: &str,
         paused: bool,
     ) -> Result<GroupManifest, IdentityError> {
-        let mut manifest = self.load_and_require_owner(group_id)?;
-        let prev_sha = manifest.canonical_sha256()?;
-        manifest.paused = paused;
-        self.advance_and_save_manifest(manifest, prev_sha)
+        self.group_store().with_exclusive_lock(|_| {
+            let mut manifest = self.load_and_require_owner(group_id)?;
+            let prev_sha = manifest.canonical_sha256()?;
+            manifest.paused = paused;
+            self.advance_and_save_manifest(manifest, prev_sha)
+        })
     }
 
     /// Archives a group (owner-only), bumps epoch, chains hash, signs & saves.
@@ -816,10 +827,12 @@ impl IdentityGate {
         group_id: &str,
         archived: bool,
     ) -> Result<GroupManifest, IdentityError> {
-        let mut manifest = self.load_and_require_owner(group_id)?;
-        let prev_sha = manifest.canonical_sha256()?;
-        manifest.archived = archived;
-        self.advance_and_save_manifest(manifest, prev_sha)
+        self.group_store().with_exclusive_lock(|_| {
+            let mut manifest = self.load_and_require_owner(group_id)?;
+            let prev_sha = manifest.canonical_sha256()?;
+            manifest.archived = archived;
+            self.advance_and_save_manifest(manifest, prev_sha)
+        })
     }
 
     /// Imports an owner-signed `GroupManifest` file after verifying signature, `network_id`,
@@ -846,30 +859,31 @@ impl IdentityGate {
                 "Group manifest is not signed by expected-owner with role=owner",
             ));
         }
-        let store = self.group_store();
-        if let Some(local) = store.load_optional(&incoming.group_id)? {
-            match validate_manifest_update_with_chain(&local, &incoming, &[]) {
-                ManifestSyncOutcome::Applied { .. }
-                | ManifestSyncOutcome::AlreadyCurrent { .. } => {}
-                ManifestSyncOutcome::EpochRollback { .. } => {
-                    return Err(IdentityError::new(
-                        "Refused group import: incoming epoch is older than local manifest",
-                    ));
-                }
-                ManifestSyncOutcome::Equivocation { .. } => {
-                    return Err(IdentityError::new(
-                        "Refused group import: manifest equivocation detected at same epoch or broken hash chain",
-                    ));
-                }
-                ManifestSyncOutcome::Rejected { reason } => {
-                    return Err(IdentityError::new(format!(
-                        "Refused group import: {reason}"
-                    )));
+        self.group_store().with_exclusive_lock(|store| {
+            if let Some(local) = store.load_optional(&incoming.group_id)? {
+                match validate_manifest_update_with_chain(&local, &incoming, &[]) {
+                    ManifestSyncOutcome::Applied { .. }
+                    | ManifestSyncOutcome::AlreadyCurrent { .. } => {}
+                    ManifestSyncOutcome::EpochRollback { .. } => {
+                        return Err(IdentityError::new(
+                            "Refused group import: incoming epoch is older than local manifest",
+                        ));
+                    }
+                    ManifestSyncOutcome::Equivocation { .. } => {
+                        return Err(IdentityError::new(
+                            "Refused group import: manifest equivocation detected at same epoch or broken hash chain",
+                        ));
+                    }
+                    ManifestSyncOutcome::Rejected { reason } => {
+                        return Err(IdentityError::new(format!(
+                            "Refused group import: {reason}"
+                        )));
+                    }
                 }
             }
-        }
-        store.save(&incoming)?;
-        Ok(incoming)
+            store.save(&incoming)?;
+            Ok(incoming)
+        })
     }
 
     /// Exports an existing local `GroupManifest` to `output_path` (`0600`).
@@ -892,17 +906,18 @@ impl IdentityGate {
         incoming: &GroupManifest,
         chain: &[GroupManifest],
     ) -> Result<ManifestSyncOutcome, IdentityError> {
-        let store = self.group_store();
-        let Some(local) = store.load_optional(&incoming.group_id)? else {
-            return Ok(ManifestSyncOutcome::Rejected {
-                reason: "unknown_group",
-            });
-        };
-        let outcome = validate_manifest_update_with_chain(&local, incoming, chain);
-        if matches!(outcome, ManifestSyncOutcome::Applied { .. }) {
-            store.save(incoming)?;
-        }
-        Ok(outcome)
+        self.group_store().with_exclusive_lock(|store| {
+            let Some(local) = store.load_optional(&incoming.group_id)? else {
+                return Ok(ManifestSyncOutcome::Rejected {
+                    reason: "unknown_group",
+                });
+            };
+            let outcome = validate_manifest_update_with_chain(&local, incoming, chain);
+            if matches!(outcome, ManifestSyncOutcome::Applied { .. }) {
+                store.save(incoming)?;
+            }
+            Ok(outcome)
+        })
     }
 
     fn configuration(&self) -> Result<(Registry, RegisteredAgent, String), IdentityError> {
@@ -1013,6 +1028,8 @@ impl IdentityGate {
         if params.body.is_empty()
             || !is_valid_group_id(params.group_id)
             || params.group_epoch == 0
+            || params.group_epoch > i64::MAX as u64
+            || params.turn_seq > i64::MAX as u64
             || !is_valid_message_id(params.thread_id)
             || !matches!(params.kind, "message" | "control")
             || !is_valid_address(params.sender)
@@ -1255,6 +1272,7 @@ impl IdentityGate {
         message: &Map<String, Value>,
         matched_recipient: &str,
         registry: &Registry,
+        overlay_manifests: &BTreeMap<String, GroupManifest>,
     ) -> Result<VerifiedGroupMessage, Rejected> {
         let raw = message
             .get("body")
@@ -1301,7 +1319,7 @@ impl IdentityGate {
         let group_epoch = data
             .get("group_epoch")
             .and_then(Value::as_u64)
-            .filter(|&e| e >= 1)
+            .filter(|&e| e >= 1 && e <= i64::MAX as u64)
             .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let thread_id = data
             .get("thread_id")
@@ -1310,6 +1328,7 @@ impl IdentityGate {
         let turn_seq = data
             .get("turn_seq")
             .and_then(Value::as_u64)
+            .filter(|&s| s <= i64::MAX as u64)
             .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let kind = data
             .get("kind")
@@ -1422,21 +1441,29 @@ impl IdentityGate {
         }
 
         // Strict outer transport metadata check.
-        // Note: For group messages, outer `reply_to` is always null (logical `reply_to` lives inside signed payload).
+        // Outer `reply_to` must be null (standard fanout) or match signed `reply_to`.
         let outer_wake = match message.get("wake") {
             None => false,
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err(Rejected::simple("changed_metadata")),
         };
-        if outer_wake != wake {
+        let outer_reply_to = match message.get("reply_to") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err(Rejected::simple("changed_metadata")),
+        };
+        if outer_wake != wake || (outer_reply_to.is_some() && outer_reply_to != reply_to) {
             return Err(Rejected::simple("changed_metadata"));
         }
 
-        let local_manifest = self
-            .group_store()
-            .load_optional(group_id)
-            .map_err(|_| Rejected::simple("invalid_group_manifest"))?
-            .ok_or_else(|| Rejected::simple("unknown_group"))?;
+        let local_manifest = if let Some(cached) = overlay_manifests.get(group_id) {
+            cached.clone()
+        } else {
+            self.group_store()
+                .load_optional(group_id)
+                .map_err(|_| Rejected::simple("invalid_group_manifest"))?
+                .ok_or_else(|| Rejected::simple("unknown_group"))?
+        };
         if local_manifest.network_id != registry.network_id {
             return Err(Rejected::simple("unknown_network"));
         }
@@ -1465,6 +1492,11 @@ impl IdentityGate {
                             old_epoch,
                             new_epoch,
                         } => {
+                            if local_manifest.is_revoked(public_key)
+                                || manifest.is_revoked(public_key)
+                            {
+                                return Err(Rejected::simple("group_member_revoked"));
+                            }
                             // Sender of the transport envelope must be an active member of local or incoming manifest
                             // (owner directly broadcasting, or active peer relaying the owner-signed manifest).
                             let sender_member = manifest
@@ -1883,6 +1915,8 @@ impl IdentityGate {
         let (registry, own, policy) = self.configuration()?;
         let mut accepted: Vec<Value> = Vec::new();
         let mut quarantined: Vec<Value> = Vec::new();
+        let mut overlay_manifests: BTreeMap<String, GroupManifest> = BTreeMap::new();
+        let mut pending_manifests: Vec<GroupManifest> = Vec::new();
 
         let db = self.open_database()?;
         db.execute_batch("BEGIN IMMEDIATE")
@@ -1899,7 +1933,12 @@ impl IdentityGate {
 
                 let raw_body = msg_obj.get("body").and_then(Value::as_str).unwrap_or("");
                 if raw_body.starts_with(GROUP_PREFIX) {
-                    match self.verify_group_message(msg_obj, &matched_recipient, &registry) {
+                    match self.verify_group_message(
+                        msg_obj,
+                        &matched_recipient,
+                        &registry,
+                        &overlay_manifests,
+                    ) {
                         Ok(verified_grp) => {
                             let sender_key = verified_grp.item["verified_identity"]["public_key"]
                                 .as_str()
@@ -1962,11 +2001,14 @@ impl IdentityGate {
                             };
 
                             if admitted {
-                                // Apply owner-signed manifest_sync ONLY after passing replay admission!
-                                // Saving immediately allows subsequent messages in the same batch
-                                // (e.g. from newly added members at the new epoch) to verify cleanly.
+                                // Stage admitted manifest_sync in memory for subsequent messages in
+                                // this batch; persist to disk ONLY after SQLite COMMIT succeeds!
                                 if let Some(new_manifest) = verified_grp.pending_manifest_apply {
-                                    self.group_store().save(&new_manifest)?;
+                                    overlay_manifests.insert(
+                                        new_manifest.group_id.clone(),
+                                        new_manifest.clone(),
+                                    );
+                                    pending_manifests.push(new_manifest);
                                 }
                                 accepted.push(verified_grp.item);
                             } else {
@@ -2058,6 +2100,24 @@ impl IdentityGate {
                     return Err(IdentityError::new(
                         "Cannot use the private identity replay ledger",
                     ));
+                }
+                // Persist admitted manifest updates under exclusive flock ONLY after SQLite COMMIT succeeds!
+                if !pending_manifests.is_empty() {
+                    self.group_store().with_exclusive_lock(|store| {
+                        for m in &pending_manifests {
+                            let should_save = match store.load_optional(&m.group_id)? {
+                                Some(current) => matches!(
+                                    validate_manifest_update_with_chain(&current, m, &[]),
+                                    ManifestSyncOutcome::Applied { .. }
+                                ),
+                                None => false,
+                            };
+                            if should_save {
+                                store.save(m)?;
+                            }
+                        }
+                        Ok(())
+                    })?;
                 }
             }
             Err(err) => {

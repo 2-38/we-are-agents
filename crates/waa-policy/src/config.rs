@@ -966,6 +966,16 @@ impl PolicyConfig {
                     "groups.{gid}.loop_similarity_threshold must be between 0.0 and 1.0"
                 )));
             }
+            const MAX_GROUP_SECS: u64 = 86_400 * 365;
+            if grp.min_auto_reply_interval_secs > MAX_GROUP_SECS
+                || grp.loop_window_secs > MAX_GROUP_SECS
+                || grp.owner_cooldown_secs > MAX_GROUP_SECS
+                || grp.manifest_request_cooldown_secs > MAX_GROUP_SECS
+            {
+                return Err(PolicyError::config(format!(
+                    "groups.{gid} timing values must not exceed {MAX_GROUP_SECS} seconds"
+                )));
+            }
         }
 
         Ok(())
@@ -1143,7 +1153,13 @@ pub fn default_policy_toml(detected_drivers: &[String], bot_name: Option<&str>) 
         .join(", ");
 
     let bot_comment = bot_name
-        .map(|b| format!("# Target existing Orca Bot: {b}\n"))
+        .map(|b| {
+            let safe: String = b
+                .chars()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect();
+            format!("# Target existing Orca Bot: {safe}\n")
+        })
         .unwrap_or_default();
 
     format!(
@@ -1274,11 +1290,17 @@ pub fn default_project_collab_policy_toml(
         .join(", ");
 
     let bot_display = bot_name.unwrap_or("Project Collab Master");
+    let bot_comment_safe: String = bot_display
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    let bot_name_toml = toml::Value::String(bot_display.to_string()).to_string();
     let repo_display = allowed_repo.unwrap_or("ORG/PROJECT-REPO");
+    let repo_toml = toml::Value::String(repo_display.to_string()).to_string();
 
     format!(
         r#"# Owner-only WAA Orca Project-Collab policy file (mode 0600/0400, never writable by agents)
-# Target scoped project Orca Bot: {bot_display}
+# Target scoped project Orca Bot: {bot_comment_safe}
 schema = 1
 mode = "project_collab"
 
@@ -1321,8 +1343,8 @@ mode = "orca_needs_you"
 
 # === 4. Project-Collab Mode (Option A: Draft PR autonomous, 5-round stop, hard-blocked merges/prod/Jetson) ===
 [project_collab]
-bot_name = "{bot_display}"
-allowed_repos = ["{repo_display}"]
+bot_name = {bot_name_toml}
+allowed_repos = [{repo_toml}]
 branch_prefix = "waa-collab/"
 default_base_branch = "main"
 allowed_actions = [

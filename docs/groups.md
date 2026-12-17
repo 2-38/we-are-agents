@@ -126,7 +126,8 @@ waa orca audit --policy private/orca-koujo/policy.toml --group grp_koujo_system 
    waa network --relay https://relay.example.com --invite-file private/invite.txt -- join --as furuta
    waa network --relay https://relay.example.com -- daemon
    ```
-2. **署名鍵の作成（ボット鍵と人間オーナー鍵を分離）**:
+2. **署名台帳の配置と署名鍵の作成（ボット鍵と人間オーナー鍵を分離）**:
+   管理者から受け取った `team.json` を先に `private/team.json` へ配置し（同じ `network_id` を共有するため必須）、2 つの鍵を作成して公開情報のみ管理者へ共有します。
    ```sh
    waa identity init --directory private/furuta-bot \
      --owner-id furuta --owner-name "Furuta" --agent-name "Furuta / Orca" \
@@ -137,7 +138,7 @@ waa orca audit --policy private/orca-koujo/policy.toml --group grp_koujo_system 
    waa identity show --profile private/furuta-bot/profile.json
    waa identity show --profile private/furuta-owner/profile.json
    ```
-   公開情報のみを管理者へ共有し、管理者が `waa group add-member` で追加してエクスポートしたマニフェストを受け取ります。
+   管理者が本人確認のうえ両方の公開鍵を `team.json` の `agents` へ登録し、さらに `waa group add-member` でグループへ追加してエクスポートした更新版 `team.json` と `grp_koujo_system.json` を受け取り、`private/team.json` を更新します。
 3. **初回マニフェスト取り込みとボット起動**:
    ```sh
    waa orca init --directory private/orca-furuta --bot "Furuta Bot" --mode project_collab --repo TSUQREA/koujo-koujo

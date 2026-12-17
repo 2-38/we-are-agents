@@ -114,6 +114,10 @@ pub fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+fn secs_to_ms_saturated(secs: u64) -> i64 {
+    i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX)
+}
+
 /// Normalizes text for deterministic loop detection (lowercased, whitespace-collapsed).
 fn normalize_text(text: &str) -> String {
     text.split_whitespace()
@@ -513,12 +517,18 @@ impl GroupGuardStore {
         }
 
         // 5. Loop / ping-pong detection over hashed fingerprints (NEVER stores plaintext!).
+        // Query using the wider of `loop_window_secs` and the dedicated 120s rapid-burst window.
         let (norm_sha, shingles) = compute_text_fingerprints(body);
-        let loop_cutoff = now_ms - (cfg.loop_window_secs as i64 * 1000);
-        let recent = self.load_recent_hashes(group_id, thread_id, loop_cutoff)?;
+        let loop_cutoff = now_ms.saturating_sub(secs_to_ms_saturated(cfg.loop_window_secs));
+        let rapid_cutoff = now_ms.saturating_sub(RAPID_BOT_PINGPONG_WINDOW_MS);
+        let query_cutoff = loop_cutoff.min(rapid_cutoff);
+        let recent = self.load_recent_hashes(group_id, thread_id, query_cutoff)?;
 
         if sender_is_bot {
-            for (_, _, prev_sha, prev_shingles, _) in &recent {
+            for (_, _, prev_sha, prev_shingles, ts) in &recent {
+                if *ts < loop_cutoff {
+                    continue;
+                }
                 if *prev_sha == norm_sha {
                     st.status = ThreadStatus::PausedLoop;
                     self.save_thread_state(&st)?;
@@ -536,8 +546,7 @@ impl GroupGuardStore {
                 }
             }
 
-            // Detect >= 3 consecutive bot messages within 2 minutes.
-            let rapid_cutoff = now_ms - RAPID_BOT_PINGPONG_WINDOW_MS;
+            // Detect >= 3 consecutive bot messages within the independent 120s burst window.
             let recent_rapid_bots = recent
                 .iter()
                 .take_while(|(_, is_bot, _, _, ts)| *is_bot && *ts >= rapid_cutoff)
@@ -630,7 +639,8 @@ impl GroupGuardStore {
         }
         if let Some(last_ms) = st.last_bot_reply_ms
             && cfg.min_auto_reply_interval_secs > 0
-            && now_ms - last_ms < (cfg.min_auto_reply_interval_secs as i64 * 1000)
+            && now_ms.saturating_sub(last_ms)
+                < secs_to_ms_saturated(cfg.min_auto_reply_interval_secs)
         {
             return Ok(GuardDecision::CooldownActive {
                 reason: "min_auto_reply_interval_active".to_string(),
@@ -638,7 +648,7 @@ impl GroupGuardStore {
         }
         if let Some(text) = candidate_text {
             let (norm_sha, shingles) = compute_text_fingerprints(text);
-            let loop_cutoff = now_ms - (cfg.loop_window_secs as i64 * 1000);
+            let loop_cutoff = now_ms.saturating_sub(secs_to_ms_saturated(cfg.loop_window_secs));
             let recent = self.load_recent_hashes(group_id, thread_id, loop_cutoff)?;
             for (_, _, prev_sha, prev_shingles, _) in &recent {
                 if *prev_sha == norm_sha
@@ -684,8 +694,8 @@ impl GroupGuardStore {
         )
     }
 
-    /// Atomically checks concurrency, hourly worker rate limit, and per-thread Draft PR cap,
-    /// reserving a worker slot in `worker_runs`.
+    /// Atomically checks concurrency, hourly worker rate limit, and per-thread Draft PR cap
+    /// inside a single `BEGIN IMMEDIATE` transaction, reserving a worker slot in `worker_runs`.
     #[allow(clippy::too_many_arguments)]
     pub fn try_reserve_worker_slot_at(
         &mut self,
@@ -699,70 +709,102 @@ impl GroupGuardStore {
         worker_timeout_secs: u64,
         now_ms: i64,
     ) -> Result<WorkerSlotDecision, PolicyError> {
-        let stale_cutoff = now_ms - (worker_timeout_secs as i64 * 1000);
-        let hour_cutoff = now_ms - HOUR_MS;
-
-        // Reap timed-out running jobs first.
-        self.db
-            .execute(
-                "UPDATE worker_runs SET status = 'timed_out', finished_ms = ?1
-                 WHERE status = 'running' AND started_ms < ?2",
-                params![now_ms, stale_cutoff],
-            )
-            .map_err(|_| PolicyError::storage("Cannot reap timed-out worker runs"))?;
-
-        let running_count: i64 = self
-            .db
-            .query_row(
-                "SELECT COUNT(*) FROM worker_runs WHERE status = 'running'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| PolicyError::storage("Cannot query running worker count"))?;
-        if running_count >= i64::from(max_concurrent) {
-            return Ok(WorkerSlotDecision::Denied {
-                reason: "max_concurrent_workers_reached".to_string(),
-            });
-        }
-
-        let hourly_workers: i64 = self
-            .db
-            .query_row(
-                "SELECT COUNT(*) FROM group_rate_events WHERE group_id = ?1 AND kind = 'worker' AND ts_ms >= ?2",
-                params![group_id, hour_cutoff],
-                |r| r.get(0),
-            )
-            .map_err(|_| PolicyError::storage("Cannot query hourly worker count"))?;
-        if hourly_workers >= i64::from(max_per_hour) {
-            return Ok(WorkerSlotDecision::Denied {
-                reason: "max_workers_per_hour_exceeded".to_string(),
-            });
-        }
-
-        let thread_st = self.get_thread_state(group_id, thread_id)?;
-        if thread_st.draft_pr_count >= max_draft_prs_per_thread {
-            return Ok(WorkerSlotDecision::Denied {
-                reason: "max_draft_prs_per_thread_reached".to_string(),
-            });
-        }
+        let stale_cutoff = now_ms.saturating_sub(secs_to_ms_saturated(worker_timeout_secs));
+        let hour_cutoff = now_ms.saturating_sub(HOUR_MS);
 
         self.db
-            .execute(
-                "INSERT INTO worker_runs(job_id, group_id, thread_id, repo, status, started_ms, finished_ms)
-                 VALUES(?1, ?2, ?3, ?4, 'running', ?5, NULL)",
-                params![job_id, group_id, thread_id, repo, now_ms],
-            )
-            .map_err(|_| PolicyError::storage("Cannot reserve worker slot"))?;
-        self.db
-            .execute(
-                "INSERT INTO group_rate_events(group_id, kind, ts_ms) VALUES(?1, 'worker', ?2)",
-                params![group_id, now_ms],
-            )
-            .map_err(|_| PolicyError::storage("Cannot record worker rate event"))?;
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| PolicyError::storage("Cannot start worker slot transaction"))?;
 
-        Ok(WorkerSlotDecision::Reserved {
-            job_id: job_id.to_string(),
-        })
+        let tx_res = (|| -> Result<WorkerSlotDecision, PolicyError> {
+            // Reap timed-out running jobs first.
+            self.db
+                .execute(
+                    "UPDATE worker_runs SET status = 'timed_out', finished_ms = ?1
+                     WHERE status = 'running' AND started_ms < ?2",
+                    params![now_ms, stale_cutoff],
+                )
+                .map_err(|_| PolicyError::storage("Cannot reap timed-out worker runs"))?;
+
+            let running_count: i64 = self
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM worker_runs WHERE status = 'running'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| PolicyError::storage("Cannot query running worker count"))?;
+            if running_count >= i64::from(max_concurrent) {
+                return Ok(WorkerSlotDecision::Denied {
+                    reason: "max_concurrent_workers_reached".to_string(),
+                });
+            }
+
+            let hourly_workers: i64 = self
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM group_rate_events WHERE group_id = ?1 AND kind = 'worker' AND ts_ms >= ?2",
+                    params![group_id, hour_cutoff],
+                    |r| r.get(0),
+                )
+                .map_err(|_| PolicyError::storage("Cannot query hourly worker count"))?;
+            if hourly_workers >= i64::from(max_per_hour) {
+                return Ok(WorkerSlotDecision::Denied {
+                    reason: "max_workers_per_hour_exceeded".to_string(),
+                });
+            }
+
+            let thread_st = self.get_thread_state(group_id, thread_id)?;
+            let running_in_thread: i64 = self
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM worker_runs WHERE group_id = ?1 AND thread_id = ?2 AND status = 'running'",
+                    params![group_id, thread_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| PolicyError::storage("Cannot query running thread worker count"))?;
+            if i64::from(thread_st.draft_pr_count).saturating_add(running_in_thread)
+                >= i64::from(max_draft_prs_per_thread)
+            {
+                return Ok(WorkerSlotDecision::Denied {
+                    reason: "max_draft_prs_per_thread_reached".to_string(),
+                });
+            }
+
+            self.db
+                .execute(
+                    "INSERT INTO worker_runs(job_id, group_id, thread_id, repo, status, started_ms, finished_ms)
+                     VALUES(?1, ?2, ?3, ?4, 'running', ?5, NULL)",
+                    params![job_id, group_id, thread_id, repo, now_ms],
+                )
+                .map_err(|_| PolicyError::storage("Cannot reserve worker slot"))?;
+            self.db
+                .execute(
+                    "INSERT INTO group_rate_events(group_id, kind, ts_ms) VALUES(?1, 'worker', ?2)",
+                    params![group_id, now_ms],
+                )
+                .map_err(|_| PolicyError::storage("Cannot record worker rate event"))?;
+
+            Ok(WorkerSlotDecision::Reserved {
+                job_id: job_id.to_string(),
+            })
+        })();
+
+        match tx_res {
+            Ok(decision) => {
+                if self.db.execute_batch("COMMIT").is_err() {
+                    let _ = self.db.execute_batch("ROLLBACK");
+                    return Err(PolicyError::storage(
+                        "Cannot commit worker slot reservation",
+                    ));
+                }
+                Ok(decision)
+            }
+            Err(err) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
     }
 
     pub fn complete_worker_run(
@@ -803,7 +845,7 @@ impl GroupGuardStore {
         cooldown_secs: u64,
         now_ms: i64,
     ) -> Result<bool, PolicyError> {
-        let cutoff = now_ms - (cooldown_secs as i64 * 1000);
+        let cutoff = now_ms.saturating_sub(secs_to_ms_saturated(cooldown_secs));
         let recent: i64 = self
             .db
             .query_row(

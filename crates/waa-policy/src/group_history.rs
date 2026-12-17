@@ -141,13 +141,14 @@ impl GroupHistoryStore {
     }
 
     /// Lists recent verified messages for a group (optionally filtered to one thread),
-    /// ordered deterministically by `(turn_seq, logical_msg_id)`.
+    /// pushing `LIMIT` into SQL and returning chronological `(turn_seq, logical_msg_id)` order.
     pub fn list_messages(
         &self,
         group_id: &str,
         thread_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<GroupHistoryEntry>, PolicyError> {
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut entries = if let Some(tid) = thread_id {
             let mut stmt = self
                 .db
@@ -157,11 +158,12 @@ impl GroupHistoryStore {
                             kind, reply_to, wake, body, recorded_at
                      FROM group_messages
                      WHERE group_id = ?1 AND thread_id = ?2
-                     ORDER BY turn_seq ASC, logical_msg_id ASC",
+                     ORDER BY turn_seq DESC, logical_msg_id DESC
+                     LIMIT ?3",
                 )
                 .map_err(|_| PolicyError::storage("Cannot prepare group thread history query"))?;
             let rows = stmt
-                .query_map(params![group_id, tid], row_to_entry)
+                .query_map(params![group_id, tid, sql_limit], row_to_entry)
                 .map_err(|_| PolicyError::storage("Cannot query group thread history"))?;
             let mut out = Vec::new();
             for r in rows {
@@ -177,11 +179,12 @@ impl GroupHistoryStore {
                             kind, reply_to, wake, body, recorded_at
                      FROM group_messages
                      WHERE group_id = ?1
-                     ORDER BY recorded_at ASC, turn_seq ASC, logical_msg_id ASC",
+                     ORDER BY recorded_at DESC, turn_seq DESC, logical_msg_id DESC
+                     LIMIT ?2",
                 )
                 .map_err(|_| PolicyError::storage("Cannot prepare group history query"))?;
             let rows = stmt
-                .query_map(params![group_id], row_to_entry)
+                .query_map(params![group_id, sql_limit], row_to_entry)
                 .map_err(|_| PolicyError::storage("Cannot query group history"))?;
             let mut out = Vec::new();
             for r in rows {
@@ -190,12 +193,8 @@ impl GroupHistoryStore {
             out
         };
 
-        if entries.len() > limit {
-            let start = entries.len() - limit;
-            Ok(entries.split_off(start))
-        } else {
-            Ok(entries)
-        }
+        entries.reverse();
+        Ok(entries)
     }
 }
 

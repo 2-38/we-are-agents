@@ -56,7 +56,19 @@ fn resolve_gate_and_binding(
         None => None,
     };
     let profile_path = match (profile, binding.as_ref().and_then(|b| b.identity.as_ref())) {
-        (Some(p), _) => p.to_path_buf(),
+        (Some(p), Some(b_id)) => {
+            // Ensure --profile and --binding use the exact same signing key so local
+            // manifest signing and network fanout never diverge.
+            let p_gate = IdentityGate::from_file(p)?;
+            let b_gate = IdentityGate::from_file(b_id)?;
+            if p_gate.public_key() != b_gate.public_key() {
+                return Err(GroupCliError::new(
+                    "--profile and --binding specify different signing identities; use matching keys",
+                ));
+            }
+            p.to_path_buf()
+        }
+        (Some(p), None) => p.to_path_buf(),
         (None, Some(id)) => id.clone(),
         (None, None) => {
             return Err(GroupCliError::new(
@@ -338,6 +350,11 @@ pub fn run_pause(
     session: &str,
 ) -> Result<Value, GroupCliError> {
     let (gate, binding) = resolve_gate_and_binding(profile, binding_path, groups_dir)?;
+    if thread_id.is_some() && binding.is_none() {
+        return Err(GroupCliError::new(
+            "--binding is required when pausing a specific --thread (to broadcast signed pause control)",
+        ));
+    }
     let manifest = if thread_id.is_none() {
         gate.set_group_paused(group_id, true)?
     } else {
@@ -401,6 +418,11 @@ pub fn run_resume(
     session: &str,
 ) -> Result<Value, GroupCliError> {
     let (gate, binding) = resolve_gate_and_binding(profile, binding_path, groups_dir)?;
+    if thread_id.is_some() && binding.is_none() {
+        return Err(GroupCliError::new(
+            "--binding is required when resuming a specific --thread (to broadcast signed resume control)",
+        ));
+    }
     let manifest = if thread_id.is_none() {
         gate.set_group_paused(group_id, false)?
     } else {
@@ -510,6 +532,13 @@ pub fn run_post(
         &idem,
     )?;
 
+    if fanout.delivered.is_empty() && !fanout.failed.is_empty() {
+        return Err(GroupCliError::new(format!(
+            "Failed delivering group post to all {} recipients",
+            fanout.failed.len()
+        )));
+    }
+
     history.record(&GroupHistoryEntry {
         group_id: manifest.group_id.clone(),
         thread_id: resolved_thread.clone(),
@@ -527,8 +556,10 @@ pub fn run_post(
         recorded_at: utc_now_iso8601(),
     })?;
 
+    let partial_failure = !fanout.failed.is_empty();
     Ok(json!({
-        "ok": true,
+        "ok": !partial_failure,
+        "partial_failure": partial_failure,
         "fanout": fanout,
     }))
 }

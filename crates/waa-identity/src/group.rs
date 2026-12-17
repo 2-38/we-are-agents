@@ -34,17 +34,21 @@ pub fn is_valid_group_id(value: &str) -> bool {
             .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
-/// Validates that a member address is an explicit Reason mailbox address (no wildcards).
+/// Validates that a member address is an explicit Reason mailbox address (no wildcards, no empty machine).
 pub fn is_explicit_member_address(address: &str) -> bool {
     if !is_valid_address(address) {
         return false;
     }
     let base = address.rsplit_once('@').map(|(b, _)| b).unwrap_or(address);
-    !(base.is_empty()
+    if base.is_empty()
         || base == "*"
         || base.starts_with("repo:")
         || base.ends_with("/*")
-        || address.contains('*'))
+        || address.contains('*')
+    {
+        return false;
+    }
+    mailbox_address(address, None).is_ok()
 }
 
 /// Cryptographically bound role of a member inside a `GroupManifest`.
@@ -216,8 +220,10 @@ impl GroupManifest {
         if !is_valid_label(&self.name) {
             return Err(IdentityError::new("Invalid group name"));
         }
-        if self.group_epoch == 0 {
-            return Err(IdentityError::new("group_epoch must be >= 1"));
+        if self.group_epoch == 0 || self.group_epoch > i64::MAX as u64 {
+            return Err(IdentityError::new(
+                "group_epoch must be between 1 and i64::MAX",
+            ));
         }
         if self.group_epoch == 1 {
             if self.prev_manifest_sha256.is_some() {
@@ -734,6 +740,47 @@ impl GroupStore {
         atomic_write(&path, &bytes, 0o600)
             .map_err(|_| IdentityError::new("Cannot save group manifest"))?;
         Ok(path)
+    }
+
+    /// Acquires an exclusive advisory flock (`<groups_dir>/.manifest.lock`) for the duration
+    /// of `f`, serializing concurrent manifest read-modify-write operations across processes.
+    pub fn with_exclusive_lock<T, F>(&self, f: F) -> Result<T, IdentityError>
+    where
+        F: FnOnce(&Self) -> Result<T, IdentityError>,
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)
+            .map_err(|_| IdentityError::new("Cannot create groups directory"))?;
+        let lock_path = self.dir.join(".manifest.lock");
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(|_| IdentityError::new("Cannot open group manifest lock file"))?;
+        // SAFETY: lock_file owns a valid open file descriptor for the duration of this scope.
+        loop {
+            let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+            if rc == 0 {
+                break;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return Err(IdentityError::new("Cannot lock group manifest directory"));
+            }
+        }
+        let result = f(self);
+        // SAFETY: lock_file is still open and locked by us.
+        unsafe {
+            let _ = libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN);
+        }
+        result
     }
 
     pub fn list(&self) -> Result<Vec<GroupManifest>, IdentityError> {

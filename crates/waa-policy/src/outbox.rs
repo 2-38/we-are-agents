@@ -14,6 +14,7 @@ use crate::error::PolicyError;
 #[serde(rename_all = "snake_case")]
 pub enum OutboxStatus {
     PendingApproval,
+    Sending,
     ApprovedSent,
     Rejected,
     Expired,
@@ -24,6 +25,7 @@ impl OutboxStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::PendingApproval => "pending_approval",
+            Self::Sending => "sending",
             Self::ApprovedSent => "approved_sent",
             Self::Rejected => "rejected",
             Self::Expired => "expired",
@@ -34,6 +36,7 @@ impl OutboxStatus {
     fn parse(raw: &str) -> Self {
         match raw {
             "pending_approval" => Self::PendingApproval,
+            "sending" => Self::Sending,
             "approved_sent" => Self::ApprovedSent,
             "rejected" => Self::Rejected,
             "superseded" => Self::Superseded,
@@ -146,9 +149,29 @@ impl OutboxStore {
         )
         .map_err(|_| PolicyError::storage("Cannot initialize outbox schema"))?;
 
-        // Non-destructive v0.3.0 -> v0.4.0 migration for existing outbox.sqlite3 files.
-        ensure_column(&db, "outbox", "group_id", "TEXT")?;
-        ensure_column(&db, "outbox", "thread_id", "TEXT")?;
+        // Non-destructive v0.3.0 -> v0.4.0 migration serialized inside BEGIN IMMEDIATE so
+        // concurrent daemon/CLI opens never race with `duplicate column name`.
+        db.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| PolicyError::storage("Cannot start outbox schema migration"))?;
+        let mig_res = (|| -> Result<(), PolicyError> {
+            ensure_column(&db, "outbox", "group_id", "TEXT")?;
+            ensure_column(&db, "outbox", "thread_id", "TEXT")?;
+            Ok(())
+        })();
+        match mig_res {
+            Ok(()) => {
+                if db.execute_batch("COMMIT").is_err() {
+                    let _ = db.execute_batch("ROLLBACK");
+                    return Err(PolicyError::storage(
+                        "Cannot commit outbox schema migration",
+                    ));
+                }
+            }
+            Err(err) => {
+                let _ = db.execute_batch("ROLLBACK");
+                return Err(err);
+            }
+        }
 
         Ok(Self {
             path: path.to_path_buf(),
@@ -267,6 +290,51 @@ impl OutboxStore {
         Ok(out)
     }
 
+    /// Atomically claims a `pending_approval` item (`pending_approval -> sending`) right
+    /// before network dispatch so an item superseded while the TTY prompt was open is never sent.
+    pub fn claim_for_sending(&mut self, approval_id: &str) -> Result<(), PolicyError> {
+        let now = utc_now_iso8601();
+        self.db
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| PolicyError::storage("Cannot start outbox claim transaction"))?;
+        let changed = self.db.execute(
+            "UPDATE outbox SET status = 'sending', updated_at = ?1
+             WHERE approval_id = ?2 AND status = 'pending_approval'",
+            params![now, approval_id],
+        );
+        match changed {
+            Ok(1) => {
+                self.db
+                    .execute_batch("COMMIT")
+                    .map_err(|_| PolicyError::storage("Cannot commit outbox claim"))?;
+                Ok(())
+            }
+            Ok(_) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(PolicyError::validation(
+                    "Approval ID is no longer pending (already handled, superseded, or not found)",
+                ))
+            }
+            Err(_) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(PolicyError::storage("Cannot claim outbox item for sending"))
+            }
+        }
+    }
+
+    /// Reverts a `sending` item back to `pending_approval` when transport fails before delivery.
+    pub fn revert_sending_to_pending(&mut self, approval_id: &str) -> Result<(), PolicyError> {
+        let now = utc_now_iso8601();
+        self.db
+            .execute(
+                "UPDATE outbox SET status = 'pending_approval', updated_at = ?1
+                 WHERE approval_id = ?2 AND status = 'sending'",
+                params![now, approval_id],
+            )
+            .map_err(|_| PolicyError::storage("Cannot revert outbox sending state"))?;
+        Ok(())
+    }
+
     pub fn mark_approved_sent(
         &mut self,
         approval_id: &str,
@@ -280,7 +348,7 @@ impl OutboxStore {
             .map_err(|_| PolicyError::storage("Cannot start outbox approval transaction"))?;
         let changed = self.db.execute(
             "UPDATE outbox SET status = 'approved_sent', updated_at = ?1, sent_message_ids = ?2
-             WHERE approval_id = ?3 AND status = 'pending_approval'",
+             WHERE approval_id = ?3 AND status IN ('pending_approval', 'sending')",
             params![now, ids_json, approval_id],
         );
         match changed {
