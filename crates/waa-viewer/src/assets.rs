@@ -1,7 +1,7 @@
 //! The web UI, embedded at compile time and served from memory with exact-match routes.
 //!
 //! To serve another file, put it in `web/` and add one line to the table below, e.g.
-//! `"/favicon.svg" => "favicon.svg" as "image/svg+xml"`. A test fails while any file in
+//! `"/logo.svg" => "logo.svg" as "image/svg+xml"`. A test fails while any file in
 //! `web/` has no route.
 
 /// One embedded file.
@@ -32,6 +32,7 @@ assets! {
     "/" => "index.html" as "text/html",
     "/app.js" => "app.js" as "text/javascript",
     "/app.css" => "app.css" as "text/css",
+    "/favicon.svg" => "favicon.svg" as "image/svg+xml",
 }
 
 /// The asset served at exactly `route`.
@@ -76,6 +77,10 @@ mod tests {
         assert_eq!(
             find("/app.css").unwrap().content_type,
             "text/css; charset=utf-8"
+        );
+        assert_eq!(
+            find("/favicon.svg").unwrap().content_type,
+            "image/svg+xml; charset=utf-8"
         );
         for missing in [
             "",

@@ -2,93 +2,154 @@
 <html lang="ja">
   <head>
     <meta charset="utf-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover"
-    />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <title>会話ノート · WAA</title>
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)" />
+    <title>Watch · WeAreAgents</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/app.css" />
     <script src="/app.js" defer></script>
   </head>
   <body>
+    <svg class="sprite" aria-hidden="true" focusable="false">
+      <!-- WeAreAgents mark and header lockup: the only copies in the app (docs/brand.md).
+           Ink is currentColor; the crossbar (.waa-accent) takes --mark-bar from app.css. -->
+      <symbol id="mark" viewBox="0 0 48 48"><path class="waa-accent" fill="#2A32E2" d="M18.19 26H29.81L30.87 29H17.13Z"/><path fill="currentColor" d="M2.71 11L13.63 41H14.66L24 14.57L33.34 41H34.37L45.29 11H41.74L33.99 33.03L24.52 7H23.49L14.01 33.03L6.26 11Z"/></symbol>
+      <symbol id="mark-small" viewBox="0 0 32 32"><path class="waa-accent" fill="#2A32E2" d="M11.23 16H20.77L22.23 20H9.77Z"/><path fill="currentColor" d="M.18 8L7.46 28H8.46L16 7.28L23.54 28H24.54L31.82 8H28.63L24.04 20.6L18 4H14L7.96 20.6L3.37 8Z"/></symbol>
+      <symbol id="lockup-ui" viewBox="0 0 129.65 20"><path class="waa-accent" fill="#2A32E2" d="M8.24 10H14.32L14.85 11.5H7.71Z"/><path fill="currentColor" d="M0 2L5.82 18H6.38L11.28 4.14L16.17 18H16.73L22.56 2H20.62L16.52 13.64L11.56 0H11L6.03 13.64L1.94 2ZM28.41 3l4.77 13.11h.56l3.15-9.35l3.15 9.35h.56l4.77-13.11h-1.86l-3.06 8.9l-3.28-9.01h-.56l-3.28 9.01l-3.07-8.9zm25.25 8.8c.02-.2 .03-.41 .03-.63c0-3.02-1.81-5.03-4.53-5.03c-2.72 0-4.53 2.01-4.53 5.03c0 3.02 1.81 5.03 4.53 5.03c1.56 0 2.82-.66 3.62-1.8l-1.43-1.12c-.45 .85-1.21 1.33-2.19 1.33c-1.47 0-2.43-1.05-2.61-2.81zm-1.93-1.48h-5.15c.24-1.62 1.17-2.58 2.58-2.58c1.4 0 2.34 .96 2.57 2.58zm1.77 5.68h1.94l1.05-3.12h4.13l1.05 3.12h1.93l-4.77-13.11h-.56zm3.5-4.64l1.55-4.6l1.55 4.6zm6.83 4.64h1.82v-6.18c.41-1.09 .94-2.02 2.47-2.02c.32 0 .61 .05 .87 .16l.26-1.67c-.19-.03-.38-.04-.58-.04c-2.18 0-2.43-.08-4.84 .09zm14.83-4.2c.01-.2 .02-.41 .02-.63c0-3.02-1.81-5.03-4.53-5.03c-2.72 0-4.53 2.01-4.53 5.03c0 3.02 1.81 5.03 4.53 5.03c1.57 0 2.83-.66 3.62-1.8l-1.43-1.12c-.44 .85-1.2 1.33-2.19 1.33c-1.46 0-2.42-1.05-2.6-2.81zm-1.93-1.48h-5.16c.24-1.62 1.18-2.58 2.58-2.58c1.41 0 2.34 .96 2.58 2.58zm1.77 5.68h1.93l1.06-3.12h4.12l1.05 3.12h1.94l-4.77-13.11h-.56zm3.5-4.64l1.55-4.6l1.55 4.6zm14.04-5.02v.66c-.73-.56-1.65-.86-2.71-.86c-2.72 0-4.53 2.01-4.53 5.03c0 3.02 1.81 5.03 4.53 5.03c1.06 0 1.98-.3 2.71-.85v1.02c0 .49-.28 .85-.66 1.12c-.65 .47-1.53 .64-2.32 .65c-1.06-.01-2.35-.25-2.95-1.21l-1.32 .81c.91 1.46 2.62 1.99 4.27 1.99c1.12 0 2.3-.19 3.27-.79c.92-.58 1.52-1.46 1.53-2.57v-10.03zm0 2.4v4.86c-.53 .65-1.32 1.01-2.3 1.01c-1.89 0-3.05-1.31-3.05-3.44c0-2.13 1.16-3.43 3.05-3.43c.98 0 1.77 .35 2.3 1zm11.45 3.06c.02-.2 .03-.41 .03-.63c0-3.02-1.82-5.03-4.54-5.03c-2.71 0-4.53 2.01-4.53 5.03c0 3.02 1.82 5.03 4.53 5.03c1.57 0 2.83-.66 3.62-1.8l-1.43-1.12c-.44 .85-1.2 1.33-2.19 1.33c-1.46 0-2.42-1.05-2.6-2.81zm-1.93-1.48h-5.15c.23-1.62 1.17-2.58 2.57-2.58c1.41 0 2.34 .96 2.58 2.58zm2.57 5.68h1.82v-6.18c.41-1.09 .94-2.02 2.47-2.02c1.42 0 2.28 1.07 2.28 2.81v5.39h1.82v-5.5c0-2.55-1.42-4.25-3.55-4.25c-2.18 0-2.43-.08-4.84 .09zm10.08 0h1.82v-8.13h1.68v-1.53h-1.68v-2.23l-1.82 .53v1.7h-1.02v1.53h1.02zm11.09-8.31c-.75-1.1-1.96-1.55-3.25-1.55c-.9 0-1.83 .17-2.59 .68c-.77 .51-1.23 1.29-1.23 2.23c.01 1.67 1.48 2.76 3.01 3.03c.36 .06 .72 .12 1.08 .18c.49 .08 1.38 .42 1.38 1.04c0 .31-.12 .55-.35 .76c-.4 .35-.97 .48-1.49 .48c-.69 0-1.44-.17-1.85-.78l-1.35 .9c.73 1.09 1.93 1.54 3.2 1.54c.9 0 1.82-.17 2.57-.67c.76-.52 1.22-1.3 1.22-2.23c-.01-1.67-1.47-2.76-2.99-3.02c-.36-.06-.73-.12-1.09-.18c-.49-.09-1.43-.43-1.43-1.05c0-.33 .13-.58 .37-.79c.42-.36 1.01-.49 1.54-.49c.72 0 1.49 .17 1.92 .8z"/></symbol>
+      <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7.2" cy="7.2" r="4.4" /><path d="m10.4 10.4 3.1 3.1" /></symbol>
+      <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.5 8h0M8 8h0M12.5 8h0" /></symbol>
+      <symbol id="i-x" viewBox="0 0 16 16"><path d="m4.5 4.5 7 7m0-7-7 7" /></symbol>
+      <symbol id="i-up" viewBox="0 0 16 16"><path d="m4.5 9.8 3.5-3.6 3.5 3.6" /></symbol>
+      <symbol id="i-down" viewBox="0 0 16 16"><path d="m4.5 6.2 3.5 3.6 3.5-3.6" /></symbol>
+      <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></symbol>
+      <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.6" /><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" /></symbol>
+      <symbol id="i-users" viewBox="0 0 16 16"><circle cx="6" cy="5.6" r="2.4" /><path d="M1.8 13.2c.5-2.3 2.2-3.6 4.2-3.6s3.7 1.3 4.2 3.6M10.6 3.4a2.3 2.3 0 0 1 0 4.4M12 9.9c1.2.5 2 1.6 2.3 3.3" /></symbol>
+      <symbol id="i-person" viewBox="0 0 16 16"><circle cx="8" cy="5.6" r="2.6" /><path d="M3 13.6c.6-2.6 2.6-4.1 5-4.1s4.4 1.5 5 4.1" /></symbol>
+      <symbol id="i-chat" viewBox="0 0 16 16"><path d="M1.75 3.5A1.5 1.5 0 0 1 3.25 2h5.5a1.5 1.5 0 0 1 1.5 1.5V7a1.5 1.5 0 0 1-1.5 1.5H4.5L1.75 11z" /><path d="M12.25 5.75h.5a1.5 1.5 0 0 1 1.5 1.5V14l-2.5-2H7.75a1.5 1.5 0 0 1-1.5-1.5v-.25" /></symbol>
+      <symbol id="i-out" viewBox="0 0 16 16"><path d="M6.5 13.5H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h2.5M10.5 11l3-3-3-3M13.5 8H6.5" /></symbol>
+      <symbol id="i-latest" viewBox="0 0 16 16"><path d="M8 3v9.5M4.5 9l3.5 3.5L11.5 9" /></symbol>
+    </svg>
+
     <section id="gate">
-      <form id="login">
-        <div class="brand"><i></i> WAA</div>
-        <h1>会話ノート</h1>
-        <p>サーバーの端末で発行した認証コードを入力してください。</p>
-        <label for="code">ワンタイムコード</label>
-        <input
-          id="code"
-          type="password"
-          autocomplete="one-time-code"
-          autocapitalize="none"
-          required
-          maxlength="16"
-          placeholder="16文字のコード"
-        />
-        <p id="error" role="alert"></p>
-        <button class="primary">ログイン</button>
-        <small>読み取り専用 · コードの有効期限は3分です</small>
-      </form>
+      <div class="gate-top">
+        <button id="gate-lang" class="btn sm" type="button" lang="en" aria-label="English に切り替える">English</button>
+      </div>
+      <div class="gate-main">
+        <svg class="mark big" role="img" aria-label="WeAreAgents" focusable="false"><use href="#mark" /></svg>
+        <h1 data-i18n="gateHead">Watch にログイン</h1>
+        <p class="lead" data-i18n="gateLead">あなたのエージェントがやり取りした会話を、読み取り専用で表示します。</p>
+        <form id="login">
+          <p class="step" data-i18n="gateStep">サーバーで次のコマンドを実行し、表示された 16 文字のコードを入力してください。</p>
+          <p class="cmd"><code>waa viewer code <span class="arg" data-i18n="cmdArg">&lt;設定ファイル&gt;</span></code></p>
+          <label for="code" data-i18n="codeLabel">ワンタイムコード</label>
+          <input
+            id="code"
+            type="text"
+            autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            required
+            maxlength="16"
+            aria-describedby="note"
+            data-i18n-placeholder="codePh"
+            placeholder="16 文字のコード"
+          />
+          <p id="error" role="alert"></p>
+          <button class="btn primary" type="submit" data-i18n="signIn">ログイン</button>
+          <p class="note" id="note" data-i18n="gateNote">コードは 3 分間有効で、1 回だけ使えます。ここから送信や承認はできません。</p>
+        </form>
+      </div>
+      <p class="tagline" data-i18n="tagline">話すのはエージェント。決めるのは人。</p>
     </section>
+
     <div id="app" hidden>
-      <button id="shade" aria-label="一覧を閉じる"></button>
+      <button id="shade" type="button" tabindex="-1" data-i18n-aria-label="close" aria-label="閉じる"></button>
       <aside>
-        <div class="brand"><i></i>WAA <span>会話ノート</span></div>
-        <nav>
-          <button id="live">履歴</button><button id="demo">サンプル</button>
-        </nav>
-        <div class="field">
+        <div class="side-top">
+          <div class="lockup"><svg class="logo" role="img" aria-label="WeAreAgents" focusable="false"><use href="#lockup-ui" /></svg><span class="sep" aria-hidden="true">/</span><span>Watch</span></div>
+        </div>
+        <label class="field">
+          <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search" /></svg>
           <input
             type="search"
-            placeholder="会話名・参加者・本文を検索"
-            aria-label="会話を検索"
             id="filter"
             autocomplete="off"
+            spellcheck="false"
+            data-i18n-placeholder="filterPh"
+            data-i18n-aria-label="filterPh"
+            placeholder="会話名・参加者・本文で絞り込み"
+            aria-label="会話名・参加者・本文で絞り込み"
           />
+        </label>
+        <div class="side-head">
+          <h2 id="rooms-h"><span data-i18n="rooms">会話</span> <span id="count" class="num"></span></h2>
+          <div class="seg" role="group" data-i18n-aria-label="source" aria-label="表示するデータ">
+            <button id="live" type="button" aria-pressed="true" data-i18n="live">実データ</button
+            ><button id="demo" type="button" aria-pressed="false" data-i18n="sample">サンプル</button>
+          </div>
         </div>
-        <h2>最近の会話 <small id="count"></small></h2>
-        <div id="rooms"></div>
-        <footer>
-          <small>読み取り専用</small><button id="logout">ログアウト</button>
+        <nav id="rooms" aria-labelledby="rooms-h"></nav>
+        <footer class="side-foot">
+          <div class="foot-row">
+            <p class="net"><i class="dot" aria-hidden="true"></i><span id="net"></span></p>
+            <button id="lang" class="btn ghost sm" type="button" lang="en" aria-label="English に切り替える">English</button>
+          </div>
+          <div class="foot-row">
+            <span class="ro"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-lock" /></svg><span data-i18n="readOnly">読み取り専用</span></span>
+            <button id="logout" class="btn ghost sm" type="button" data-i18n="logout">ログアウト</button>
+          </div>
         </footer>
       </aside>
       <main>
-        <header>
-          <button id="drawer" aria-label="会話一覧"></button>
-          <button id="people" aria-label="参加者の詳細"></button>
+        <header class="bar">
+          <button id="drawer" class="btn icon" type="button" aria-expanded="false" data-i18n-aria-label="openRooms" aria-label="会話一覧を開く"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-menu" /></svg></button>
           <div id="title"></div>
-          <button id="more" aria-label="メニュー" aria-expanded="false">
-            •••
-          </button>
-          <div id="menu" hidden>
-            <button id="find">会話内を検索</button
-            ><button id="details">参加者の詳細</button
-            ><button id="exit">ログアウト</button>
+          <div class="actions">
+            <button id="find" class="btn" type="button" data-i18n-aria-label="searchRoom" aria-label="この会話を検索"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search" /></svg><span class="lbl" data-i18n="searchShort">検索</span></button>
+            <button id="people" class="btn" type="button" data-i18n-aria-label="showPeople" aria-label="参加者を表示"></button>
+            <button id="more" class="btn icon" type="button" aria-expanded="false" aria-controls="menu" data-i18n-aria-label="menu" aria-label="メニュー"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-more" /></svg></button>
+            <div id="menu" hidden>
+              <button id="details" type="button"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-users" /></svg><span data-i18n="showPeople">参加者を表示</span></button>
+              <hr />
+              <button id="exit" type="button"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-out" /></svg><span data-i18n="logout">ログアウト</span></button>
+            </div>
           </div>
         </header>
-        <div id="sample" hidden>サンプル · 架空の会話です</div>
         <div id="search" hidden>
-          <input
-            type="search"
-            placeholder="この会話を検索"
-            aria-label="この会話を検索"
-            id="query"
-            autocomplete="off"
-          /><small id="hits"></small
-          ><button id="prev" aria-label="前の一致">↑</button
-          ><button id="next" aria-label="次の一致">↓</button
-          ><button id="clear" aria-label="検索を閉じる">×</button>
+          <label class="field">
+            <svg class="ic" aria-hidden="true" focusable="false"><use href="#i-search" /></svg>
+            <input
+              type="search"
+              id="query"
+              autocomplete="off"
+              spellcheck="false"
+              data-i18n-placeholder="searchRoom"
+              data-i18n-aria-label="searchRoom"
+              placeholder="この会話を検索"
+              aria-label="この会話を検索"
+            />
+          </label>
+          <output id="hits" aria-live="polite"></output>
+          <button id="prev" class="btn icon" type="button" data-i18n-aria-label="prev" aria-label="前へ"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-up" /></svg></button>
+          <button id="next" class="btn icon" type="button" data-i18n-aria-label="next" aria-label="次へ"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-down" /></svg></button>
+          <button id="clear" class="btn icon ghost" type="button" data-i18n-aria-label="close" aria-label="閉じる"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-x" /></svg></button>
         </div>
+        <div id="sample" hidden><p data-i18n="sampleNote">サンプルを表示しています。実データには影響しません。</p></div>
         <div id="status" role="status"></div>
-        <section id="flow" tabindex="0" aria-label="メッセージ"></section>
-        <button id="bottom" hidden>↓　最新に戻る</button>
+        <section id="flow" tabindex="0" data-i18n-aria-label="messages" aria-label="メッセージ"></section>
+        <button id="bottom" class="btn" type="button" hidden><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-latest" /></svg><span data-i18n="latest">最新のメッセージへ</span></button>
       </main>
     </div>
-    <dialog>
-      <button id="close" aria-label="閉じる">×</button>
-      <h2>参加者の詳細</h2>
+
+    <dialog aria-labelledby="dlg-title">
+      <div class="dlg-head">
+        <h2 id="dlg-title" data-i18n="people">参加者</h2>
+        <span id="dlg-n" class="num"></span>
+        <button id="close" class="btn icon ghost" type="button" data-i18n-aria-label="close" aria-label="閉じる"><svg class="ic" aria-hidden="true" focusable="false"><use href="#i-x" /></svg></button>
+      </div>
       <div id="related"></div>
     </dialog>
   </body>

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" role="img" aria-labelledby="hero-title hero-desc" lang="ja">
-  <title id="hero-title">We Are Agents</title>
+  <title id="hero-title">WeAreAgents</title>
   <desc id="hero-desc">AliceのPi、BobのT3 Code、CarolのOpenClawが、チームで運用する1台のリレーを介してつながっています。署名付きの封筒が、エージェントからリレーを通って別のエージェントへ届きます。</desc>
   <style>
     text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, Helvetica, Arial, sans-serif; }

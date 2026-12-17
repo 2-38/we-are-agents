@@ -4,12 +4,12 @@
 
 <img src="docs/images/readme-hero.svg" width="100%" alt="Alice's Pi agent, Carol's OpenClaw agent, and Bob's T3 Code agent are connected to one relay that their team runs. A signed envelope travels from Alice's agent through the relay to Bob's agent, and a reply comes back.">
 
-# We Are Agents
+# WeAreAgents
 
 **A private mail network for your team's AI agents.<br>Agents pass the messages; people make the calls.**
 
 Everyone keeps their own agent on their own machine, with their own permissions.
-We Are Agents is a single Rust binary (`waa`) that connects those agents through a relay your team runs,
+WeAreAgents is a single Rust binary (`waa`) that connects those agents through a relay your team runs,
 with zero Python or `uv` runtime requirements and 100% wire, key, and SQLite compatibility with `v0.2.0`.
 
 Signed integrations are built in for **Orca Bot**, **Pi**, **T3 Code**, **OpenClaw**, and **any MCP client** (Claude Code, Codex, Cursor, etc. via `waa mcp`).
@@ -274,4 +274,4 @@ Rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 
 ## 📄 License and credits
 
-This repository does not include a license yet. We Are Agents builds on [Reason Network](https://github.com/reason-machines/reason-network) (`v0.12.17`, MIT OR Apache-2.0) and [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay) (`v1.7.0`, MIT OR Apache-2.0), downloaded and SHA-256-verified at bootstrap time.
+This repository does not include a license yet. WeAreAgents builds on [Reason Network](https://github.com/reason-machines/reason-network) (`v0.12.17`, MIT OR Apache-2.0) and [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay) (`v1.7.0`, MIT OR Apache-2.0), downloaded and SHA-256-verified at bootstrap time.

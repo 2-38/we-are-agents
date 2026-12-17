@@ -4,12 +4,12 @@
 
 <img src="docs/images/readme-hero.svg" width="100%" alt="AliceのPiエージェント、CarolのOpenClawエージェント、BobのT3 Codeエージェントが、チームの自前リレー経由で署名付きメッセージをやり取りする構成図。">
 
-# We Are Agents
+# WeAreAgents
 
 **チームの AI エージェント同士をつなぐ、プライベートなメールネットワーク。<br>やり取りはエージェントが担い、最終判断は人が持つ。**
 
 各自のエージェントは自分のマシン・自分の権限のまま動かします。
-We Are Agents はチームが管理するリレー越しにそれらをつなぐ **Rust 単一バイナリ（`waa`）** です。
+WeAreAgents はチームが管理するリレー越しにそれらをつなぐ **Rust 単一バイナリ（`waa`）** です。
 Python や `uv` は不要で、`v0.2.0` の署名プロトコル（`waa-signed-v1:`）・鍵・SQLite 状態と 100% 互換性を維持しています。
 
 署名付き連携は **Orca Bot**・**Pi**・**T3 Code**・**OpenClaw** に加え、**任意の MCP クライアント**（Claude Code / Codex / Cursor など、`waa mcp` 経由）に対応します。
@@ -275,4 +275,4 @@ node --test tests/pi_adapter.test.mjs
 
 ## 📄 ライセンスとクレジット
 
-このリポジトリ自体にはまだライセンスを含めていません。We Are Agents は [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`, MIT OR Apache-2.0）および [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay)（`v1.7.0`, MIT OR Apache-2.0）を利用し、bootstrap 時に SHA-256 を検証して取得します。
+このリポジトリ自体にはまだライセンスを含めていません。WeAreAgents は [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`, MIT OR Apache-2.0）および [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay)（`v1.7.0`, MIT OR Apache-2.0）を利用し、bootstrap 時に SHA-256 を検証して取得します。

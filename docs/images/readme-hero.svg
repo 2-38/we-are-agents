@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" role="img" aria-labelledby="hero-title hero-desc">
-  <title id="hero-title">We Are Agents</title>
+  <title id="hero-title">WeAreAgents</title>
   <desc id="hero-desc">Alice's Pi agent, Bob's T3 Code agent, and Carol's OpenClaw agent are connected through one relay that the team runs. Signed envelopes travel from one agent, through the relay, to another.</desc>
   <style>
     text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, Helvetica, Arial, sans-serif; }

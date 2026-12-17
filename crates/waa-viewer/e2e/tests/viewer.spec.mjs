@@ -9,7 +9,8 @@ test("serves the app with the strict security headers", async ({ request }) => {
   expect(res.status()).toBe(200);
   const h = res.headers();
   expect(h["content-security-policy"]).toBe(
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; " +
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+      "frame-ancestors 'none'; " +
       "base-uri 'none'; form-action 'none'; object-src 'none'",
   );
   expect(h["cache-control"]).toContain("no-store");
@@ -24,9 +25,9 @@ test("logs in with a one-time code and opens the newest room", async ({ page }) 
   await login(page);
   await expect(page.locator("#title")).toContainText("リリース列車 v0.5");
   await expect(page.locator("#title")).toContainText("main");
-  await expect(page.locator("#flow article")).toHaveCount(9);
-  await expect(page.locator("#flow article.mine")).toHaveCount(2);
-  await expect(page.locator("#flow article").last()).toContainText("OK、タグを打ってください");
+  await expect(page.locator("#flow .msg")).toHaveCount(9);
+  await expect(page.locator("#flow .msg.mine")).toHaveCount(2);
+  await expect(page.locator("#flow .msg").last()).toContainText("OK、タグを打ってください");
   await expect(page.locator("#flow pre", { hasText: "cargo run --bin waa -- smoke" })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -49,13 +50,13 @@ test("refuses a code that was already used", async ({ page }) => {
 test("shows only verified, admitted direct messages", async ({ page }) => {
   await login(page);
   await openRoom(page, "OpenClaw@studio");
-  await expect(page.locator("#flow article")).toHaveCount(4);
-  await expect(page.locator("#flow article.mine")).toHaveCount(1);
-  await expect(page.locator("#flow article.mine")).toContainText("自分");
+  await expect(page.locator("#flow .msg")).toHaveCount(4);
+  await expect(page.locator("#flow .msg.mine")).toHaveCount(1);
+  await expect(page.locator("#flow .msg.mine")).toContainText("自分");
   for (const body of HIDDEN) await expect(page.locator("#flow")).not.toContainText(body);
   await openRoom(page, "Pi (mukumo)");
-  await expect(page.locator("#flow article")).toHaveCount(2);
-  await expect(page.locator("#flow article.mine")).toHaveCount(0);
+  await expect(page.locator("#flow .msg")).toHaveCount(2);
+  await expect(page.locator("#flow .msg.mine")).toHaveCount(0);
 });
 
 test("filters rooms, searches and steps through matches", async ({ page }) => {
@@ -77,12 +78,12 @@ test("filters rooms, searches and steps through matches", async ({ page }) => {
 test("pages in older messages and disambiguates senders", async ({ page }) => {
   await login(page);
   await openRoom(page, "夜間ジョブ監視");
-  const shown = await page.locator("#flow article").count();
+  const shown = await page.locator("#flow .msg").count();
   expect(shown).toBeLessThan(120);
   await page.locator("#older").click();
-  await expect.poll(() => page.locator("#flow article").count()).toBeGreaterThan(shown);
+  await expect.poll(() => page.locator("#flow .msg").count()).toBeGreaterThan(shown);
   await openRoom(page, "ペアプロ実験");
-  await expect(page.locator("#flow article")).toHaveCount(4);
+  await expect(page.locator("#flow .msg")).toHaveCount(4);
   await expect(page.locator("#flow")).toContainText("参加者");
   // Author ids are the first 24 hex chars of SHA-256 over Python json.dumps([public_key]).
   const prefix = (name) =>
@@ -100,6 +101,22 @@ test("lists participants with related rooms", async ({ page }) => {
   await dialog.getByRole("button", { name: /設計レビュー: relay/ }).first().click();
   await expect(dialog).toBeHidden();
   await expect(page.locator("#title")).toContainText("設計レビュー: relay");
+});
+
+test("speaks English and keeps the choice in the URL", async ({ browser }) => {
+  const context = await browser.newContext({ locale: "en-US", timezoneId: "Asia/Tokyo" });
+  const page = await context.newPage();
+  const errors = watchErrors(page);
+  await login(page);
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await openRoom(page, "OpenClaw@studio");
+  await expect(page.locator("#flow .msg.mine")).toContainText("You");
+  await page.locator("#lang").click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "ja");
+  await expect(page.locator("#flow .msg.mine")).toContainText("自分");
+  expect(new URL(page.url()).hash).toBe("#ja");
+  expect(errors).toEqual([]);
+  await context.close();
 });
 
 test.describe("mobile", () => {
@@ -120,9 +137,9 @@ test.describe("mobile", () => {
 // Keep last: it writes a new row into the shared group database.
 test("picks up a message written to the database while open", async ({ page }) => {
   await login(page);
-  await expect(page.locator("#flow article")).toHaveCount(9);
+  await expect(page.locator("#flow .msg")).toHaveCount(9);
   appendLive(state().cfg);
   await refresh(page);
-  await expect(page.locator("#flow article").last()).toContainText(LIVE_MESSAGE);
-  await expect(page.locator("#flow article")).toHaveCount(10);
+  await expect(page.locator("#flow .msg").last()).toContainText(LIVE_MESSAGE);
+  await expect(page.locator("#flow .msg")).toHaveCount(10);
 });
