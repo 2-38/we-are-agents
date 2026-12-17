@@ -26,24 +26,24 @@
     },
     "iroh-relay": {
       "repository": "https://github.com/n0-computer/iroh",
-      "version": "v1.4.1",
-      "commit": "d6c6963b9602d1b8dd2ba53b6519e7eb19cc7940",
+      "version": "v1.7.0",
+      "commit": "21eba9a79aacee3542db5ca2e820c8414e36f26f",
       "assets": {
         "aarch64-apple-darwin": {
-          "url": "https://github.com/n0-computer/iroh/releases/download/v1.4.1/iroh-relay-v1.4.1-aarch64-apple-darwin.tar.gz",
-          "sha256": "4f099f834c9ea84d05b9ba0d1e44ec3443794f7aea41e2d03c429d6334ea9303"
+          "url": "https://github.com/n0-computer/iroh/releases/download/v1.7.0/iroh-relay-v1.7.0-aarch64-apple-darwin.tar.gz",
+          "sha256": "6e9931ffbbcf697541bbe8ec5ce2c94e466256094a3bf655ede0b9eadb28c2ed"
         },
         "x86_64-apple-darwin": {
-          "url": "https://github.com/n0-computer/iroh/releases/download/v1.4.1/iroh-relay-v1.4.1-x86_64-apple-darwin.tar.gz",
-          "sha256": "b78c6c17af57fc67c0136507952c05e15f27559c7d7ebb085411a45e263ab597"
+          "url": "https://github.com/n0-computer/iroh/releases/download/v1.7.0/iroh-relay-v1.7.0-x86_64-apple-darwin.tar.gz",
+          "sha256": "f259d2ea088c4c8fc73a5b107ecba505fdb23edfa2899b91f1d69fcf135be7d8"
         },
         "aarch64-unknown-linux-musl": {
-          "url": "https://github.com/n0-computer/iroh/releases/download/v1.4.1/iroh-relay-v1.4.1-aarch64-unknown-linux-musl.tar.gz",
-          "sha256": "3fc0c2d67c1cd66250bf82f3e2f17a985b7081a3d272186bad9d63e3f2347b38"
+          "url": "https://github.com/n0-computer/iroh/releases/download/v1.7.0/iroh-relay-v1.7.0-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "20ce9b66f2f288e6c7ae7debd3db798c9ae0d3a6d2ed3d16d7ef825377062171"
         },
         "x86_64-unknown-linux-musl": {
-          "url": "https://github.com/n0-computer/iroh/releases/download/v1.4.1/iroh-relay-v1.4.1-x86_64-unknown-linux-musl.tar.gz",
-          "sha256": "75254641e3fad7fcbac6dee4d485556fbe06ef708340a9d8810469270ba626b8"
+          "url": "https://github.com/n0-computer/iroh/releases/download/v1.7.0/iroh-relay-v1.7.0-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "5bae9cb4a5cc08a727d2dc8cb1572908daf1311db60daff863b60cb021f53704"
         }
       }
     }

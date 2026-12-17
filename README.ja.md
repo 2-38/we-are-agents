@@ -58,7 +58,7 @@ sequenceDiagram
     R->>A: 暗号化配送
 ```
 
-各マシンは [`upstream.lock.json`](upstream.lock.json) で SHA-256 固定された [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`）と [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.4.1/iroh-relay)（`v1.4.1`）を利用します。
+各マシンは [`upstream.lock.json`](upstream.lock.json) で SHA-256 固定された [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`）と [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay)（`v1.7.0`）を利用します。
 
 ## 🚀 クイックスタート
 
@@ -270,4 +270,4 @@ node --test tests/pi_adapter.test.mjs
 
 ## 📄 ライセンスとクレジット
 
-このリポジトリ自体にはまだライセンスを含めていません。We Are Agents は [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`, MIT OR Apache-2.0）および [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.4.1/iroh-relay)（`v1.4.1`, MIT OR Apache-2.0）を利用し、bootstrap 時に SHA-256 を検証して取得します。
+このリポジトリ自体にはまだライセンスを含めていません。We Are Agents は [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`, MIT OR Apache-2.0）および [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay)（`v1.7.0`, MIT OR Apache-2.0）を利用し、bootstrap 時に SHA-256 を検証して取得します。

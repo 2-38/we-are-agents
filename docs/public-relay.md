@@ -76,7 +76,7 @@ sudo useradd --system --user-group --home-dir /nonexistent \
 sudo install -d -o root -g root -m 0755 /opt/we-are-agents/bin
 sudo install -d -o root -g waa-relay -m 0750 /etc/we-are-agents
 sudo install -o root -g root -m 0755 \
-  .tools/iroh-relay/v1.4.1/iroh-relay /opt/we-are-agents/bin/iroh-relay
+  .tools/iroh-relay/v1.7.0/iroh-relay /opt/we-are-agents/bin/iroh-relay
 sudo install -o root -g waa-relay -m 0640 \
   examples/public-relay.toml /etc/we-are-agents/relay.toml
 sudo install -o root -g root -m 0644 \
@@ -193,4 +193,4 @@ irohは直接QUIC接続も試みます。
 トンネルの変更を戻す場合も、共有する既存のホスト名のルールを保持してください。
 リレーを外部へ直接公開する代案には、既存の[TLS設定例](../examples/relay.toml)を使えます。
 
-許可リストとHTTP待受は、固定している[iroh-relay 1.4.1](https://github.com/n0-computer/iroh/tree/d6c6963b9602d1b8dd2ba53b6519e7eb19cc7940/iroh-relay)の機能を使います。
+許可リストとHTTP待受は、固定している[iroh-relay 1.7.0](https://github.com/n0-computer/iroh/tree/21eba9a79aacee3542db5ca2e820c8414e36f26f/iroh-relay)の機能を使います。
