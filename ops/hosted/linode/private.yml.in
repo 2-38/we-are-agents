@@ -1,0 +1,13 @@
+name: Verify live hosted deployment
+on:
+  push:
+    tags: ['check-*']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'kandotrun/we-are-agents-linode' && github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: [self-hosted, Linux, X64, waa-linode]
+    timeout-minutes: 20
+    steps:
+      - name: Compare signed artifact, rebuild and live files
+        run: /usr/bin/python3 -IB /opt/waa-check/check.py "$GITHUB_REF_NAME" "$GITHUB_SHA"

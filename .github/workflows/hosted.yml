@@ -1,10 +1,9 @@
 name: Hosted
 on:
   pull_request:
-    paths: ['hosted/**', '.github/workflows/hosted.yml']
+    paths: ['hosted/**', 'ops/hosted/**', '.github/workflows/hosted*.yml']
   push:
     branches: [main]
-    paths: ['hosted/**', '.github/workflows/hosted.yml']
 permissions:
   contents: read
 jobs:
@@ -22,3 +21,12 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm test
+      - name: Test the isolated deployment service
+        working-directory: ops/hosted
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-jwt python3-cryptography
+          /usr/bin/python3 -B -m unittest -v
+          if test -e ../../.github/workflows/hosted-deploy.yml; then
+            cmp hosted-deploy.yml.in ../../.github/workflows/hosted-deploy.yml
+          fi

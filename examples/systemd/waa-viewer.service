@@ -1,0 +1,19 @@
+[Unit]
+Description=WAA private conversation viewer
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/share/we-are-agents/bin/waa viewer serve %h/.config/waa-viewer/config.json
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+TasksMax=32
+MemoryMax=256M
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

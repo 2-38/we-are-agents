@@ -1,3 +1,4 @@
+import { digest } from "./public-build.mjs";
 import { bridgeTest } from "./bridge-test.mjs";
 import { probe } from "./probe.mjs";
 import { test } from "node:test";
@@ -12,7 +13,11 @@ test("isolated hosted service", async (t) => {
   t.after(() => rmSync(statusDir, { recursive: true, force: true }));
   const statusFile = statusDir + "/rooms";
   const child = spawn(process.execPath, ["server.mjs"], {
-    env: { WAA_TEST: "1", WAA_STATUS_FILE: statusFile },
+    env: {
+      WAA_TEST: "1",
+      WAA_STATUS_FILE: statusFile,
+      WAA_DRAIN_FILE: statusDir + "/drain",
+    },
     stdio: "inherit",
   });
   t.after(() => child.kill());
@@ -39,6 +44,22 @@ test("isolated hosted service", async (t) => {
     (await fetch(origin + "/api/me", { method: "HEAD" })).status,
     400,
   );
+  for (const path of [
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/oauth/authorize",
+    "/mcp",
+  ]) {
+    assert.equal((await fetch(origin + path)).status, 400);
+  }
+  const manifest = await (
+    await fetch(origin + "/.well-known/waa-build.json")
+  ).json();
+  assert.equal(manifest.signed, false);
+  for (const [path, sha] of Object.entries(manifest.files)) {
+    const bytes = await (await fetch(origin + path)).arrayBuffer();
+    assert.ok(digest(Buffer.from(bytes)) === sha);
+  }
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -118,6 +139,25 @@ test("isolated hosted service", async (t) => {
   assert.ok(status.rooms >= 1);
   assert.deepEqual(Object.keys(status).sort(), ["rooms", "timestamp"]);
   assert.equal(statSync(statusFile).mode & 0o777, 0o600);
+  writeFileSync(statusDir + "/drain", "1");
+  const body = JSON.stringify({
+    minutes: 5,
+    max: 1,
+    name: "test",
+    pub: (await identity()).pub,
+    ticket: encode(crypto.getRandomValues(new Uint8Array(32))),
+  });
+  assert.equal(
+    (
+      await fetch(origin + "/api/create", {
+        method: "POST",
+        headers: { Origin: origin, "content-type": "application/json" },
+        body,
+      })
+    ).status,
+    400,
+  );
+  rmSync(statusDir + "/drain");
   const link = await page.inputValue("#link");
   await guest.goto(link).catch(() => {
     throw Error("navigation failed");
@@ -254,7 +294,16 @@ async function verifyRooms(page) {
   );
   await api("accept", { ...exclusive, id: again.id, write: false });
   await assert.rejects(api("send", { ...again, n: 1, box: ticket }));
+  const pendingRevocation = assert.rejects(
+    api("poll", {
+      ...again,
+      wait: true,
+      revision: (await api("poll", again)).revision,
+    }),
+  );
+  await delay(75);
   await api("unpair", { bot: bot.bot });
+  await pendingRevocation;
   await assert.rejects(api("poll", again));
   assert.equal((await api("contacts")).length, 1);
   await assert.rejects(target(botGrant.id));
@@ -291,8 +340,48 @@ async function verifyRooms(page) {
     minutes: 5,
   });
   const one = { ...join, room: single.room, human: true, consent: false };
-  await api("join", one);
+  const first = await api("poll", single);
+  const pendingJoin = api("poll", {
+    ...single,
+    wait: true,
+    revision: first.revision,
+  });
+  await delay(75);
+  const joined = await api("join", one);
   await assert.rejects(api("join", one));
+  const state = await pendingJoin;
+  assert.equal(state.peers.length, 1);
+  const member = { room: single.room, id: joined.id, access: joined.access };
+  await api("accept", { ...single, id: joined.id, write: true });
+  const request = {
+    ...single,
+    wait: true,
+    revision: (await api("poll", single)).revision,
+  };
+  const pending = api("poll", request);
+  await delay(100);
+  assert.equal((await api("poll", request)).retry, true);
+  const start = performance.now();
+  await api("send", { ...member, n: 1, box: ticket });
+  const deliveredState = await pending;
+  assert.ok(performance.now() - start < 3000);
+  assert.equal(deliveredState.peers[0].messages.length, 1);
+  const replay = await api("poll", {
+    ...request,
+    revision: deliveredState.revision,
+  });
+  assert.equal(replay.peers[0].messages.length, 1);
+  const seen = { [joined.id]: 1 };
+  assert.equal(
+    (await api("poll", { ...single, seen })).peers[0].messages.length,
+    0,
+  );
+  const ended = assert.rejects(
+    api("poll", { ...request, revision: replay.revision, seen }),
+  );
+  await delay(50);
+  await api("close", single);
+  await ended;
 }
 import {
   existsSync,
@@ -439,3 +528,32 @@ async function verifyVault(page, guest, code) {
   );
   assert.equal(await count(guest), 0);
 }
+
+import { pollState } from "./channel.js";
+test("reconnect requests unread messages immediately and never retries authorization failure", async () => {
+  const calls = [];
+  const api = async (action, data) => {
+    calls.push([action, data.revision, data.seen.a]);
+    if (calls.length === 1) throw new TypeError();
+    return { revision: 4 };
+  };
+  await pollState(api, {}, { a: 2 }, 3, () => true);
+  assert.deepEqual(calls, [
+    ["poll", 3, 2],
+    ["poll", undefined, 2],
+  ]);
+  let rejected = 0;
+  await assert.rejects(
+    pollState(
+      async () => {
+        rejected++;
+        throw Error();
+      },
+      {},
+      {},
+      1,
+      () => true,
+    ),
+  );
+  assert.equal(rejected, 1);
+});

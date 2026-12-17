@@ -8,6 +8,8 @@ members = [
     "crates/waa-adapters",
     "crates/waa-smoke",
     "crates/waa-update",
+    "crates/waa-viewer",
+    "crates/waa-storage",
     "crates/waa-cli",
 ]
 
@@ -25,6 +27,8 @@ waa-mailbox = { path = "crates/waa-mailbox" }
 waa-adapters = { path = "crates/waa-adapters" }
 waa-smoke = { path = "crates/waa-smoke" }
 waa-update = { path = "crates/waa-update" }
+waa-viewer = { path = "crates/waa-viewer" }
+waa-storage = { path = "crates/waa-storage" }
 
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
@@ -32,6 +36,9 @@ ed25519-dalek = { version = "3", features = ["rand_core"] }
 flate2 = "1"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "blocking"] }

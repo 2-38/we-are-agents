@@ -13,7 +13,7 @@ pub mod projection;
 pub mod ratelimit;
 pub mod telemetry;
 
-pub use audit::{AuditEntry, AuditLog, sha256_hex, utc_now_iso8601};
+pub use audit::{AuditEntry, AuditLog, audit_lock_path, lock_audit, sha256_hex, utc_now_iso8601};
 pub use config::{
     AutonomyMode, DlpConfig, EscalationConfig, EscalationMode, GroupPolicyConfig,
     HttpOverrideConfig, LlmConfig, LlmMode, PeerConfig, PolicyConfig, PolicyMode,

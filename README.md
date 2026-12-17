@@ -231,6 +231,7 @@ crates/
   waa-adapters/             pi, t3, openclaw, signed mcp, orca, and `waa group` CLI adapters
   waa-smoke/                isolated loopback transport recovery + 3-participant group collaboration & manifest-sync smoke suite
   waa-update/               verified schema-2 single-binary install, check, apply, rollback, manifest builder
+  waa-viewer/               read-only conversation viewer (`waa viewer`): one-time-code login, signature re-verification, fingerprint cache, embedded web UI
   waa-cli/                  single `waa` binary CLI entry point
 integrations/pi/            Pi 0.87.1 Node ESM extension (also embedded in `waa`)
 tests/

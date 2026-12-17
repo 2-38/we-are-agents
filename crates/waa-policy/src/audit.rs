@@ -127,6 +127,34 @@ fn format_unix_secs_utc(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
+/// The lock file every audit writer and `waa storage prune ... audit` share: the log path with
+/// the extension `jsonl.lock` (`audit.jsonl` -> `audit.jsonl.lock`), beside the log. Locking
+/// this stable inode serializes appends against the atomic replacement of the log.
+pub fn audit_lock_path(log: &Path) -> PathBuf {
+    log.with_extension("jsonl.lock")
+}
+
+/// Opens the shared audit lock (created `0600`, never through a symlink) and takes an exclusive
+/// `flock`, waiting for any holder. The lock is released when the returned file is dropped.
+pub fn lock_audit(log: &Path) -> std::io::Result<fs::File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(audit_lock_path(log))?;
+    loop {
+        // SAFETY: `lock` owns this descriptor for the whole call.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(lock);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 /// Append-only private JSONL audit log (`0600`).
 pub struct AuditLog {
     path: PathBuf,
@@ -156,18 +184,9 @@ impl AuditLog {
         line.push('\n');
 
         // Serialize against the retention tool before opening the file it
-        // atomically replaces. Lock a stable inode across renames.
-        let lock = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.path.with_extension("jsonl.lock"))
-            .map_err(|_| PolicyError::storage("Cannot open audit lock"))?;
-        // SAFETY: lock owns this descriptor until after the append completes.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(PolicyError::storage("Cannot lock audit log"));
-        }
+        // atomically replaces; held until the append completes.
+        let _lock =
+            lock_audit(&self.path).map_err(|_| PolicyError::storage("Cannot lock audit log"))?;
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
