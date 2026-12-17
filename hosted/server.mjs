@@ -127,11 +127,6 @@ async function api(action, b, req, res, ip) {
     existsSync(process.env.WAA_DRAIN_FILE + ".checking")
   )
     throw Error("checking release");
-  if (action === "remote") {
-    if (b.op === "available") return { enabled: !!remote?.available() };
-    check(remote);
-    return remote.browser(b, req, res, ip);
-  }
   const sid = hash(
     (req.headers.cookie || "")
       .split("; ")
@@ -140,6 +135,11 @@ async function api(action, b, req, res, ip) {
   );
   const current = sessions.get(sid);
   const s = current?.end > now() ? current : null;
+  if (action === "remote") {
+    if (b.op === "available") return { enabled: !!remote?.available() };
+    check(remote && s);
+    return remote.browser(b, req, res, ip, s);
+  }
   const owner = s?.owner;
   if (action === "me")
     return s
@@ -569,11 +569,11 @@ function remoteService() {
     const digest = hash(value);
     return [...grants.values()].find((g) => g[field] === digest && live(g));
   };
-  function browser(b, req, res, ip) {
+  function browser(b, req, res, ip, s) {
     if (b.op === "begin") {
       limit("remote" + ip, 10);
       prune();
-      const active = dispatch.bindPeer(b),
+      const active = dispatch.bindPeer(b, s),
         { end: until, generation } = registration();
       check(until > now());
       check(
@@ -583,6 +583,7 @@ function remoteService() {
         secret = token();
       const g = {
         id: hash(secret),
+        session: s,
         owner: hash(control),
         client: b.client,
         generation,
@@ -601,6 +602,7 @@ function remoteService() {
       return { control };
     }
     const g = grants.get(key(req));
+    check(g?.session === s);
     if (!live(g)) {
       // The owner can confirm that nothing remains, even after a rotation
       // between polls. Never return data or cancel a different tab's grant.

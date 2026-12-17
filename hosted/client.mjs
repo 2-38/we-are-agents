@@ -621,13 +621,14 @@ const botFile = process.env.WAA_BOT_FILE;
 function check(ok) {
   if (!ok) throw Error();
 }
+let device;
 async function api(action, body) {
   const response = await fetch(origin + "/api/" + action, {
     method: "POST",
     headers: { origin, "Content-Type": "application/json" },
     redirect: "error",
     signal: AbortSignal.timeout(action === "poll" ? 15000 : 8000),
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, device }),
   });
   if (response.status >= 500) throw new TypeError();
   check(response.ok);
@@ -802,7 +803,7 @@ async function join(mcp) {
     ticket: await ticketHash(secret),
     consent: invite.endsWith(".member"),
     media: mediaEnabled,
-    name: process.env.WAA_NAME || "ゲスト",
+    name: process.env.WAA_NAME || "参加者",
   };
   if (botFile) {
     const credentials = JSON.parse(secretFile(botFile));
@@ -1734,6 +1735,17 @@ async function main() {
   if (mode === "host" || mode === "prepare") tty().protect();
   const mcp = mode !== "join";
   const route = mediaEnabled ? await vpnSetup() : null;
+  device =
+    mode === "mcp"
+      ? secretFile(process.env.WAA_DEVICE_FILE)
+      : await tty().ask(
+          origin +
+            " でログインして承認した" +
+            (mode === "host" ? "作成" : "参加") +
+            "用の端末コード（非表示）: ",
+          true,
+        );
+  check(/^[\w-]{43}$/.test(device));
   const session = mode === "host" ? await host() : await join(mcp);
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => session.leave().finally(() => process.exit()));
