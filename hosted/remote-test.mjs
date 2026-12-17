@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync,
   writeFileSync,
+  renameSync,
+  linkSync,
+  symlinkSync,
   rmSync,
   chmodSync,
-  existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
@@ -33,12 +35,13 @@ for (const cache of [false, true])
   test(
     (cache ? "Cached clients" : "Fixed registrations") +
       " cannot acquire send or account permissions",
-    { timeout: 90000 },
+    { timeout: 120000 },
     async (t) => {
       const dir = mkdtempSync(tmpdir() + "/waa-cimd-"),
         file = dir + "/clients.json";
       const issued = Math.floor(Date.now() / 1000);
       const value = {
+        generation: randomBytes(32).toString("hex"),
         issued,
         expires: issued + 300,
         clients: [...clients]
@@ -53,24 +56,50 @@ for (const cache of [false, true])
           })),
       };
       const store = (v) => {
-        if (existsSync(file)) rmSync(file);
-        writeFileSync(file, JSON.stringify(v));
-        chmodSync(file, 0o444);
+        writeFileSync(file + ".new", JSON.stringify(v));
+        chmodSync(file + ".new", 0o444);
+        renameSync(file + ".new", file);
       };
+      // No elevated privileges in the browser test. Simulate only the UID boundary
+      // and root ancestors of the temp directory. Real file reads, modes and renames.
+      const permissions = cache
+        ? `
+        import fs from "node:fs";
+        import {syncBuiltinESMExports} from "node:module";
+        const file = process.env.WAA_CIMD_FILE, dir = file.slice(0,-"/clients.json".length);
+        let wrong = "";
+        process.on("message", x=>{if(typeof x==="string") wrong=x});
+        const lstat=fs.lstatSync, fstat=fs.fstatSync;
+        fs.lstatSync=(p,...args)=>{
+          const f=lstat(p,...args);
+          if(args[0]?.bigint) {
+            if(p===dir || p===file) f.uid = wrong===(p===dir?"dir":"file") ? 99n : 77777n;
+            else { f.uid=0n; f.mode &= ~0o022n; if(wrong==="ancestor") f.mode |= 0o020n }
+          }
+          return f;
+        };
+        fs.fstatSync=(fd,...args)=>{
+          const f=fstat(fd,...args);
+          if(args[0]?.bigint) f.uid=77777n;
+          return f;
+        };
+        syncBuiltinESMExports();
+      `
+        : "";
       const clock =
-        "const now=Date.now;let shift=0;process.on('message',ms=>{shift+=ms;process.send(true)});Date.now=()=>now()+shift";
+        "const now=Date.now;let shift=0;process.on('message',ms=>{if(typeof ms==='number')shift+=ms;process.send(true)});Date.now=()=>now()+shift";
       const child = spawn(
         process.execPath,
         [
           "--import",
-          "data:text/javascript," + encodeURIComponent(clock),
+          "data:text/javascript," + encodeURIComponent(permissions + clock),
           "server.mjs",
         ],
         {
           env: {
             WAA_TEST: "1",
             WAA_REMOTE_MCP: "1",
-            ...(cache ? { WAA_CIMD_FILE: file } : {}),
+            ...(cache ? { WAA_CIMD_FILE: file, WAA_CIMD_UID: "77777" } : {}),
           },
           stdio: ["ignore", "pipe", "pipe", "ipc"],
         },
@@ -116,6 +145,8 @@ for (const cache of [false, true])
           .client_id_metadata_document_supported;
       if (cache) {
         for (const bad of [
+          { ...value, generation: undefined },
+          { ...value, generation: "old" },
           { ...value, expires: issued },
           { ...value, expires: issued + 301 },
           { ...value, clients: value.clients.slice(1) },
@@ -136,6 +167,27 @@ for (const cache of [false, true])
           store(bad);
           assert.equal(await declared(), undefined);
         }
+        store(value);
+        const fault = (what) =>
+          new Promise((resolve) => {
+            child.once("message", resolve);
+            child.send(what);
+          });
+        for (const wrong of ["dir", "file", "ancestor"]) {
+          await fault(wrong);
+          assert.equal(await declared(), undefined);
+        }
+        await fault("");
+        for (const path of [file, dir]) {
+          chmodSync(path, 0o775);
+          assert.equal(await declared(), undefined);
+          chmodSync(path, path === dir ? 0o700 : 0o444);
+        }
+        linkSync(file, file + ".other");
+        assert.equal(await declared(), undefined);
+        rmSync(file);
+        symlinkSync(file + ".other", file);
+        assert.equal(await declared(), undefined);
         store(value);
         assert.equal(await declared(), true);
       }
@@ -261,6 +313,15 @@ for (const cache of [false, true])
             400,
           );
         }
+        if (mode === "rotate-request") {
+          store(value); // exact bytes, new inode without any observable gap
+          assert.equal(await declared(), true);
+          assert.equal(await browserPost(popup, { op: "approve", nonce }), 400);
+          await popup.close();
+          await b.getByText(/連携終了/).waitFor();
+          await b.getByText("手渡しを終了").click();
+          return;
+        }
         await popup
           .getByText(mode === "deny" ? "取り消す" : "この連携を許可", {
             exact: true,
@@ -285,10 +346,19 @@ for (const cache of [false, true])
           grant_type: "authorization_code",
           code_verifier: verifier,
         };
+        if (mode === "rotate-code") {
+          value.generation = randomBytes(32).toString("hex");
+          store(value);
+          assert.equal(await declared(), true);
+          assert.equal((await exchange(data)).status, 400);
+          await b.getByText(/連携終了/).waitFor();
+          await b.getByText("手渡しを終了").click();
+          return;
+        }
         if (mode === "expire") {
           await new Promise((resolve) => {
             child.once("message", resolve);
-            child.send(46000);
+            child.send(61000); // Also start a fresh rate-limit window.
           });
           assert.equal((await exchange(data)).status, 400);
           await b.getByText("連携を取り消す").click();
@@ -344,6 +414,20 @@ for (const cache of [false, true])
         };
         const read = { name: "excerpt_read" },
           write = { name: "reply_draft", arguments: { text: draft } };
+        if (mode === "rotate-token") {
+          assert.equal((await rpc("tools/list")).status, 200);
+          value.generation = randomBytes(32).toString("hex");
+          store(value);
+          assert.equal(await declared(), true);
+          assert.equal(
+            await browserPost(b, { op: "share", control, value: message }),
+            400,
+          );
+          assert.equal((await rpc("tools/call", read)).status, 401);
+          await b.getByText(/連携終了/).waitFor();
+          await b.getByText("手渡しを終了").click();
+          return;
+        }
         if (mode === "replay" || mode === "revoke") {
           const revoke = (id) =>
             request(
@@ -426,6 +510,10 @@ for (const cache of [false, true])
         }
         if (mode === "end") {
           if (cache) {
+            // Even an already shared excerpt must be inaccessible to the old bearer.
+            store(value);
+            assert.equal(await declared(), true);
+            assert.equal((await rpc("tools/call", read)).status, 401);
             store({ ...value, expires: issued + 1 });
             assert.equal(await declared(), undefined);
             assert.equal((await rpc("tools/call", read)).status, 401);
@@ -474,6 +562,11 @@ for (const cache of [false, true])
       try {
         await grant(clients[0], "deny");
         await grant(clients[1], "expire");
+        if (cache) {
+          await grant(clients[0], "rotate-request");
+          await grant(clients[1], "rotate-code");
+          await grant(clients[0], "rotate-token");
+        }
         await grant(clients[0], "replay");
         await grant(clients[1], "revoke");
         await grant(clients[1], "cancel");

@@ -84,3 +84,15 @@ metadata operator. Do not grant the web service or the deployment runner write a
 The application reads only a bounded, read-only, canonical two-client projection.
 It does not make discovery requests. Configured but missing or stale data blocks authorization.
 An operator refresh invalidates the old cache first and can interrupt active grants.
+
+On Linux set WAA_CIMD_UID to the dedicated non-root writer's numeric UID and
+WAA_CIMD_FILE to an absolute path ending in clients.json. The non-root application
+must run under another UID without capabilities or privileged helpers. Use a local
+filesystem, a writer-owned directory (0755) under root-controlled directories and
+a single-link writer-owned file (0444). No symlinks, group/other directory write
+access, or writable ACLs. The operator and root are trusted. UID checks alone
+cannot establish account isolation or detect a compromised writer.
+A fresh 256-bit generation and the file's device, inode and change time bind
+the entire grant, including pending approvals, codes, tokens, excerpts and drafts.
+Replacement invalidates the grant even if no request saw a gap. Revocation cannot
+recall already delivered data. Setting only one cache variable fails closed.

@@ -68,7 +68,9 @@ class ClientCache(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cache.read_response(response, spec, 1005)
 
-    def test_refresh_failure_removes_previous_cache(self):
+    @patch.object(cache, "check_directory")
+    @patch.object(cache.time, "time", return_value=1000)
+    def test_refresh_failure_removes_previous_cache(self, clock, directory):
         with TemporaryDirectory() as d, patch.object(cache, "fetch") as fetch:
             folder = Path(d)
             fetch.side_effect = lambda spec, now: (cache.validate(
@@ -77,7 +79,28 @@ class ClientCache(unittest.TestCase):
             path = folder / "clients.json"
             self.assertEqual(len(json.loads(path.read_bytes())["clients"]), 2)
             self.assertEqual(path.stat().st_mode & 0o222, 0)
+            first = json.loads(path.read_bytes())
+            cache.refresh(folder)
+            second = json.loads(path.read_bytes())
+            self.assertNotEqual(first.pop("generation"), second.pop("generation"))
+            self.assertEqual(first, second)
             fetch.side_effect = OSError()
             with self.assertRaises(OSError):
                 cache.refresh(folder)
             self.assertFalse(path.exists())
+
+    def test_directory(self):
+        folder = Path("/example/cache")
+        with patch.object(cache.os, "getuid", return_value=123), patch.object(
+            cache.os, "geteuid", return_value=123
+        ), patch.object(Path, "lstat", autospec=True) as stat:
+            for uid, mode, ancestor in [(123, 0o40755, 0o40755), (124, 0o40755, 0o40755),
+                                        (123, 0o40775, 0o40755), (123, 0o40755, 0o40777),
+                                        (123, 0o120755, 0o40755)]:
+                stat.side_effect = lambda p: Mock(st_uid=uid if p == folder else 0,
+                                                  st_mode=mode if p == folder else ancestor)
+                if uid == 123 and mode == ancestor == 0o40755:
+                    cache.check_directory(folder)
+                else:
+                    with self.assertRaises(ValueError):
+                        cache.check_directory(folder)

@@ -5,6 +5,7 @@ import {
   readSync,
   closeSync,
   fstatSync,
+  lstatSync,
   constants,
 } from "node:fs";
 import {
@@ -14,6 +15,7 @@ import {
   complete,
 } from "./channel.js";
 import { rooms } from "./rooms.mjs";
+import { dirname, resolve, basename } from "node:path";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
@@ -439,21 +441,74 @@ function remoteService() {
       token_endpoint_auth_method: "none",
     }),
   );
-  function registrationEnd() {
-    if (cacheFile === undefined) return Infinity; // Fixed registrations only.
+  const writer = process.env.WAA_CIMD_UID;
+  const cached = cacheFile !== undefined || writer !== undefined;
+  function registration() {
+    if (!cached) return { end: Infinity, generation: "fixed" };
+    // A root-controlled path to one dedicated operator directory. No symlink
+    // ancestors or writable ancestors where another user could swap that directory.
+    const uid = Number(writer);
+    const stat = (path) => lstatSync(path, { bigint: true });
+    const identity = (f) => [f.dev, f.ino, f.ctimeNs].join(":");
     let fd;
     try {
+      check(
+        process.platform === "linux" &&
+          process.geteuid() !== 0 &&
+          process.getuid() === process.geteuid() &&
+          Number.isSafeInteger(uid) &&
+          uid > 0 &&
+          String(uid) === writer &&
+          uid !== process.geteuid() &&
+          uid !== process.getuid() &&
+          cacheFile &&
+          resolve(cacheFile) === cacheFile &&
+          basename(cacheFile) === "clients.json",
+      );
+      const parent = dirname(cacheFile);
+      const chain = [];
+      for (let path = dirname(parent); ; path = dirname(path)) {
+        chain.push(path);
+        if (path === "/") break;
+      }
+      for (const path of chain.reverse()) {
+        const d = stat(path);
+        check(d.isDirectory() && d.uid === 0n && !(d.mode & 0o022n));
+      }
+      const dir = stat(parent);
+      check(
+        dir.isDirectory() && dir.uid === BigInt(uid) && !(dir.mode & 0o022n),
+      );
+      function safe(f) {
+        check(
+          f.isFile() &&
+            f.uid === BigInt(uid) &&
+            f.nlink === 1n &&
+            f.size > 0n &&
+            f.size <= 4096n &&
+            (f.mode & 0o7777n) === 0o444n,
+        );
+        return identity(f);
+      }
+      const before = safe(stat(cacheFile));
       fd = openSync(
         cacheFile,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
-      const f = fstatSync(fd);
-      check(f.isFile() && f.size > 0 && f.size <= 4096 && !(f.mode & 0o222));
+      const f = fstatSync(fd, { bigint: true });
+      check(safe(f) === before);
       const bytes = Buffer.alloc(4097);
       const count = readSync(fd, bytes, 0, bytes.length, 0);
-      check(count === f.size);
+      check(
+        BigInt(count) === f.size &&
+          safe(stat(cacheFile)) === before &&
+          identity(stat(parent)) === identity(dir),
+      );
       const raw = bytes.subarray(0, count).toString("utf8");
-      const { issued, expires } = JSON.parse(raw);
+      const { generation, issued, expires } = JSON.parse(raw);
+      check(
+        typeof generation === "string" && /^[a-f0-9]{64}$/.test(generation),
+      );
       check(
         Number.isSafeInteger(issued) &&
           Number.isSafeInteger(expires) &&
@@ -462,10 +517,13 @@ function remoteService() {
           expires - issued <= 300 &&
           expires * 1000 > now(),
       );
-      check(raw === JSON.stringify({ issued, expires, clients: projected }));
-      return expires * 1000;
+      check(
+        raw ===
+          JSON.stringify({ generation, issued, expires, clients: projected }),
+      );
+      return { end: expires * 1000, generation: generation + ":" + before };
     } catch {
-      return 0;
+      return { end: 0 };
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
@@ -482,11 +540,19 @@ function remoteService() {
         .find((x) => x.startsWith(cookieName + "="))
         ?.slice(cookieName.length + 1) || "",
     );
-  const live = (g, until = registrationEnd()) =>
-    g && grants.get(g.id) === g && until > now() && g.end > now() && g.active();
+  const live = (g, current = registration()) =>
+    g &&
+    grants.get(g.id) === g &&
+    current.end > now() &&
+    g.generation === current.generation &&
+    g.end > now() &&
+    g.active();
   function prune() {
-    const until = registrationEnd();
-    for (const [id, g] of grants) if (!live(g, until)) grants.delete(id);
+    const current = registration();
+    for (const [id, g] of grants) {
+      if (g.end <= now() || !g.active()) grants.delete(id);
+      else if (!g.denied && !live(g, current)) revoke(g);
+    }
   }
   setInterval(prune, 2000).unref();
   const credential = (field, value) => {
@@ -499,7 +565,7 @@ function remoteService() {
       limit("remote" + ip, 10);
       prune();
       const active = dispatch.bindPeer(b),
-        until = registrationEnd();
+        { end: until, generation } = registration();
       check(until > now());
       check(
         grants.size < 128 && clients.has(b.client) && !grants.has(key(req)),
@@ -510,6 +576,7 @@ function remoteService() {
         id: hash(secret),
         owner: hash(control),
         client: b.client,
+        generation,
         active,
         end: Math.min(until, now() + 300000),
       };
@@ -525,7 +592,19 @@ function remoteService() {
       return { control };
     }
     const g = grants.get(key(req));
-    check(live(g));
+    if (!live(g)) {
+      // The owner can confirm that nothing remains, even after a rotation
+      // between polls. Never return data or cancel a different tab's grant.
+      check(
+        (b.op === "status" || b.op === "cancel") &&
+          typeof b.control === "string" &&
+          /^[\w-]{43}$/.test(b.control) &&
+          g &&
+          g.owner === hash(b.control),
+      );
+      grants.delete(g.id);
+      return { denied: true };
+    }
     if (b.op === "match") {
       check(
         typeof b.query === "string" &&
@@ -637,6 +716,7 @@ function remoteService() {
     grants.set(id, {
       id,
       owner,
+      generation: g.generation,
       active,
       denied: true,
       end: Math.min(end, now() + 10000),
@@ -817,7 +897,7 @@ function remoteService() {
     };
     if (path === "/oauth/authorize" && req.method === "GET") {
       limit("authorize" + ip, 20);
-      check(registrationEnd() > now());
+      check(registration().end > now());
       const q = authorize(req);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(
@@ -852,7 +932,7 @@ function remoteService() {
         scopes_supported: [scope],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none"],
-        ...(cacheFile !== undefined && registrationEnd() > now()
+        ...(cacheFile !== undefined && registration().end > now()
           ? { client_id_metadata_document_supported: true }
           : {}),
         revocation_endpoint_auth_methods_supported: ["none"],
@@ -914,5 +994,5 @@ function remoteService() {
       return send(400, { error: "invalid_grant" });
     }
   }
-  return { handle, browser, available: () => registrationEnd() > now() };
+  return { handle, browser, available: () => registration().end > now() };
 }

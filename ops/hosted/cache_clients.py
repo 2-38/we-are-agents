@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import stat
 import socket
 import ssl
 import sys
@@ -101,7 +103,18 @@ def fetch(spec, started):
                 return read_response(response, spec, started)
 
 
+def check_directory(directory):
+    uid = os.geteuid()
+    require(uid != 0 and uid == os.getuid() and directory.is_absolute())
+    for parent in reversed(directory.parents):
+        d = parent.lstat()
+        require(stat.S_ISDIR(d.st_mode) and d.st_uid == 0 and not d.st_mode & 0o022)
+    d = directory.lstat()
+    require(stat.S_ISDIR(d.st_mode) and d.st_uid == uid and not d.st_mode & 0o022)
+
+
 def refresh(directory):
+    check_directory(directory)
     target = directory / "clients.json"
     # A failed refresh must not leave an earlier positive declaration.
     target.unlink(missing_ok=True)
@@ -109,7 +122,7 @@ def refresh(directory):
     entries = [fetch(spec, started) for spec in CLIENTS]
     end = min(e[1] for e in entries)
     require(end > time.time())
-    value = {"issued": started, "expires": end, "clients": [e[0] for e in entries]}
+    value = {"generation": secrets.token_hex(32), "issued": started, "expires": end, "clients": [e[0] for e in entries]}
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
         path = Path(f.name)
         f.write(json.dumps(value, separators=(",", ":")).encode("ascii"))
@@ -123,6 +136,6 @@ def refresh(directory):
 if __name__ == "__main__":
     try:
         require(os.getuid() != 0 and len(sys.argv) == 2)
-        refresh(Path(sys.argv[1]).resolve(strict=True))
+        refresh(Path(sys.argv[1]))
     except Exception:
         sys.exit("CIMD refresh unavailable")
