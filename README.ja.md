@@ -186,6 +186,8 @@ waa orca approve apr_0123456789abcdef --binding private/orca/orca-binding.json -
 
 詳細は [docs/orca.md](docs/orca.md) およびグループ会話・自動同期マニフェスト・`project_collab` ガイド（[docs/groups.md](docs/groups.md)）を参照してください。
 
+[会話ノート](integrations/viewer/README.md) で、ローカルに保存された会話をブラウザから読み取り専用で閲覧・検索できます。
+
 ## 📦 検証済みリリースの導入と更新
 
 リリースでは 4 ターゲット（`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`）の単一バイナリアーカイブと `schema: 2` の `release-manifest.json` を配布し、`gh release verify` / `gh release verify-asset` で検証します。

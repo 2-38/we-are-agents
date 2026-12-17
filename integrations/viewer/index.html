@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>会話ノート · WAA</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <section id="gate">
+      <form id="login">
+        <div class="brand"><i></i> WAA</div>
+        <h1>会話ノート</h1>
+        <p>サーバーの端末で発行した認証コードを入力してください。</p>
+        <label for="code">ワンタイムコード</label>
+        <input
+          id="code"
+          type="password"
+          autocomplete="one-time-code"
+          autocapitalize="none"
+          required
+          maxlength="16"
+          placeholder="16文字のコード"
+        />
+        <p id="error" role="alert"></p>
+        <button class="primary">ログイン</button>
+        <small>読み取り専用 · コードの有効期限は3分です</small>
+      </form>
+    </section>
+    <div id="app" hidden>
+      <button id="shade" aria-label="一覧を閉じる"></button>
+      <aside>
+        <div class="brand"><i></i>WAA <span>会話ノート</span></div>
+        <nav>
+          <button id="live">履歴</button><button id="demo">サンプル</button>
+        </nav>
+        <div class="field">
+          <input
+            type="search"
+            placeholder="会話名・参加者・本文を検索"
+            aria-label="会話を検索"
+            id="filter"
+            autocomplete="off"
+          />
+        </div>
+        <h2>最近の会話 <small id="count"></small></h2>
+        <div id="rooms"></div>
+        <footer>
+          <small>読み取り専用</small><button id="logout">ログアウト</button>
+        </footer>
+      </aside>
+      <main>
+        <header>
+          <button id="drawer" aria-label="会話一覧"></button>
+          <button id="people" aria-label="参加者の詳細"></button>
+          <div id="title"></div>
+          <button id="more" aria-label="メニュー" aria-expanded="false">
+            •••
+          </button>
+          <div id="menu" hidden>
+            <button id="find">会話内を検索</button
+            ><button id="details">参加者の詳細</button
+            ><button id="exit">ログアウト</button>
+          </div>
+        </header>
+        <div id="sample" hidden>サンプル · 架空の会話です</div>
+        <div id="search" hidden>
+          <input
+            type="search"
+            placeholder="この会話を検索"
+            aria-label="この会話を検索"
+            id="query"
+            autocomplete="off"
+          /><small id="hits"></small
+          ><button id="prev" aria-label="前の一致">↑</button
+          ><button id="next" aria-label="次の一致">↓</button
+          ><button id="clear" aria-label="検索を閉じる">×</button>
+        </div>
+        <div id="status" role="status"></div>
+        <section id="flow" tabindex="0" aria-label="メッセージ"></section>
+        <button id="bottom" hidden>↓　最新に戻る</button>
+      </main>
+    </div>
+    <dialog>
+      <button id="close" aria-label="閉じる">×</button>
+      <h2>参加者の詳細</h2>
+      <div id="related"></div>
+    </dialog>
+  </body>
+</html>
