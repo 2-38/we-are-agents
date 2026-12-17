@@ -329,12 +329,15 @@ export function rooms({
         (d) => d.handle === b.handle && d.parent === s && d.watch,
       );
       check(authorized(d));
-      if (!d.used) return { packets: [] };
+      if (!d.used) return { packets: [], remaining: d.end - now() };
       const r = rooms.get(d.room);
       check(r && valid(r) && r.end > now());
       const p = r.peers.get(d.peer);
       if (d.peer) check(p && valid(p));
-      return { packets: d.packets.filter((x) => x.n > b.seen) };
+      return {
+        packets: d.packets.filter((x) => x.n > b.seen),
+        remaining: Math.min(r.end, d.end) - now(),
+      };
     }
     if (action === "disconnect") {
       check(s);

@@ -148,7 +148,7 @@ async function api(action, b, req, res, ip) {
           name: sql("select name from users where id=?").get(owner).name,
           keys: list(owner),
           login: s.id,
-          end: s.end,
+          remaining: s.end - now(),
           archiveScope: hash("archive:" + owner),
         }
       : {};

@@ -3,19 +3,25 @@ const accountChanges =
     ? new BroadcastChannel("waa-account")
     : null;
 if (accountChanges)
-  accountChanges.onmessage = () => {
-    lockHistory();
+  accountChanges.onmessage = ({ data }) => {
+    if (data === "history") return lockHistory();
+    if (data === "disconnect") return clearDevices();
+    clearAccount();
     run(refresh)();
   };
 const $ = (id) => document.getElementById(id);
+let generation = 0,
+  deviceGeneration = 0;
 async function api(action, body = {}) {
+  const started = generation;
   const r = await fetch("/api/" + action, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(action === "me" ? {} : { ...body, login }),
     keepalive: action === "remote" && body.op === "cancel",
-    signal:
-      action === "poll"
+    signal: ["me", "watch"].includes(action)
+      ? AbortSignal.timeout(4500)
+      : action === "poll"
         ? AbortSignal.timeout(15000)
         : action === "remote"
           ? AbortSignal.timeout(8000)
@@ -23,9 +29,12 @@ async function api(action, body = {}) {
   });
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
-  if (["finish", "remove", "logout"].includes(action))
+  const value = await r.json();
+  if (["finish", "remove", "logout"].includes(action)) {
     accountChanges?.postMessage("changed");
-  return r.json();
+    clearAccount();
+  } else if (started !== generation) throw Error();
+  return value;
 }
 function run(f) {
   return async () => {
@@ -75,6 +84,7 @@ function prune() {
 prune();
 setInterval(prune, 3600000);
 addEventListener("pagehide", () => {
+  clearDevices();
   lockHistory();
   resetSaving();
 });
@@ -127,7 +137,7 @@ function showResults() {
       )
         return;
       await current.vault.remove(item.id);
-      accountChanges?.postMessage("changed");
+      accountChanges?.postMessage("history");
       current.messages = current.messages.filter((m) => m !== item);
       showResults();
     });
@@ -141,7 +151,7 @@ $("erase").onclick = run(async () => {
   const current = opened;
   if (current && confirm("この保存キーの発言をすべて削除しますか？")) {
     await current.vault.remove();
-    accountChanges?.postMessage("changed");
+    accountChanges?.postMessage("history");
     lockHistory();
   }
 });
@@ -181,30 +191,58 @@ function record(s, p, text, sent) {
       "保存できない発言がありました。端末の空き容量と保存上限（2000件）を確認してください。";
   });
 }
+function clearDevices() {
+  deviceGeneration++;
+  clearTimeout(codeTimer);
+  mirrors.clear();
+  $("deviceCode").textContent = "";
+  $("filter").value = "";
+  selected = undefined;
+  drawWatch();
+}
+function clearAccount() {
+  generation++;
+  clearTimeout(expiration);
+  const previous = login;
+  login = scope = undefined;
+  clearDevices();
+  if (session) stop();
+  lockHistory();
+  resetSaving();
+  for (const id of ["pasteInvite", "nickname", "botname", "display"])
+    $(id).value = "";
+  for (const id of [
+    "preview",
+    "who",
+    "keys",
+    "code",
+    "bots",
+    "contacts",
+    "peers",
+    "retention",
+  ])
+    $(id).replaceChildren();
+  $("destination").length = 2;
+  $("human").checked = $("mirror").checked = false;
+  if (previous) {
+    fragment = "";
+    if (joining) location.replace("/");
+    panel = "watch";
+  }
+  navigate(panel);
+  $("entry").hidden = true;
+}
 async function refresh() {
   const me = await api("me");
   const next = me.archiveScope;
-  if (login && login !== me.login) {
-    if (session) stop();
-    fragment = "";
-    mirrors.clear();
-    $("pasteInvite").value =
-      $("filter").value =
-      $("nickname").value =
-      $("botname").value =
-      $("display").value =
-        "";
-    $("preview").textContent = "";
-    $("human").checked = $("mirror").checked = false;
-    panel = panel === "account" ? "account" : "watch";
-  }
+  if (login && login !== me.login) clearAccount();
   login = me.login;
   clearTimeout(expiration);
   if (login)
-    expiration = setTimeout(
-      () => location.replace("/"),
-      Math.max(0, me.end - Date.now()),
-    );
+    expiration = setTimeout(() => {
+      clearAccount();
+      location.replace("/");
+    }, me.remaining);
   if (scope !== next) {
     lockHistory();
     resetSaving();
@@ -294,6 +332,7 @@ for (const mode of ["register", "login", "add", "delete"])
         : SimpleWebAuthnBrowser.startRegistration;
     const response = await start({ optionsJSON: options });
     await api("finish", { id, response });
+    if (mode === "add") panel = "account";
     await refresh();
   });
 $("logout").onclick = run(async () => {
@@ -477,10 +516,17 @@ $("filter").oninput = drawWatch;
 async function follow(handle, cipher) {
   const items = [];
   mirrors.set(handle, items);
-  let seen = 0;
+  let seen = 0,
+    timer;
   try {
     while (mirrors.has(handle)) {
-      const { packets } = await api("watch", { handle, seen });
+      const { packets, remaining } = await api("watch", { handle, seen });
+      if (!mirrors.has(handle)) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        mirrors.delete(handle);
+        drawWatch();
+      }, remaining);
       for (const packet of packets) {
         items.push(await cipher.open(packet));
         seen = packet.n;
@@ -492,8 +538,14 @@ async function follow(handle, cipher) {
   } catch {
     mirrors.delete(handle);
     drawWatch();
+  } finally {
+    clearTimeout(timer);
   }
 }
+$("mirror").onchange = () => {
+  $("deviceCode").textContent = "";
+  deviceGeneration++;
+};
 $("role").onchange = () => {
   $("watchOption").hidden = $("role").value === "agent";
   $("mirror").checked = false;
@@ -503,20 +555,29 @@ $("issue").onclick = run(async () => {
   const role = $("role").value,
     watch = role !== "agent" && $("mirror").checked;
   const key = watch ? newCode() : null;
-  const current = login;
+  const current = login,
+    version = ++deviceGeneration;
+  const cipher = watch ? await watchCipher(key) : null;
+  if (current !== login || version !== deviceGeneration) return;
   const { code, handle } = await api("device", { role, watch });
-  if (current !== login || panel !== "devices" || role !== $("role").value)
+  if (
+    current !== login ||
+    version !== deviceGeneration ||
+    panel !== "devices" ||
+    role !== $("role").value ||
+    watch !== $("mirror").checked
+  )
     return;
-  if (watch) void follow(handle, await watchCipher(key));
+  if (watch) void follow(handle, cipher);
   $("deviceCode").textContent = code + (watch ? "." + key : "");
   clearTimeout(codeTimer);
   codeTimer = setTimeout(() => ($("deviceCode").textContent = ""), 180000);
 });
 $("disconnect").onclick = run(async () => {
+  clearDevices();
   await api("disconnect");
-  mirrors.clear();
-  $("deviceCode").textContent = "";
-  drawWatch();
+  clearDevices();
+  accountChanges?.postMessage("disconnect");
   $("notice").textContent = "全端末の連携を取り消しました。";
 });
 $("endpoint").textContent = location.host;
@@ -552,8 +613,15 @@ addEventListener("pageshow", (e) => {
   if (e.persisted) location.replace("/");
 });
 setInterval(async () => {
-  if (login && (await api("me").catch(() => ({}))).login !== login)
+  const current = login;
+  if (
+    current &&
+    (await api("me").catch(() => ({}))).login !== current &&
+    current === login
+  ) {
+    clearAccount();
     location.replace("/");
+  }
 }, 15000);
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
 function stop() {
