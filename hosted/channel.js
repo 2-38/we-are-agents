@@ -132,7 +132,9 @@ export async function pollState(api, auth, seen, revision, active, interrupt) {
         !["TimeoutError", "TypeError", "NetworkError"].includes(error.name)
       )
         throw error;
-      await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** retry));
+      await new Promise((resolve) =>
+        setTimeout(resolve, (250 + Math.random() * 150) * 2 ** retry),
+      );
     }
   }
   throw Error();
@@ -1361,14 +1363,17 @@ function guide() {
       if (login && me.login !== login) resetFirst();
       login = me.login;
       content.hidden = !login;
+      document.getElementById("firstLogin").hidden = !!login;
     } catch {
       content.hidden = true;
+      document.getElementById("firstLogin").hidden = false;
       resetFirst();
     }
   }
   if (typeof BroadcastChannel === "function")
     new BroadcastChannel("waa-account").onmessage = () => {
       content.hidden = true;
+      document.getElementById("firstLogin").hidden = false;
       resetFirst();
       gate();
     };
@@ -1473,6 +1478,8 @@ function guide() {
     share.querySelector("textarea").hidden = true;
     document.getElementById("tools").hidden = !!first;
     if (first) {
+      for (const a of document.querySelectorAll(".ownerLink"))
+        a.href = "/" + location.hash;
       void gate();
       showPersonal(first);
       for (const section of document.querySelectorAll("#guide > section"))

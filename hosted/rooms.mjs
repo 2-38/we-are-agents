@@ -41,7 +41,11 @@ export function rooms({
   function consume(d) {
     check(!d.used);
     d.used = true;
-    d.end = Math.min(d.parent.end, now() + 120 * minute);
+    if (d.role !== "local")
+      d.end = Math.min(
+        d.parent.end,
+        now() + (d.role === "agent" ? 3 : 120) * minute,
+      );
   }
 
   function attached(b, s) {
@@ -70,6 +74,7 @@ export function rooms({
       const number = String(randomInt(1000000000, 10000000000)),
         control = token();
       check(!agents.has(number));
+      d.number = number;
       agents.set(number, {
         agent: key(b.pub),
         device: d,
@@ -119,6 +124,7 @@ export function rooms({
     check(owner ? s : !s && cap === x.guest);
     if (op === "cancel") {
       agents.delete(number);
+      devices.delete(x.device.id);
       return {};
     }
     if (!x.owner) {
@@ -302,15 +308,82 @@ export function rooms({
     );
     return { name: bot.name, bot: bot.id, session: s };
   }
+  // A read never refreshes the room lease. Recheck each origin after waking.
+  function watchState(s, d, seen) {
+    if (!authorized(d) || d.parent !== s || !d.watch) return null;
+    let end = d.end;
+    if (d.used && d.role !== "local") {
+      const r = rooms.get(d.room);
+      if (!r || !valid(r) || r.end <= now()) return null;
+      const p = r.peers.get(d.peer);
+      if (d.peer && (!p || !valid(p))) return null;
+      end = Math.min(end, r.end);
+    }
+    const packets = d.packets.filter((x) => x.n > seen);
+    return { packets, remaining: end - now() };
+  }
+  async function watch(s, b, response) {
+    check(authorized(s));
+    const streams = b.streams ?? [b];
+    check(Array.isArray(streams) && streams.length > 0 && streams.length <= 32);
+    const byHandle = new Map();
+    for (const d of devices.values())
+      if (d.parent === s && d.watch) byHandle.set(d.handle, d);
+    const rows = streams.map(({ handle, seen }) => {
+      check(Number.isSafeInteger(seen) && seen >= 0);
+      const d = byHandle.get(handle);
+      byHandle.delete(handle);
+      return { d, seen };
+    });
+    const read = () => rows.map(({ d, seen }) => watchState(s, d, seen));
+    let states = read();
+    if (
+      b.streams &&
+      b.wait &&
+      !response?.destroyed &&
+      waiting < 160 &&
+      states.every((x, i) => x && !x.packets.length && !rows[i].d.wake)
+    ) {
+      await new Promise((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          response?.off("close", wake);
+          for (const { d } of rows) delete d.wake;
+          waiting--;
+          resolve();
+        };
+        const timer = setTimeout(
+          wake,
+          Math.min(2800, ...states.map((x) => x.remaining)),
+        );
+        waiting++;
+        for (const { d } of rows) d.wake = wake;
+        response?.once("close", wake);
+      });
+      check(authorized(s));
+      states = read();
+    }
+    for (const { d } of rows) if (d?.role === "local") d.packets.length = 0;
+    if (b.streams) return { states };
+    check(states[0]);
+    return states[0];
+  }
   async function execute(action, b, s, ip, response) {
     if (action === "device") {
-      check(s && ["create", "join", "agent"].includes(b.role));
+      check(s && ["create", "join", "agent", "local"].includes(b.role));
       limit("devices" + ip, 40);
       check(devices.size < 2048);
       const code = token(),
         id = hash(code);
       const handle = token();
       check(!b.watch || b.role !== "agent");
+      if (b.role === "local") check(b.watch === true);
+      if (b.watch)
+        check(
+          [...devices.values()].filter(
+            (d) => d.parent === s && d.watch && authorized(d),
+          ).length < 32,
+        );
       devices.set(id, {
         handle,
         watch: b.watch === true,
@@ -323,26 +396,18 @@ export function rooms({
       });
       return { code, handle };
     }
-    if (action === "watch" || action === "unwatch") {
+    if (action === "watch") return watch(s, b, response);
+    if (action === "unwatch") {
       check(authorized(s));
       const d = [...devices.values()].find(
-        (d) => d.handle === b.handle && d.parent === s && d.watch,
+        (d) => d.parent === s && d.handle === b.handle && d.watch,
       );
       check(authorized(d));
-      if (action === "unwatch") {
-        d.watch = false;
-        d.packets.length = 0;
-        return {};
-      }
-      if (!d.used) return { packets: [], remaining: d.end - now() };
-      const r = rooms.get(d.room);
-      check(r && valid(r) && r.end > now());
-      const p = r.peers.get(d.peer);
-      if (d.peer) check(p && valid(p));
-      return {
-        packets: d.packets.filter((x) => x.n > b.seen),
-        remaining: Math.min(r.end, d.end) - now(),
-      };
+      d.watch = false;
+      d.packets.length = 0;
+      d.wake?.();
+      if (d.role === "local") devices.delete(d.id);
+      return {};
     }
     if (action === "disconnect") {
       check(s);
@@ -370,6 +435,20 @@ export function rooms({
       );
       s = devices.get(hash(b.device));
       check(authorized(s) && s.role !== "agent");
+      if (s.role === "local") {
+        check(
+          action === "mirror" &&
+            s.watch &&
+            b.n === 1 &&
+            Object.keys(b).length === 3 &&
+            typeof b.box === "string" &&
+            /^[\w-]{54,5672}$/.test(b.box),
+        );
+        consume(s);
+        s.packets.push({ n: 1, box: b.box });
+        s.wake?.();
+        return {};
+      }
       if (action === "proof") check(!s.used && s.role === "join");
       else if (action === "create" || action === "join") {
         check(
@@ -501,6 +580,7 @@ export function rooms({
       if (b.contact) check(directory && b.max === 1);
       const target = b.contact ? saved.get(s.owner, b.contact) : null;
       rooms.set(room, {
+        ref: token(),
         session: s,
         directory,
         target,
@@ -544,6 +624,7 @@ export function rooms({
         access = token();
       r.peers.set(id, {
         ...person,
+        ref: token(),
         last: now(),
         revision: 0,
         media: b.media === true,
@@ -628,6 +709,7 @@ export function rooms({
       );
       limit("mirror" + ip, 120);
       s.packets.push({ n: b.n, box: b.box });
+      s.wake?.();
       if (s.packets.length > 16) s.packets.shift();
       return {};
     }
@@ -707,6 +789,69 @@ export function rooms({
       valid(r) &&
       valid(p) &&
       r.end > now();
+  };
+  function* connections(s) {
+    for (const [room, r] of rooms) {
+      if (!valid(r) || r.end <= now()) continue;
+      for (const person of [r, ...r.peers.values()]) {
+        const login = person.session;
+        if (login.owner !== s.owner || !valid(person)) continue;
+        const host = person === r;
+        const peers = host ? [...r.peers.values()].filter(valid) : [person];
+        const entry = {
+          ref: person.ref,
+          current: (login.parent ?? login) === s,
+          role: host ? "create" : "join",
+          device: !!login.parent,
+          watch: !!login.watch,
+          end: Math.min(r.end, login.end),
+          peers: peers.map((p) => ({
+            name: host ? p.name : r.name,
+            accepted: p.accepted,
+            write: p.write,
+            media: p.accepted && p.write && p.media && r.media,
+          })),
+        };
+        yield [entry, () => (host ? close(room, r) : detach(r, person))];
+      }
+    }
+    for (const d of devices.values()) {
+      if (d.owner !== s.owner || !authorized(d) || d.room) continue;
+      const x = agents.get(d.number);
+      if (
+        d.used &&
+        d.role !== "local" &&
+        (!x || x.end <= now() || (x.personal && !personalLive(x)))
+      )
+        continue;
+      const entry = {
+        ref: d.handle,
+        current: d.parent === s,
+        role: d.role,
+        device: true,
+        watch: d.watch,
+        end: d.end,
+        pending: !d.used,
+        ready: !!(x?.a && x.b),
+      };
+      yield [
+        entry,
+        () => {
+          devices.delete(d.id);
+          d.wake?.();
+          invalidate();
+        },
+      ];
+    }
+  }
+  execute.connections = (s) => [...connections(s)].map(([entry]) => entry);
+  execute.terminate = (s, ref) => {
+    for (const [entry, end] of connections(s))
+      if (entry.ref === ref) {
+        end();
+        return;
+      }
+    check(false);
   };
   execute.invalidate = invalidate;
   execute.count = () =>

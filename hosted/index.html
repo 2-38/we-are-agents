@@ -76,6 +76,17 @@
         </div>
       </aside>
       <div id="reading">
+        <div id="roomBar" hidden>
+          <button class="sub" id="backList" aria-label="会話一覧に戻る">
+            ☰
+          </button>
+          <div>
+            <b id="roomName" tabindex="-1"></b>
+            <div id="participants"></div>
+          </div>
+          <button class="sub" id="showSearch">検索</button>
+          <div id="threadActions"></div>
+        </div>
         <div id="feed"></div>
         <div id="empty">
           <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -126,6 +137,7 @@
         >この端末に許可する操作<select id="role">
           <option value="create">CLI で一時接続を作成</option>
           <option value="join">CLI・MCP で招待に参加</option>
+          <option value="local">署名済みの新規 DM を1件だけ表示</option>
           <option value="agent">ブラウザ参加で1件の返信案を作成</option>
         </select></label
       >
@@ -136,12 +148,28 @@
       <p>
         表示を選ぶと、承認後の発言を専用鍵で暗号化してこのタブに中継します。再読み込みで表示できなくなります。接続は最長2時間、返信案は最長3分です。
       </p>
+      <p id="localHelp" hidden>
+        自分の端末で受信する署名済みの新規 DM
+        1件だけを暗号化して表示します。発行から3分以内に専用端末に入力し、両画面の照合値が一致した場合だけ許可してください。過去の発言取得や送信はできません。
+      </p>
       <button id="issue">この端末を承認してコードを発行</button
       ><output id="deviceCode"></output>
+      <p id="checkValue"></p>
+      <a hidden id="guideBack"
+        >元のタブで番号を入力してください。閉じた場合はガイドを開き直す</a
+      >
       <button id="disconnect" class="sub">端末連携をすべて解除</button>
       <p>
         会話一覧で端末ごとに表示を停止できます。もう一度表示するには新しい承認と接続が必要です。
       </p>
+      <h2>接続と許可</h2>
+      <button id="reloadPermissions" class="sub">最新の状態を確認</button>
+      <p>相手の表示名は自己申告です。申請と承認は別です。</p>
+      <div id="permissions"></div>
+      <h2>ログイン中の端末</h2>
+      <div id="logins"></div>
+      <button id="logoutAll">本人確認して全端末からログアウト</button>
+      <p>紛失した端末に保存されたパスキーは「設定・Bot」で失効してください。</p>
     </section>
     <section hidden id="setup">
       <p id="preview"></p>

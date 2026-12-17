@@ -19,7 +19,14 @@ async function api(action, body = {}) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(action === "me" ? {} : { ...body, login }),
     keepalive: action === "remote" && body.op === "cancel",
-    signal: ["me", "watch"].includes(action)
+    signal: [
+      "me",
+      "watch",
+      "permissions",
+      "terminate",
+      "unwatch",
+      "disconnect",
+    ].includes(action)
       ? AbortSignal.timeout(4500)
       : action === "poll"
         ? AbortSignal.timeout(15000)
@@ -30,7 +37,7 @@ async function api(action, body = {}) {
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
   const value = await r.json();
-  if (["finish", "remove", "logout"].includes(action)) {
+  if (["finish", "remove", "logout"].includes(action) && !value.retained) {
     accountChanges?.postMessage("changed");
     clearAccount();
   } else if (started !== generation) throw Error();
@@ -89,8 +96,16 @@ addEventListener("pagehide", () => {
   resetSaving();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) lockHistory();
-  else prune();
+  if (document.hidden) {
+    lockHistory();
+    clearCode();
+    $("filter").value = "";
+    needsRedraw = true;
+  } else {
+    prune();
+    if (mirrors.size) resumeWatch();
+    else drawWatch();
+  }
 });
 $("keep").onchange = () => {
   if (!$("keep").checked) return resetSaving();
@@ -108,19 +123,24 @@ async function currentScope() {
   }
   return id;
 }
-function showResults() {
+function showResults(limit = 60) {
   const current = opened;
   if (!current) return;
   drawWatch();
   const query = $("query").value.toLocaleLowerCase();
   const results = $("results");
   results.replaceChildren();
+  let count = 0;
   for (const item of current.messages) {
     if (
       item.at <= Date.now() - 180 * 86400000 ||
       ![item.name, item.text].some((x) => x.toLocaleLowerCase().includes(query))
     )
       continue;
+    if (++count > limit) {
+      button(results, "さらに表示", () => showResults(limit + 60));
+      break;
+    }
     const row = element(results, "article");
     element(
       row,
@@ -145,7 +165,7 @@ function showResults() {
   if (!results.childElementCount)
     element(results, "p", "該当する発言はありません。");
 }
-$("query").oninput = showResults;
+$("query").oninput = () => showResults();
 $("lock").onclick = lockHistory;
 $("erase").onclick = run(async () => {
   const current = opened;
@@ -194,8 +214,11 @@ function record(s, p, text, sent) {
 function clearDevices() {
   deviceGeneration++;
   clearTimeout(codeTimer);
+  monitor = 0;
+  for (const d of mirrors.values()) clearTimeout(d.timer);
   mirrors.clear();
-  $("deviceCode").textContent = "";
+  mobileOpen = false;
+  clearCode();
   $("filter").value = "";
   selected = undefined;
   drawWatch();
@@ -212,6 +235,8 @@ function clearAccount() {
   for (const id of ["pasteInvite", "nickname", "botname", "display"])
     $(id).value = "";
   for (const id of [
+    "permissions",
+    "logins",
     "preview",
     "who",
     "keys",
@@ -253,7 +278,7 @@ async function refresh() {
     }
     scope = next;
   }
-  $("deviceCode").textContent = "";
+  clearCode();
   if (joining && !fragment && !session) return location.replace("/");
   if (joining && login && fragment && !session) {
     const [room, secret, pinned] = fragment.split(".");
@@ -413,6 +438,14 @@ $("cancelpair").onclick = run(async () => {
 button($("bots").parentNode, "Bot一覧を更新", showBots);
 let fragment = location.hash.slice(1);
 history.replaceState(null, "", "/");
+if (["first", "first-pickle"].includes(fragment)) {
+  $("role").value = "agent";
+  $("role").onchange?.();
+  $("watchOption").hidden = true;
+  $("guideBack").hidden = false;
+  $("guideBack").href = "/guide#" + fragment;
+  fragment = "devices";
+}
 const panels = ["watch", "devices", "setup", "account", "history", "session"];
 let joining = !!fragment && !panels.includes(fragment);
 let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
@@ -440,7 +473,8 @@ function navigate(target) {
     else a.removeAttribute("aria-current");
   }
   if (panel !== "watch") $("pasteInvite").value = "";
-  if (panel !== "devices") $("deviceCode").textContent = "";
+  if (panel !== "devices") clearCode();
+  else if (login) run(permissions)();
   if (panel !== "account") $("code").textContent = "";
   drawWatch();
 }
@@ -451,13 +485,46 @@ document.addEventListener("click", (e) => {
   navigate(a.hash.slice(1));
   scrollTo(0, 0);
 });
+let mobileOpen = false,
+  limitRows = 60,
+  prior = "",
+  reading;
+function showList() {
+  mobileOpen = false;
+  $("watch").classList.remove("reading");
+  $("filter").focus();
+}
+$("backList").onclick = showList;
+$("showSearch").onclick = () => {
+  showList();
+  $("filter").select();
+};
+addEventListener("keydown", (e) => {
+  if (panel === "watch" && login && e.key === "Escape") showList();
+});
+const clockFormat = new Intl.DateTimeFormat("ja-JP", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
 function drawWatch() {
   const list = $("threads"),
     feed = $("feed");
-  $("threadCount").textContent = "";
-  list.replaceChildren();
-  feed.replaceChildren();
-  if (!login || panel !== "watch") return;
+  const clear = () => {
+    $("threadCount").textContent =
+      $("roomName").textContent =
+      $("participants").textContent =
+        "";
+    list.replaceChildren();
+    feed.replaceChildren();
+    $("threadActions").replaceChildren();
+    $("roomBar").hidden = true;
+    $("watch").classList.remove("reading", "populated");
+  };
+  if (!login || panel !== "watch" || document.hidden) {
+    clear();
+    return;
+  }
   const threads = [];
   for (const [id, row] of session?.peers ?? [])
     if (row.log)
@@ -467,9 +534,14 @@ function drawWatch() {
         items: row.items,
         source: "一時接続",
       });
-  for (const [id, items] of mirrors)
-    if (items.length)
-      threads.push({ id, name: items[0].name, items, source: "端末連携" });
+  for (const [id, d] of mirrors)
+    if (d.items.length)
+      threads.push({
+        id,
+        name: d.items[0].name,
+        items: d.items,
+        source: d.local ? "新規 DM" : "端末連携",
+      });
   if (opened) {
     const groups = new Map();
     for (const m of opened.messages) {
@@ -478,120 +550,323 @@ function drawWatch() {
         groups.set(id, { id, name: m.name, items: [], source: "端末の履歴" });
       groups.get(id).items.push(m);
     }
-    threads.push(...groups.values());
+    for (const t of groups.values()) {
+      t.items.reverse();
+      threads.push(t);
+    }
   }
-  $("empty").hidden = !!threads.length;
-  $("threadCount").textContent = threads.length;
   const q = $("filter").value.trim().toLocaleLowerCase();
   const visible = threads
     .map((t) => ({
       ...t,
-      items: t.name.toLocaleLowerCase().includes(q)
-        ? t.items
-        : t.items.filter((x) => x.text.toLocaleLowerCase().includes(q)),
+      items:
+        !q || t.name.toLocaleLowerCase().includes(q)
+          ? t.items
+          : t.items.filter((x) => x.text.toLocaleLowerCase().includes(q)),
     }))
     .filter((t) => !q || t.items.length);
   const current = visible.find((t) => t.id === selected) ?? visible[0];
+  const focused = list.contains(document.activeElement)
+    ? [...list.children].indexOf(document.activeElement)
+    : -1;
+  list.replaceChildren();
+  $("threadCount").textContent = visible.length;
+  $("watch").classList.toggle("populated", !!threads.length);
+  $("empty").hidden = !!threads.length;
+  $("roomBar").hidden = !current;
   for (const t of visible) {
-    const b = button(list, t.name + " · " + t.source, () => {
+    const b = button(list, "", () => {
       selected = t.id;
+      mobileOpen = true;
       drawWatch();
+      $("roomName").focus();
     });
+    const last = t.items.at(-1);
+    element(b, "time", last ? clockFormat.format(last.at) : "");
+    element(b, "b", t.name);
+    element(
+      b,
+      "span",
+      last ? (last.sent ? "自分" : t.name) + "　" + last.text : t.source,
+    );
     if (current === t) b.setAttribute("aria-current", "true");
   }
+  if (focused >= 0) list.children[focused]?.focus({ preventScroll: true });
+  $("watch").classList.toggle("reading", !!current && mobileOpen);
+  feed.replaceChildren();
+  $("threadActions").replaceChildren();
   if (!current) {
-    if (threads.length) element(feed, "p", "該当する会話はありません。");
+    $("roomName").textContent = $("participants").textContent = "";
+    if (threads.length) element(list, "p", "該当する会話はありません。");
     return;
   }
-  element(feed, "h2", current.name);
-  element(
-    feed,
-    "p",
-    "参加者　自分・" + current.name + "　／　" + current.source,
-  );
-  if (mirrors.has(current.id))
-    button(feed, "この端末の表示を停止", async () => {
-      mirrors.delete(current.id);
-      $("filter").value = "";
-      drawWatch();
+  if (reading !== current.id || prior !== q) {
+    limitRows = 60;
+    reading = current.id;
+    prior = q;
+  }
+  $("roomName").textContent = current.name;
+  $("participants").textContent =
+    current.source + " · 自分と相手 · " + current.items.length + " 件";
+  if (mirrors.has(current.id)) {
+    const actions = element($("threadActions"), "details");
+    element(actions, "summary", "•••").setAttribute("aria-label", "表示の設定");
+    button(actions, "この端末の表示を停止", async () => {
       await api("unwatch", { handle: current.id });
+      removeMirror(current.id);
     });
-  for (const m of current.items) {
-    element(feed, "strong", m.sent ? "自分" : m.name).className = m.sent
-      ? "outgoing"
-      : "incoming";
-    element(feed, "time", new Date(m.at).toLocaleTimeString("ja-JP"));
-    element(feed, "p", m.text);
+  }
+  if (current.items.length > limitRows)
+    button(feed, "前の発言を表示", () => {
+      limitRows += 60;
+      drawWatch();
+      feed.scrollTop = 0;
+    });
+  let date;
+  for (const m of current.items.slice(-limitRows)) {
+    const day = new Date(m.at).toLocaleDateString("ja-JP");
+    if (day !== date) {
+      date = day;
+      element(
+        feed,
+        "div",
+        day === new Date().toLocaleDateString("ja-JP") ? "今日" : day,
+      ).className = "day";
+    }
+    const line = element(feed, "div");
+    const author = m.sent ? $("who").textContent || "自分" : m.name;
+    line.className = m.sent ? "message outgoing" : "message";
+    element(line, "span", Array.from(author)[0]).className = "avatar";
+    element(line, "strong", m.sent ? "自分" : m.name);
+    if (m.sent) element(line, "span", author).className = "tag";
+    element(line, "time", clockFormat.format(m.at));
+    element(line, "p", m.text);
   }
   feed.scrollTop = feed.scrollHeight;
 }
 $("filter").oninput = drawWatch;
-async function follow(handle, cipher) {
-  const items = [];
-  mirrors.set(handle, items);
-  let seen = 0,
-    timer;
-  try {
-    while (mirrors.has(handle)) {
-      const { packets, remaining } = await api("watch", { handle, seen });
-      if (!mirrors.has(handle)) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        mirrors.delete(handle);
-        drawWatch();
-      }, remaining);
-      for (const packet of packets) {
-        items.push(await cipher.open(packet));
-        seen = packet.n;
-        if (items.length > 500) items.shift();
-      }
-      if (packets.length) drawWatch();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+let monitor = 0;
+function removeMirror(handle) {
+  const d = mirrors.get(handle);
+  if (!d) return;
+  clearTimeout(d.timer);
+  mirrors.delete(handle);
+  $("filter").value = "";
+  drawWatch();
+}
+function resumeWatch() {
+  if (!login || !mirrors.size || document.hidden || monitor) return;
+  const id = ++watchEpoch;
+  monitor = id;
+  async function poll() {
+    if (monitor !== id) return;
+    if (!mirrors.size || document.hidden) {
+      monitor = 0;
+      return;
     }
-  } catch {
-    mirrors.delete(handle);
-    $("filter").value = "";
-    drawWatch();
-  } finally {
-    clearTimeout(timer);
+    const streams = Array.from(mirrors, ([handle, d]) => ({
+      handle,
+      seen: d.seen,
+    }));
+    try {
+      const { states } = await api("watch", { streams, wait: !needsRedraw });
+      if (id !== monitor) return;
+      let changed = false;
+      for (const [i, x] of states.entries()) {
+        const handle = streams[i].handle,
+          d = mirrors.get(handle);
+        if (!d) continue;
+        if (!x) {
+          removeMirror(handle);
+          continue;
+        }
+        clearTimeout(d.timer);
+        d.timer = setTimeout(() => removeMirror(handle), x.remaining);
+        try {
+          for (const packet of x.packets) {
+            const item = await d.cipher.open(packet);
+            if (!mirrors.has(handle)) break;
+            d.items.push(item);
+            d.seen = packet.n;
+            if (d.items.length > 500) d.items.shift();
+            changed = true;
+          }
+        } catch {
+          removeMirror(handle);
+        }
+      }
+      if (!document.hidden && (changed || needsRedraw)) {
+        needsRedraw = false;
+        drawWatch();
+      }
+      setTimeout(poll, 120 + Math.random() * 160);
+    } catch {
+      if (id !== monitor) return;
+      clearDevices();
+      $("notice").textContent =
+        "Watch の確認に失敗したため表示を停止しました。端末連携を確認してください。";
+    }
+  }
+  void poll();
+}
+let watchEpoch = 0,
+  needsRedraw = false;
+function follow(handle, cipher, local) {
+  mirrors.set(handle, {
+    items: [],
+    cipher,
+    seen: 0,
+    local,
+    timer: setTimeout(() => removeMirror(handle), 180000),
+  });
+  resumeWatch();
+}
+let permissionsEpoch = 0;
+async function permissions() {
+  const id = ++permissionsEpoch;
+  const { connections, logins } = await api("permissions");
+  if (id !== permissionsEpoch || panel !== "devices" || !login) return;
+  const rows = $("permissions");
+  rows.replaceChildren();
+  const when = (ms) => new Date(ms).toLocaleString("ja-JP", { hour12: false });
+  const roles = {
+    local: "新規 DM 1件の表示",
+    agent: "ブラウザ参加 · 返信案1件",
+    remote: "外部 AI · 抜粋と返信案1件",
+    create: "招待者",
+    join: "参加者",
+  };
+  if (!connections.length)
+    element(rows, "p", "現在の接続や発行中の端末コードはありません。");
+  for (const c of connections) {
+    const row = element(rows, "article");
+    element(
+      row,
+      "b",
+      (c.device && ["create", "join"].includes(c.role) ? "CLI・MCP　" : "") +
+        roles[c.role],
+    );
+    element(
+      row,
+      "p",
+      (c.current ? "このログイン" : "別のログイン") +
+        " · " +
+        when(c.end) +
+        " まで" +
+        (c.device ? " · Watch " + (c.watch ? "許可" : "なし") : ""),
+    );
+    if (c.pending) element(row, "p", "端末コードの利用待ち");
+    if (c.peer) element(row, "p", c.peer);
+    if (c.role === "agent" && !c.pending)
+      element(row, "p", c.ready ? "照合済み" : "照合・承認待ち");
+    if (c.peers && !c.peers.length) element(row, "p", "参加者なし");
+    for (const p of c.peers ?? [])
+      element(
+        row,
+        "p",
+        p.name +
+          " · " +
+          (!p.accepted
+            ? "未承認"
+            : p.write
+              ? "双方向" + (p.media ? "・メディア個別確認" : "")
+              : c.role === "create"
+                ? "相手は受信のみ"
+                : "自分は受信のみ"),
+      );
+    button(row, c.pending ? "コードを取り消す" : "この接続を終了", async () => {
+      if (!confirm("この許可を取り消し、接続を終了しますか？")) return;
+      await api("terminate", { ref: c.ref });
+      removeMirror(c.ref);
+      clearCode();
+      await permissions();
+    });
+  }
+  const devices = $("logins");
+  devices.replaceChildren();
+  for (const l of logins) {
+    const row = element(devices, "article");
+    element(row, "b", l.current ? "現在のログイン" : "別のログイン");
+    element(row, "p", when(l.start) + " から " + when(l.end) + " まで");
+    if (!l.current)
+      button(row, "本人確認して失効", () => reauth("lost", l.ref));
   }
 }
+async function reauth(mode, ref) {
+  if (
+    !confirm(
+      mode === "lost"
+        ? "このログインと付随する接続をすべて終了しますか？"
+        : "全端末からログアウトし、すべての接続を終了しますか？",
+    )
+  )
+    return;
+  const { id, options } = await api("begin", { mode, ref });
+  const response = await SimpleWebAuthnBrowser.startAuthentication({
+    optionsJSON: options,
+  });
+  await api("finish", { id, response });
+  if (mode === "lost") await permissions();
+  else await refresh();
+}
+$("logoutAll").onclick = run(() => reauth("logoutall"));
+$("reloadPermissions").onclick = run(permissions);
+function clearCode() {
+  $("deviceCode").textContent = $("checkValue").textContent = "";
+}
 $("mirror").onchange = () => {
-  $("deviceCode").textContent = "";
+  clearCode();
   deviceGeneration++;
 };
 $("role").onchange = () => {
-  $("watchOption").hidden = $("role").value === "agent";
+  $("watchOption").hidden = ["local", "agent"].includes($("role").value);
+  $("localHelp").hidden = $("role").value !== "local";
   $("mirror").checked = false;
-  $("deviceCode").textContent = "";
+  clearCode();
 };
 $("issue").onclick = run(async () => {
   const role = $("role").value,
-    watch = role !== "agent" && $("mirror").checked;
+    watch = role === "local" || (role !== "agent" && $("mirror").checked);
   const key = watch ? newCode() : null;
   const current = login,
     version = ++deviceGeneration;
   const cipher = watch ? await watchCipher(key) : null;
   if (current !== login || version !== deviceGeneration) return;
   const { code, handle } = await api("device", { role, watch });
+  const value = code + (watch ? "." + key : "");
+  const fingerprint =
+    role === "local"
+      ? Array.from(
+          new Uint8Array(
+            await crypto.subtle.digest(
+              "SHA-256",
+              new TextEncoder().encode(value),
+            ),
+          ).slice(0, 5),
+          (v) => v.toString(16).padStart(2, "0"),
+        ).join("")
+      : "";
   if (
     current !== login ||
     version !== deviceGeneration ||
     panel !== "devices" ||
     role !== $("role").value ||
-    watch !== $("mirror").checked
+    (role !== "local" && watch !== $("mirror").checked)
   )
     return;
-  if (watch) void follow(handle, cipher);
-  $("deviceCode").textContent = code + (watch ? "." + key : "");
+  if (watch) follow(handle, cipher, role === "local");
+  $("deviceCode").textContent = value;
+  $("checkValue").textContent = fingerprint ? "照合　" + fingerprint : "";
+  run(permissions)();
   clearTimeout(codeTimer);
-  codeTimer = setTimeout(() => ($("deviceCode").textContent = ""), 180000);
+  codeTimer = setTimeout(clearCode, 180000);
 });
 $("disconnect").onclick = run(async () => {
   clearDevices();
   await api("disconnect");
   clearDevices();
   accountChanges?.postMessage("disconnect");
+  await permissions();
   $("notice").textContent = "全端末の連携を取り消しました。";
 });
 $("endpoint").textContent = location.host;

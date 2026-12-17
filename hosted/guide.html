@@ -64,10 +64,10 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
       <p>
         本人のログインとブラウザ参加用の端末承認が必要です。会話相手は不要です。返信案はこの画面だけに戻り、送信先はありません。実機・ログインは未検証です。
       </p>
-      <p>
-        <a href="/#devices" target="_blank" rel="noopener"
-          >Watch でログインし、端末連携を承認</a
-        >してからこの画面を再読み込みしてください。端末コードは本人が専用ブラウザーに直接入力します。
+      <p id="firstLogin">
+        <a class="ownerLink" target="_blank" rel="noopener"
+          >Watch でパスキー登録・ログイン</a
+        >後、このタブへ戻ってください。コードの発行は専用ブラウザーを引き継いでからです。
       </p>
       <div id="firstContent" hidden>
         <div id="compose">
@@ -102,6 +102,14 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
             </p>
             <div id="firstShare"></div>
             <p data-personal="take"></p>
+            <p>
+              専用ブラウザーの入力欄が見えたら、<a
+                class="ownerLink"
+                target="_blank"
+                rel="noopener"
+                >本人の Watch で端末コードを発行</a
+              >。3分以内に本人が専用ブラウザーの「ブラウザ参加用の端末コード」欄に直接入力し、「公開番号を作る」を押します。チャットには上の案内だけを渡し、端末コードは貼り付けません。
+            </p>
             <p>
               画面の番号を本人が入力し、両画面を直接照合します。番号は発行から最長3分です。
             </p>

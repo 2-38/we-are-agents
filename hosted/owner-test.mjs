@@ -107,6 +107,10 @@ test(
           await p.locator("#feed strong").allTextContents(),
           p === a ? ["自分", "参加者"] : ["招待者", "自分"],
         );
+        if (p === b) {
+          await p.locator("#threads button").first().click();
+          await p.click("#backList");
+        }
         await p.fill("#filter", "返答");
         assert.equal(await p.locator("#feed strong").count(), 1);
         await p.fill("#filter", "");
@@ -117,6 +121,8 @@ test(
         );
       }
       if (both) {
+        await b.locator("#threads button").first().click();
+        await b.locator("#threadActions summary").click();
         await b.getByText("この端末の表示を停止").click();
         await b.waitForSelector("#empty");
         assert.equal(await a.locator("#feed strong").count(), 2);

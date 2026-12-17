@@ -193,6 +193,8 @@ test("isolated hosted service", async (t) => {
   await guest.getByText("受信しました").waitFor();
   await guest.click('nav a[href="#watch"]');
   assert.equal(await guest.locator("#feed strong").count(), 2);
+  await guest.locator("#threads button").first().click();
+  await guest.click("#backList");
   await guest.fill("#filter", "受信");
   assert.equal(await guest.locator("#feed strong").count(), 1);
   await guest.click("#activeLink");

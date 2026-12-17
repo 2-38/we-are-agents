@@ -425,3 +425,64 @@ main:has(#watch) #requirements[open]{text-align:left}
   #watch aside:has(#threads:empty) h2 {margin:0}
   #watchTools {gap:14px}
 }
+/* The conversation view shares the standalone Watch's two-pane layout. */
+body:has(#watch.populated:not([hidden])) {
+  --paper:#fff;--ink:#18181b;--quiet:#6b6b74;--line:#e9e9ec;--surface:#f5f5f6;--own:#2a32e2;
+  background:var(--paper);color:var(--ink);
+}
+body:has(#watch.populated:not([hidden]))>header {position:absolute;top:0;left:0;width:271px;border:0;padding:14px 16px;z-index:1}
+body:has(#watch.populated:not([hidden])) #navigation {position:fixed;left:9px;bottom:58px;width:252px;gap:4px}
+body:has(#watch.populated:not([hidden])) #navigation a{font-size:12px;padding:5px;border:1px solid var(--line);background:var(--paper);color:var(--ink)}
+body:has(#watch.populated:not([hidden])) #navigation a[aria-current]{background:var(--surface)}
+main:has(#watch.populated:not([hidden])){max-width:none;padding:0;margin:0}
+main:has(#watch.populated:not([hidden]))>:is(.guide,footer,#requirements){display:none}
+main:has(#watch.populated:not([hidden])) #notice:not(:empty){position:absolute;top:55px;left:10%;right:10%;padding:8px}
+#watch.populated {height:100dvh;margin:0;grid-template-columns:272px minmax(0,1fr);border:0;background:var(--paper);color:var(--ink);min-height:0}
+#watch.populated aside{padding:0 8px;min-height:0;border-color:var(--line)}
+#watch.populated #filter{margin:68px 4px 0;width:calc(100% - 8px);background:var(--paper);color:var(--ink);font-size:13px;padding:6px 10px;border:1px solid var(--line)}
+#watch.populated h2 {margin:14px 8px 6px;color:var(--quiet);font-weight:500;font-size:13px}
+#watch.populated #threads {overflow:auto;flex:1;margin-bottom:94px}
+#watch.populated #threads button{background:transparent;color:var(--ink);padding:7px 10px;font-size:14px;border-radius:8px;line-height:1.5}
+#watch.populated #threads button:is([aria-current],:hover){background:var(--surface)}
+#threads b,#threads span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#threads span,#threads time,#participants,#watch.populated #watchTools,#threadCount{font-size:12px;font-weight:400;color:var(--quiet)}
+#threads time{float:right}
+#watch.populated #reading{display:flex;flex-direction:column;min-height:0;padding:0}
+#roomBar{display:flex;align-items:center;gap:12px;min-height:56px;padding:0 24px;border-bottom:1px solid var(--line)}
+#roomBar>div:first-of-type{flex:1;min-width:0;line-height:1.4}
+#roomName{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#backList{display:none}
+#watch #roomBar button,#watch #threadActions summary,#watch.populated #watchLogout,#watch #feed button{padding:4px 10px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-size:13px;color:var(--ink);font-weight:500;margin:0}
+#watch.populated #watchTools{padding:12px 6px;border-top:1px solid var(--line)}
+#threadActions details{position:relative;margin:0}
+#threadActions summary{list-style:none;cursor:pointer}
+#threadActions button{position:absolute;right:0;top:36px;width:max-content;max-width:70vw;z-index:2}
+#watch.populated #feed{max-height:none;flex:1;overflow:auto;padding:18px max(16px, (100% - 720px)/2)}
+.message{position:relative;padding-left:40px;margin:16px 0 22px;line-height:1.5}
+#watch #feed .message p{color:var(--ink);font-size:16px;margin:4px 0;line-height:1.55}
+#feed .message time{color:var(--quiet)}
+#feed .message strong{margin-right:8px;color:var(--ink)}
+#feed .day{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--quiet);margin:8px 0 18px}
+#feed .day:after{content:"";height:1px;flex:1;background:var(--line)}
+.avatar{position:absolute;top:0;left:0;display:grid;place-items:center;font-size:12px;font-weight:700;height:28px;width:28px;border-radius:50%;background:#f7dafa;color:#702269}
+.outgoing .avatar{color:var(--own);background:#eeeffe}
+.tag{color:var(--own);border:1px solid var(--line);font-size:12px;border-radius:4px;padding:1px 5px;margin-right:8px}
+@media (prefers-color-scheme:dark){
+body:has(#watch.populated:not([hidden])){color-scheme:dark;--paper:#111113;--ink:#ededef;--quiet:#a0a0ab;--line:#29292e;--surface:#212125;--own:#949aff}
+#watch.populated .avatar{background:#5c335c;color:#fcdafa}
+#watch.populated .outgoing .avatar{background:#242554;color:#b3b8ff}
+}
+@media(max-width:680px){
+body:has(#watch.populated:not([hidden]))>header{width:100%;max-width:100%}
+body:has(#watch.populated:not([hidden])) #navigation{width:calc(100% - 18px)}
+body:has(#watch.reading:not([hidden]))>header,#watch.populated.reading aside,#watch.populated:not(.reading) #reading{display:none}
+#watch.populated aside,#watch.populated #reading{height:100dvh}
+#backList{display:block}
+#roomBar{padding:0 10px;gap:8px}
+#roomBar button,#threadActions summary{min-width:38px;min-height:38px;display:grid;place-items:center;padding:4px}
+#roomBar #threadActions button{padding:8px}
+#watch.populated #threads button{font-size:16px;padding:10px}
+#watch.populated #filter{font-size:16px}
+.message{padding-left:32px}
+.avatar{width:24px;height:24px}
+}

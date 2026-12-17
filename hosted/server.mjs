@@ -102,6 +102,7 @@ function login(res, owner) {
   const secret = token();
   sessions.set(hash(secret), {
     id: hash(secret),
+    ref: token(),
     owner,
     end: now() + 8 * 3600000,
     auth: now(),
@@ -152,6 +153,28 @@ async function api(action, b, req, res, ip) {
           archiveScope: hash("archive:" + owner),
         }
       : {};
+  if (action === "permissions") {
+    check(s);
+    return {
+      logins: [...sessions.values()]
+        .filter((x) => x.owner === owner && x.end > now())
+        .map((x) => ({
+          ref: x.ref,
+          current: x === s,
+          start: x.auth,
+          end: x.end,
+        })),
+      connections: [
+        ...dispatch.connections(s),
+        ...(remote?.connections(s) ?? []),
+      ],
+    };
+  }
+  if (action === "terminate") {
+    check(s && typeof b.ref === "string");
+    if (!remote?.terminate(s, b.ref)) dispatch.terminate(s, b.ref);
+    return {};
+  }
   if (action === "logout") {
     if (sessions.delete(sid)) dispatch.invalidate();
     return {};
@@ -170,23 +193,32 @@ async function api(action, b, req, res, ip) {
     limit("auth" + ip, 20);
     const mode = b.mode;
     check(
-      ["add", "register", "login", "delete"].includes(mode) &&
-        pending.size < 2000,
+      ["add", "register", "login", "delete", "logoutall", "lost"].includes(
+        mode,
+      ) && pending.size < 2000,
     );
     if (mode === "add") fresh(s);
-    const deleting = mode === "delete";
-    if (deleting) check(s);
-    const user = mode === "add" || deleting ? owner : token();
+    const confirming = ["delete", "logoutall", "lost"].includes(mode);
+    const target =
+      mode === "lost"
+        ? [...sessions.values()].find(
+            (x) =>
+              x.ref === b.ref && x !== s && x.owner === owner && x.end > now(),
+          )
+        : null;
+    if (mode === "lost") check(target);
+    if (confirming) check(s);
+    const user = mode === "add" || confirming ? owner : token();
     const display =
-      mode === "login" || deleting
+      mode === "login" || confirming
         ? null
         : mode === "add"
           ? sql("select name from users where id=?").get(owner).name
           : name(b.name);
     const options =
-      mode === "login" || deleting
+      mode === "login" || confirming
         ? await generateAuthenticationOptions({
-            allowCredentials: deleting
+            allowCredentials: confirming
               ? list(owner).map(({ id }) => ({ id }))
               : undefined,
             rpID,
@@ -207,6 +239,8 @@ async function api(action, b, req, res, ip) {
     const id = token();
     pending.set(id, {
       mode,
+      confirming,
+      target,
       user,
       display,
       sid,
@@ -227,13 +261,13 @@ async function api(action, b, req, res, ip) {
       requireUserVerification: true,
     };
     let user = p.user;
-    if (p.mode === "login" || p.mode === "delete") {
+    if (p.mode === "login" || p.confirming) {
       const k = sql("select * from keys where id=?").get(b.response.id);
       check(
         k &&
           (b.response.response.userHandle ===
             Buffer.from(k.owner).toString("base64url") ||
-            (p.mode === "delete" && !b.response.response.userHandle)),
+            (p.confirming && !b.response.response.userHandle)),
       );
       const v = await verifyAuthenticationResponse({
         ...args,
@@ -248,7 +282,7 @@ async function api(action, b, req, res, ip) {
           ).changes,
       );
       user = k.owner;
-      if (p.mode === "delete") {
+      if (p.confirming) {
         check(
           s &&
             sessions.get(sid) === s &&
@@ -256,6 +290,22 @@ async function api(action, b, req, res, ip) {
             owner === p.user &&
             owner === user,
         );
+        if (p.mode === "logoutall") {
+          logoutAll(owner);
+          audit(p.mode, owner);
+          return {};
+        }
+        if (p.mode === "lost") {
+          check(
+            p.target.owner === owner &&
+              p.target.end > now() &&
+              sessions.delete(p.target.id),
+          );
+          dispatch.invalidate();
+          audit(p.mode, owner);
+          return { retained: true };
+        }
+        check(p.mode === "delete");
         db.exec("begin");
         try {
           sql("delete from bots where owner=?").run(owner);
@@ -587,6 +637,7 @@ function remoteService() {
       const g = {
         id: hash(secret),
         session: s,
+        ref: token(),
         owner: hash(control),
         client: b.client,
         generation,
@@ -1009,5 +1060,30 @@ function remoteService() {
       return send(400, { error: "invalid_grant" });
     }
   }
-  return { handle, browser, available: () => registration().end > now() };
+  function connections(s) {
+    return [...grants.values()]
+      .filter((g) => g.session.owner === s.owner && !g.denied && live(g))
+      .map((g) => ({
+        ref: g.ref,
+        current: g.session === s,
+        role: "remote",
+        peer: clients.get(g.client)[0],
+        end: g.end,
+      }));
+  }
+  function terminate(s, ref) {
+    for (const g of grants.values())
+      if (g.ref === ref && g.session.owner === s.owner && live(g)) {
+        revoke(g);
+        return true;
+      }
+    return false;
+  }
+  return {
+    handle,
+    browser,
+    connections,
+    terminate,
+    available: () => registration().end > now(),
+  };
 }
