@@ -783,10 +783,17 @@ test("reconnect requests unread messages immediately and never retries authoriza
 });
 
 import { transferChecks } from "./history-test.mjs";
-test(
-  "manual encrypted history transfer to the owner's independent backup login",
-  { timeout: 90000 },
-  async (t) => {
+for (const [name, check] of [
+  [
+    "manual encrypted history transfer to the owner's independent backup login",
+    transferChecks,
+  ],
+  [
+    "initial access recovery never replays actions or trusts a delayed login",
+    accessRecovery,
+  ],
+])
+  test(name, { timeout: 90000 }, async (t) => {
     const child = spawn(process.execPath, ["server.mjs"], {
       env: { WAA_TEST: "1" },
       stdio: "ignore",
@@ -801,6 +808,111 @@ test(
       executablePath: process.env.CHROME,
     });
     t.after(() => browser.close());
-    await transferChecks(browser, origin);
-  },
-);
+    await check(browser, origin);
+  });
+
+async function accessRecovery(browser) {
+  const context = await browser.newContext();
+  const owner = await context.newPage();
+  owner.setDefaultTimeout(7500);
+  await owner.goto(origin);
+  await register(owner, false, "最初のアカウント");
+  const tab = await owner.context().newPage();
+  tab.setDefaultTimeout(7500);
+  const actions = [];
+  let mode;
+  let release, captured;
+  const defer = () => {
+    mode = "delayed";
+    return new Promise((resolve) => (captured = resolve));
+  };
+  await tab.route("**/api/**", async (route) => {
+    const action = new URL(route.request().url()).pathname.slice(5);
+    actions.push(action);
+    if (action !== "me") return route.continue();
+    const current = mode;
+    mode = null;
+    if (current === "offline") return route.abort();
+    if (current === "timeout") return;
+    if (current === "delayed") {
+      const response = await route.fetch();
+      await new Promise((resolve) => {
+        release = resolve;
+        captured();
+      });
+      return route.fulfill({ response });
+    }
+    if (current)
+      return route.fulfill({
+        status: current,
+        contentType: "text/html",
+        body: current === 403 ? "" : "<html>Unavailable</html>",
+      });
+    return route.continue();
+  });
+  const retry = tab.locator("#retryLogin");
+  for (const [width, fault] of [
+    [375, 403],
+    [1280, 503],
+    [320, "offline"],
+    [390, "timeout"],
+  ]) {
+    await tab.setViewportSize({ width, height: 720 });
+    mode = fault;
+    await tab.goto(origin);
+    await retry.waitFor();
+    const rect = await retry.boundingBox();
+    assert.ok(rect.width >= 220 && rect.y + rect.height < 720);
+    assert.ok(
+      (await tab.isHidden("#entry")) && (await tab.isHidden("#navigation")),
+    );
+  }
+  assert.deepEqual(actions, ["me", "me", "me", "me"]);
+  const held = defer();
+  await retry.evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  await held;
+  assert.equal(actions.length, 5);
+  assert.ok(await retry.isDisabled());
+  await owner.click("#watchLogout");
+  await owner.waitForSelector("#entry");
+  await tab.waitForSelector("#retryLogin:enabled");
+  await register(owner, false, "次のアカウント");
+  release();
+  await retry.focus();
+  await tab.keyboard.press("Enter");
+  await tab.waitForSelector("#navigation");
+  await tab.click('nav a[href="#account"]');
+  await tab.waitForFunction(
+    () => document.querySelector("#who").textContent === "次のアカウント",
+  );
+  assert.ok(actions.every((a) => ["me", "bots", "contacts"].includes(a)));
+  mode = 403;
+  const part = "a".repeat(43);
+  await tab.goto("about:blank");
+  await tab.goto(origin + "/#" + part + "." + part + ".B" + part + part);
+  await retry.waitFor();
+  await retry.click();
+  await tab.waitForSelector("#watch");
+  assert.ok(!actions.includes("preview"));
+  mode = 503;
+  await tab.reload();
+  await retry.waitFor();
+  const snapshot = defer();
+  await retry.click();
+  await snapshot;
+  // End the session without a broadcast. The held response still has the old login.
+  const logout = await owner.request.post(origin + "/api/logout", {
+    headers: { Origin: origin },
+    data: {},
+  });
+  assert.ok(logout.ok());
+  release();
+  await tab.waitForSelector("#entry");
+  assert.ok(await tab.isHidden("#navigation"));
+  assert.ok(actions.every((a) => ["me", "bots", "contacts"].includes(a)));
+  await tab.close();
+  await context.close();
+}

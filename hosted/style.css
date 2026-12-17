@@ -525,3 +525,11 @@ body:has(#watch.reading:not([hidden]))>header,#watch.populated.reading aside,#wa
 #history button:disabled {opacity: .55; cursor: not-allowed}
 #transfer {padding: 16px; border: 1px solid #dedee2; border-radius: 12px}
 #transfer h3 {margin: 0}
+
+#accessFailure {
+  max-width: 440px;
+  margin: 3vh auto;
+  padding: 16px;
+}
+#accessTitle {font-size: 23px; line-height: 1.45}
+#retryLogin {width: 100%; margin: 6px 0}

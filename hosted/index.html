@@ -31,6 +31,11 @@
   </header>
   <main>
     <p id="notice" role="alert"></p>
+    <section id="accessFailure" hidden aria-labelledby="accessTitle">
+      <h1 id="accessTitle">ログイン状態を確認できません</h1>
+      <p role="status" id="accessMessage"></p>
+      <button id="retryLogin">ログイン状態を再確認</button>
+    </section>
     <section id="entry" hidden>
       <svg aria-hidden="true" viewBox="0 0 48 48">
         <path

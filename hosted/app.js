@@ -7,6 +7,7 @@ if (accountChanges)
     if (data === "history") return lockHistory();
     if (data === "disconnect") return clearDevices();
     clearAccount();
+    if (!$("accessFailure").hidden) return accessFailed();
     run(refresh)();
   };
 const $ = (id) => document.getElementById(id);
@@ -462,8 +463,47 @@ function clearAccount() {
   navigate(panel);
   $("entry").hidden = true;
 }
+function accessFailed() {
+  $("entry").hidden = true;
+  $("accessFailure").hidden = false;
+  $("retryLogin").disabled = false;
+  $("accessMessage").textContent =
+    "接続を確かめてから、もう一度お試しください。発言や操作は再送しません。" +
+    (joining ? "招待は復旧後にリンクを開き直してください。" : "");
+}
+$("retryLogin").onclick = run(async () => {
+  if ($("retryLogin").disabled || $("accessFailure").hidden) return;
+  $("retryLogin").disabled = true;
+  $("accessMessage").textContent = "ログイン状態を確認しています…";
+  await refresh();
+});
 async function refresh() {
-  const me = await api("me");
+  const started = generation;
+  const retry = !$("accessFailure").hidden;
+  let me;
+  try {
+    me = await api("me");
+    // A delayed login snapshot may predate revocation in another browser.
+    if (retry && me.login) me = await api("me");
+  } catch (error) {
+    if (started !== generation) return;
+    if (login) throw error;
+    return accessFailed();
+  }
+  if (started !== generation) return;
+  if (retry) {
+    $("accessFailure").hidden = true;
+    panel = "watch";
+    if (joining) {
+      joining = false;
+      fragment = "";
+      configureInvite();
+      $("intro").textContent = initialIntro;
+      $("options").hidden = false;
+      $("start").textContent = initialStart;
+      $("start").disabled = false;
+    }
+  }
   const next = me.archiveScope;
   if (login && login !== me.login) clearAccount();
   login = me.login;
@@ -800,6 +840,8 @@ let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
   selected,
   codeTimer;
 const mirrors = new Map();
+const initialIntro = $("intro").textContent,
+  initialStart = $("start").textContent;
 if (joining)
   $("intro").textContent =
     "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。";
@@ -834,6 +876,7 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest('a[href^="#"]');
   if (!a || !panels.includes(a.hash.slice(1))) return;
   e.preventDefault();
+  if (!$("accessFailure").hidden) return;
   navigate(a.hash.slice(1));
   scrollTo(0, 0);
 });
@@ -1269,6 +1312,7 @@ configureInvite();
 addEventListener("hashchange", () => {
   const candidate = location.hash.slice(1);
   history.replaceState(null, "", "/");
+  if (!$("accessFailure").hidden) return;
   if (panels.includes(candidate)) return navigate(candidate);
   if (!inviteFormat.test(candidate) || session) {
     $("notice").textContent =
