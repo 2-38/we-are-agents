@@ -132,6 +132,17 @@ waa connect reply --dir "$link" --message-id ID_FROM_LAST_READ
 
 公式 Tools 資料の対象は Claude、Codex、Grok Build、OpenCode、対応する ACP エージェント（Kiro、Antigravity など）です。OpenCode 1.x は T3 がサーバーを起動する場合のみで、既存 URL 接続は対象外です。T3 内の Muse Code と Pi はこの注入に非対応です。単独の Muse Code には下表の設定があります。
 
+### T3 から Qwen Code を使う場合
+
+1. 専用プロジェクトに限定して上記の Tools を設定します。先に `waa connect test --dir "$link"` で未承認時の拒否を確認します。これは WAA の単体確認です。
+2. [T3 の ACP](https://t3.codes/docs/providers-acp) でローカルの [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/developers/daemon/03-acp-bridge/) を `qwen --acp` で起動する構成を使い、新規セッションで受信ツールを確認します。WAA を Qwen 側にも二重登録しません。
+3. 受信ツールが後から検索する扱いになり、起動時から必要な場合は、実際に登録されたツール名を確認してください。試験ではサーバー名を `waa` に固定し、Qwen Code 0.30.5 の [`tools.visible`](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/) に `["mcp__waa__check_inbox"]` を指定しました。自動生成された名前が異なる場合、この例はそのまま使えません。Qwen 側の [`includeTools`](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/) は個別サーバーが公開するツールを絞ります。どちらも実行許可を与えません。試験では T3 からの注入に `includeTools` を使っていません。
+4. 上の手順どおり `connection_status` と本人端末で照合して今回の接続だけを許可し、Qwen 側でも該当する読取だけを1回許可します。切断は `waa connect disconnect --dir "$link"`、確認は `waa connect status --dir "$link"` です。Tools の項目を外してプロバイダーセッションを終了します。
+
+**隔離試験の条件**　T3 0.1.16 の実サーバーが専用プロジェクトだけに WAA を渡し、対照プロジェクトには渡しませんでした。試験用の ACP・MCP 中継でサーバーと引数を照合し、本人承認前の拒否を確認後、受信1回だけを通しました。ツール検索と補助要求を遮断したため、上記の起動時表示が必要でした。模擬 Reason、実 WAA、ローカル Qwen3-4B Q4_K_M を使い、モデル入力を元の依頼とツール交換に絞った試行で、署名済み合成 DM だけにある乱数語とモデルの答えが一致し、T3 でも回答を確認しました。
+
+**履歴を編集しない試験**　約2.9万文字の入力で初回推論中に切断し、再要求を拒否した回は未読で終了しました。次の試験では隔離した Qwen Code の [モデル設定](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) に `generationConfig.timeout = 420000`（ミリ秒）、`maxRetries = 1` を指定しました。初回切断後、試験用中継が最初の結果を破棄し、読取前の同一履歴・同一ツールに限り推論をもう1回通しました。WAA の読取は1回で、モデルと T3 の回答に乱数語が含まれました。余分な文もあり完全一致ではありません。補助要求と他のツールは引き続き遮断しました。この設定だけで再試行を制御できるか、試験用中継のない構成で動くかは未確認です。読取や送信そのものを自動で再試行しないでください。
+
 ## 設定例の選び方
 
 `waa connect profiles` で識別子、接続方式、検証範囲を一覧できます。公式仕様は設定形式の照合までです。製品ごとのチャット利用や送受信の保証はありません。

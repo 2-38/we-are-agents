@@ -343,6 +343,9 @@ enum UpdateCommands {
 enum OrcaCommands {
     /// Review one verified DM or write a new one on an owner-only, pinned pair.
     Direct {
+        /// Suggest one local, unsent reply on supported Linux hosts. Requires pinned offline files.
+        #[arg(long)]
+        draft_only: bool,
         #[arg(long)]
         dir: PathBuf,
     },
@@ -1039,8 +1042,9 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
         Commands::Orca { command } => match command {
-            OrcaCommands::Direct { dir } => {
-                direct::run(&dir).map_err(|_| {
+            OrcaCommands::Direct { dir, draft_only } => {
+                direct::run(&dir, draft_only).map_err(|_| {
+                    if draft_only { return "下書きを中止しました。対応環境、期限と許可を確認するか手入力してください。送信はありません。".to_string(); }
                     "Direct DM stopped. Check the connection and permissions. If submitted, confirm delivery before retrying.".to_string()
                 })?;
                 Ok(0)

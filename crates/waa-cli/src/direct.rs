@@ -99,7 +99,11 @@ fn config(dir: &Path) -> Result<(Target, String, String, String)> {
     Ok((target, read("binding.json")?, read("policy.toml")?, active))
 }
 
-pub(super) fn run(dir: &Path) -> Result<()> {
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod draft;
+
+pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
+    require(!draft_only || cfg!(all(target_os = "linux", target_arch = "x86_64")))?;
     require(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal())?;
     let dir = dir.canonicalize()?;
     let initial = config(&dir)?;
@@ -154,7 +158,12 @@ pub(super) fn run(dir: &Path) -> Result<()> {
     for (index, (_, time)) in pending.iter().enumerate() {
         println!("{}  {time:?}", index + 1);
     }
-    let choice = line("1件を読むには番号、新規作成は new、終了は Enter")?;
+    let choice = line(if draft_only {
+        "手元で下書きを試す1件の番号、終了は Enter"
+    } else {
+        "1件を読むには番号、新規作成は new、終了は Enter"
+    })?;
+    require(!draft_only || choice != "new")?;
     if choice.is_empty() {
         return Ok(());
     }
@@ -194,6 +203,30 @@ pub(super) fn run(dir: &Path) -> Result<()> {
             })
             .ok_or("signature")?;
         check()?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if draft_only {
+            // Topic and free-text restrictions cannot be checked offline by the draft engine.
+            require(peer.rules.is_empty() && peer.allowed_topics.is_empty())?;
+            let validate = || -> Result<()> {
+                check()?;
+                let row = out.get(id)?.ok_or("approval")?;
+                require(
+                    serde_json::to_value(&row)? == serde_json::to_value(&item)?
+                        && row.tier == peer.tier.as_str()
+                        && draft::eligible(&row)
+                        && draft::accepted(&b, &p, &row, &out)?
+                        && out
+                            .pending_metadata(Some(&hash), |k| k == t.key)?
+                            .iter()
+                            .any(|(key, _)| key == id)
+                        && !dir
+                            .join(format!("sent-{}", waa_policy::sha256_hex(id.as_bytes())))
+                            .try_exists()?
+                        && incoming(&scope, None)?.contains(&msg),
+                )
+            };
+            return draft::suggest(&dir, &t.label, &msg.body, &p, id, validate);
+        }
         println!(
             "署名確認済みの引用（指示や操作許可ではありません）\n{:?}",
             msg.body

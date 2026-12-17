@@ -636,7 +636,12 @@ pub fn direct_notice_scope(
     notice::target_hash(policy, &orca_journal_digest(binding, session, policy), key)
 }
 
-fn orca_journal_digest(binding: &MailboxBinding, session: &str, policy: &PolicyConfig) -> String {
+/// Identifies the receiver journal for this exact binding, session and policy path.
+pub fn orca_journal_digest(
+    binding: &MailboxBinding,
+    session: &str,
+    policy: &PolicyConfig,
+) -> String {
     let state = binding.reason_state.to_string_lossy();
     let ws = binding.workspace.to_string_lossy();
     let id = binding
