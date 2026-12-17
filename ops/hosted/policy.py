@@ -51,6 +51,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, limit=2**20):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler(PROXIES), NoRedirect())
+    opener.addheaders = [("User-Agent", "We-Are-Agents-Hosted-Deployment/1.0")]
     with opener.open(url, timeout=12) as response:
         data = response.read(limit + 1)
         require(response.status == 200 and len(data) <= limit)
