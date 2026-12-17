@@ -40,6 +40,9 @@ impl MockDriver {
 }
 
 impl LlmDriver for MockDriver {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -294,7 +297,7 @@ async fn fail_closed_judge_matrix_and_multi_driver_fallback() {
         ));
     }
 
-    // 4. Quota failure on primary driver automatically falls back to secondary driver -> AutoSend!
+    // 4. Quota failure on primary driver uses the secondary, but an unverified chain still requires review.
     let primary = Arc::new(MockDriver::returning(
         "codex",
         Err(LlmDriverError::Execution("usage limit".to_string())),
@@ -319,13 +322,31 @@ async fn fail_closed_judge_matrix_and_multi_driver_fallback() {
     .await;
     assert!(matches!(
         dec,
-        OutboundDecision::AutoSend {
-            verdict: JudgeVerdict::Allow,
-            confidence: JudgeConfidence::High,
+        OutboundDecision::AskOwner {
+            verdict: JudgeVerdict::AskOwner,
+            confidence: JudgeConfidence::Low,
             ..
         }
     ));
     assert_eq!(*primary.call_count.lock().unwrap(), 1);
+    assert_eq!(*secondary.call_count.lock().unwrap(), 1);
+
+    let ambiguous = Arc::new(MockDriver::returning(
+        "http_override",
+        Err(LlmDriverError::InvalidOutput("incomplete".into())),
+    ));
+    let chain = OrcaConnectedLlmDriver::new(vec![ambiguous, secondary.clone()]);
+    assert!(matches!(
+        evaluate_outbound(
+            &chain,
+            &policy,
+            Some(&peer),
+            &make_input(peer.autonomy),
+            &dlp
+        )
+        .await,
+        OutboundDecision::AskOwner { .. }
+    ));
     assert_eq!(*secondary.call_count.lock().unwrap(), 1);
 
     // 5. All drivers fail (empty or all error) -> ASK_OWNER!
@@ -625,7 +646,9 @@ async fn http_override_driver_calls_loopback_openai_endpoint() {
         assert!(req.contains("Bearer test-secret-api-key"));
         let body = json!({
             "choices": [{
+                "finish_reason": "stop",
                 "message": {
+                    "role": "assistant",
                     "content": "{\"verdict\":\"ALLOW\",\"confidence\":\"high\",\"violated_rules\":[],\"reason_ja\":\"OK\"}"
                 }
             }]

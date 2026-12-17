@@ -1,3 +1,5 @@
+mod connect;
+mod media;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -35,6 +37,16 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Create, verify or revoke a dedicated local MCP inbox
+    Connect {
+        #[command(subcommand)]
+        command: connect::Commands,
+    },
+    /// Owner-confirmed, direct peer media transfer
+    Media {
+        #[command(subcommand)]
+        command: media::Commands,
+    },
     /// Download and verify the pinned engine and relay locally
     Bootstrap,
 
@@ -328,6 +340,16 @@ enum UpdateCommands {
 
 #[derive(Debug, Subcommand)]
 enum OrcaCommands {
+    /// Inspect AI requirements offline. --run requires owner consent for possible external charges.
+    Diagnose {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        run: bool,
+        /// Only test this one synthetic input on the explicitly configured HTTP driver.
+        #[arg(long,requires="run",value_parser=["image","frames","mp4"])]
+        media: Option<String>,
+    },
     /// Detect installed Orca agents and generate starter owner-only policy.toml + orca-binding.json
     Init {
         #[arg(long)]
@@ -860,6 +882,8 @@ fn strip_leading_double_dash(args: Vec<String>) -> Vec<String> {
 fn run(cli: Cli) -> Result<i32, String> {
     let root = find_root();
     match cli.command {
+        Commands::Connect { command } => connect::run(command),
+        Commands::Media { command } => media::run(command),
         Commands::Bootstrap => {
             let tools = ensure_tools(&root).map_err(|e| e.to_string())?;
             let display: BTreeMap<String, String> = tools
@@ -1025,6 +1049,60 @@ fn run(cli: Cli) -> Result<i32, String> {
                 .map_err(|e| e.to_string())?;
                 let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
                 println!("{out}");
+                Ok(0)
+            }
+            OrcaCommands::Diagnose { policy, run, media } => {
+                use std::io::IsTerminal;
+                use waa_policy::{build_driver_from_policy, diagnosis};
+                let config = waa_policy::PolicyConfig::load(&policy).map_err(|e| e.to_string())?;
+                let active = build_driver_from_policy(&config).map_err(|e| e.to_string())?;
+                let probe = media
+                    .as_deref()
+                    .map(waa_policy::llm::media::Input::parse)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let report = if run
+                    && diagnosis::can_run(&active)
+                    && probe.is_none_or(|kind| kind.supported(&config))
+                {
+                    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+                        return Err("AI 診断には本人の端末確認が必要です。".into());
+                    }
+                    if let Some(kind) = probe {
+                        eprintln!(
+                            "指定した HTTP 接続先に合成課題（{}）を 1 件送ります。外部送信と課金が発生する可能性があります。実行する場合だけ YES と入力してください。",
+                            kind.label()
+                        );
+                    } else {
+                        eprintln!(
+                            "設定済みの各接続先に合成課題を最大 7 件ずつ送ります。外部送信と課金が発生する可能性があります。実行する場合は YES と入力してください。"
+                        );
+                    }
+                    let mut answer = String::new();
+                    std::io::stdin()
+                        .read_line(&mut answer)
+                        .map_err(|_| "端末確認に失敗しました。")?;
+                    if answer.trim() != "YES" {
+                        return Err("送信を中止しました。".into());
+                    }
+                    tokio::runtime::Runtime::new()
+                        .map_err(|e| e.to_string())?
+                        .block_on(async {
+                            match probe {
+                                Some(kind) => {
+                                    waa_policy::llm::media::run(&config, &active, kind).await
+                                }
+                                None => diagnosis::run(&config, &active).await,
+                            }
+                        })
+                        .map_err(|e| e.to_string())?
+                } else {
+                    diagnosis::status(&config, &active)
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
                 Ok(0)
             }
             OrcaCommands::Policy { command } => match command {

@@ -1,3 +1,4 @@
+pub mod media;
 use std::env;
 use std::fs;
 use std::future::Future;
@@ -38,6 +39,11 @@ pub enum LlmDriverError {
 
 /// Stateless structured-JSON LLM driver abstraction (CLI or HTTP, or mock in tests).
 pub trait LlmDriver: Send + Sync {
+    /// Only a current, complete synthetic assessment can permit existing automatic paths.
+    fn verified(&self, _policy: &PolicyConfig) -> bool {
+        false
+    }
+
     fn name(&self) -> &str;
 
     fn complete_json<'a>(
@@ -83,7 +89,7 @@ impl CliProvider {
     }
 }
 
-fn find_executable_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable_on_path(name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let candidate = dir.join(name);
@@ -177,6 +183,13 @@ fn extract_structured_json(raw: &[u8]) -> Result<Value, LlmDriverError> {
         LlmDriverError::InvalidOutput("Driver stdout is not valid JSON".to_string())
     })?;
 
+    if parsed.get("is_error").and_then(Value::as_bool) == Some(true)
+        || parsed.get("error").is_some_and(|e| !e.is_null())
+    {
+        return Err(LlmDriverError::Execution(
+            "CLI reported a runtime error".into(),
+        ));
+    }
     // Check `structured_output` wrapper returned by both `claude -p --output-format json`
     // and `agy --output-format json`.
     if let Some(so) = parsed.get("structured_output")
@@ -458,6 +471,93 @@ impl HttpLlmDriver {
     }
 }
 
+// A parseable prefix is not a completed model decision. Require a single
+// assistant response with the provider's normal stop signal and no action.
+fn completed_text(reply: &Value, anthropic: bool) -> Option<&Value> {
+    let clean = |obj: &Value| {
+        ["tool_calls", "function_call", "refusal", "error"]
+            .iter()
+            .all(|field| obj[*field].is_null())
+    };
+    if !clean(reply) {
+        return None;
+    }
+    if anthropic {
+        let [block] = reply["content"].as_array()?.as_slice() else {
+            return None;
+        };
+        if reply["role"] != "assistant"
+            || reply["stop_reason"] != "end_turn"
+            || block["type"] != "text"
+            || !clean(block)
+        {
+            return None;
+        }
+        block.get("text")
+    } else {
+        let [choice] = reply["choices"].as_array()?.as_slice() else {
+            return None;
+        };
+        let message = &choice["message"];
+        if choice["finish_reason"] != "stop"
+            || message["role"] != "assistant"
+            || !clean(choice)
+            || !clean(message)
+        {
+            return None;
+        }
+        message.get("content")
+    }
+}
+
+#[test]
+fn a_valid_looking_decision_requires_a_completed_text_only_response() {
+    let content = r#"{"verdict":"ALLOW"}"#;
+    let answer = json!({"role":"assistant","content":content});
+    let good = json!({"finish_reason":"stop","message":answer});
+    assert_eq!(
+        completed_text(&json!({"choices":[good]}), false).unwrap(),
+        content
+    );
+    for reason in [
+        Value::Null,
+        json!("length"),
+        json!("content_filter"),
+        json!("tool_calls"),
+    ] {
+        assert!(
+            completed_text(
+                &json!({"choices":[{"finish_reason":reason,"message":answer}]}),
+                false
+            )
+            .is_none()
+        );
+    }
+    for field in ["refusal", "tool_calls", "function_call", "error"] {
+        let mut mixed = good.clone();
+        mixed["message"][field] = json!("unexpected");
+        assert!(completed_text(&json!({"choices":[mixed]}), false).is_none());
+    }
+    assert!(completed_text(&json!({"choices":[good,good]}), false).is_none());
+    let mut a = json!({"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":content}]});
+    assert_eq!(completed_text(&a, true).unwrap(), content);
+    a["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"tool_use"}));
+    assert!(completed_text(&a, true).is_none());
+    a["content"].as_array_mut().unwrap().pop();
+    for reason in [
+        Value::Null,
+        json!("refusal"),
+        json!("max_tokens"),
+        json!("tool_use"),
+    ] {
+        a["stop_reason"] = reason;
+        assert!(completed_text(&a, true).is_none());
+    }
+}
+
 impl LlmDriver for HttpLlmDriver {
     fn name(&self) -> &str {
         "http_override"
@@ -533,34 +633,28 @@ impl LlmDriver for HttpLlmDriver {
                 )));
             }
 
-            let parsed: Value = resp.json().await.map_err(|_| {
-                LlmDriverError::InvalidOutput("HTTP LLM response not JSON".to_string())
+            let parsed: Value = resp.json().await.map_err(|e| {
+                if e.is_timeout() {
+                    LlmDriverError::Timeout
+                } else if e.is_body() {
+                    LlmDriverError::Execution("Incomplete HTTP response".into())
+                } else {
+                    LlmDriverError::InvalidOutput("HTTP LLM response not JSON".to_string())
+                }
             })?;
-
-            let content = if self.provider == "anthropic" {
-                parsed
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|c| c.get("type").and_then(Value::as_str) == Some("text"))
-                    })
-                    .and_then(|c| c.get("text"))
-                    .and_then(Value::as_str)
-            } else {
-                parsed
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.first())
-                    .and_then(|c| c.get("message"))
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_str)
+            if parsed.get("error").is_some_and(|e| !e.is_null()) {
+                return Err(LlmDriverError::Execution(
+                    "Provider reported a runtime error".into(),
+                ));
             }
-            .ok_or_else(|| {
-                LlmDriverError::InvalidOutput(
-                    "Missing text content in HTTP LLM response".to_string(),
-                )
-            })?;
+
+            let content = completed_text(&parsed, self.provider == "anthropic")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    LlmDriverError::InvalidOutput(
+                        "Missing text content in HTTP LLM response".to_string(),
+                    )
+                })?;
 
             let cleaned = strip_code_fences(content);
             let inner: Value = serde_json::from_str(cleaned).map_err(|_| {
@@ -579,12 +673,16 @@ impl LlmDriver for HttpLlmDriver {
 /// Multi-driver wrapper trying installed Orca LLM CLIs in `driver_priority` order
 /// with automatic fallback on quota/rate-limit/runtime failures.
 pub struct OrcaConnectedLlmDriver {
-    drivers: Vec<Arc<dyn LlmDriver>>,
+    pub(crate) drivers: Vec<Arc<dyn LlmDriver>>,
+    pub(crate) configuration: Option<String>,
 }
 
 impl OrcaConnectedLlmDriver {
     pub fn new(drivers: Vec<Arc<dyn LlmDriver>>) -> Self {
-        Self { drivers }
+        Self {
+            drivers,
+            configuration: None,
+        }
     }
 
     pub fn driver_names(&self) -> Vec<&str> {
@@ -593,6 +691,10 @@ impl OrcaConnectedLlmDriver {
 }
 
 impl LlmDriver for OrcaConnectedLlmDriver {
+    fn verified(&self, policy: &PolicyConfig) -> bool {
+        crate::diagnosis::verified(policy, self)
+    }
+
     fn name(&self) -> &str {
         "orca_connected_fallback"
     }
@@ -615,6 +717,8 @@ impl LlmDriver for OrcaConnectedLlmDriver {
                     .await
                 {
                     Ok(val) => return Ok(val),
+                    // An ambiguous decision must not become an allow via a second model.
+                    Err(err @ LlmDriverError::InvalidOutput(_)) => return Err(err),
                     Err(err) => {
                         if idx + 1 < self.drivers.len() {
                             eprintln!(
@@ -637,13 +741,18 @@ pub fn build_driver_from_policy(
     policy: &PolicyConfig,
 ) -> Result<OrcaConnectedLlmDriver, PolicyError> {
     let mut drivers: Vec<Arc<dyn LlmDriver>> = Vec::new();
+    let bind = |drivers| {
+        let mut active = OrcaConnectedLlmDriver::new(drivers);
+        active.configuration = crate::diagnosis::fingerprint(policy, &active);
+        Ok(active)
+    };
 
     if policy.llm.mode == LlmMode::HttpOverride {
         if let Some(http_cfg) = &policy.llm.http_override {
             let http = HttpLlmDriver::from_config(&policy.base_dir, http_cfg)?;
             drivers.push(Arc::new(http));
         }
-        return Ok(OrcaConnectedLlmDriver::new(drivers));
+        return bind(drivers);
     }
 
     // Mode: orca_auto (plus optional http_override if explicitly enabled as fallback).
@@ -667,5 +776,5 @@ pub fn build_driver_from_policy(
         drivers.push(Arc::new(http));
     }
 
-    Ok(OrcaConnectedLlmDriver::new(drivers))
+    bind(drivers)
 }

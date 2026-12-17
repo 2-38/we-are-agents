@@ -300,7 +300,7 @@ impl EscalationMode {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpOverrideConfig {
     #[serde(default)]
@@ -319,7 +319,7 @@ fn default_http_provider() -> String {
     "openai".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmConfig {
     #[serde(default = "default_llm_mode")]
@@ -446,6 +446,9 @@ fn default_tier_rate_limit() -> u32 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerConfig {
+    /// Explicit opt-in to direct media with this enrolled key at one private IP.
+    pub media_ipv4: Option<std::net::Ipv4Addr>,
+    pub media_address: Option<String>,
     pub label: String,
     pub tier: TierName,
     #[serde(default)]

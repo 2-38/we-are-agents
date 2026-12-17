@@ -136,6 +136,7 @@ The admin adds each confirmed member's public key under `agents` in `team.json` 
 | Client | Command | Signed mode | Automatic wake / escalation | Guide |
 | --- | --- | --- | --- | --- |
 | **Orca Bot** | `waa orca daemon` + `waa orca mcp` | Mandatory | Knowledge Projection + Tool-Zero LLM + Judge + Mode E2 `Needs you` / Mode E1 pull | [docs/orca.md](docs/orca.md) |
+| **Temporary local AI session** | `waa connect profiles` | Mandatory | Pair a read-only stdio client with one trusted peer. Optional replies require a separate owner terminal. | [Setup, test and disconnect](docs/local-tools.md) |
 | **Claude Code / Codex / Cursor (any MCP client)** | `waa mcp --binding <path>` | Mandatory | Pull via signed MCP tools (`identity`, `list_team`, `send_message`, `check_inbox`, `ack_messages`) | Below |
 | **Pi 0.87.1** | `waa pi run --binding <path>` | Optional (recommended) | Extension polls every 1s and steers turns | [docs/pi.md](docs/pi.md) |
 | **T3 Code** | `waa t3 inbox` + `waa t3 wake` | Optional (recommended) | Streamable HTTP `t3_thread_send(mode="queue")` | [docs/t3.md](docs/t3.md) |
@@ -172,6 +173,7 @@ Register `waa mcp` in your MCP client configuration:
 
 `waa orca` connects your **existing Orca Bot** safely without a second empty bot, without extra API keys or Ollama, and without ever letting untrusted peer input trigger a full-privilege bot turn:
 
+- **AI requirements** Run `waa orca diagnose --policy private/orca/policy.toml` to inspect readiness. Automatic processing requires [current synthetic checks](docs/ai-requirements.md) for text and judgment. Testing external connections requires separate terminal consent.
 - **One-way Knowledge Projections** (`projections/<tier>.json`): Your existing bot publishes only tier-scoped summaries and coarse availability. Every write is gated by Static DLP + an Independent Fail-closed LLM Judge (`never_share`) before atomic `0600` publish.
 - **Auto-detected Tool-Zero Orca LLM**: `waa orca` discovers your already-signed-in CLI via `orca agent installed` (`claude`, `codex`, `antigravity` / `agy`) with automatic fallback and spawns each call in an empty temporary directory with tool-zero / sandbox flags.
 - **2-Layer Hybrid Permissions (`policy.toml`)**: Layer 1 deterministically enforces `default_tier = "deny"`, per-peer tiers (`stranger`, `colleague`, `close_colleague`, `full_share`), byte caps, persistent SQLite rate limits, static regex/literal DLP, hash-only `audit.jsonl`, and Two-Stage Outbox (`outbox.sqlite3`). Layer 2 runs an Independent Fail-closed Outbound Judge that **never sees the raw peer message**.
@@ -275,3 +277,5 @@ Rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 ## 📄 License and credits
 
 This repository does not include a license yet. WeAreAgents builds on [Reason Network](https://github.com/reason-machines/reason-network) (`v0.12.17`, MIT OR Apache-2.0) and [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay) (`v1.7.0`, MIT OR Apache-2.0), downloaded and SHA-256-verified at bootstrap time.
+
+For owner-confirmed direct transfers of images and video, see [Private media transfers](docs/media.md).

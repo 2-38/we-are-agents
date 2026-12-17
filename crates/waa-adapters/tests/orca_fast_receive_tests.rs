@@ -572,6 +572,28 @@ impl TestHarness {
 }
 
 #[tokio::test]
+async fn unverified_driver_does_not_see_a_signed_dm_or_auto_reply() {
+    let mut h = TestHarness::new();
+    let policy = default_policy_toml(&[], None)
+        .replace("mode = \"orca_needs_you\"", "mode = \"local_pull_only\"");
+    write_0600(
+        &h.policy_path,
+        &format!(
+            "{policy}\n[peers.\"{}\"]\nlabel=\"peer\"\ntier=\"colleague\"\n",
+            h.peer_gate.public_key()
+        ),
+    );
+    let msg = h.sign_dm("not-tested", "private sample");
+    h.shared.0.lock().unwrap().messages.push(msg);
+    h.tick().await;
+    let pending = h.outbox.list_pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].safe_summary, "署名確認済みの新着通知です。");
+    assert!(pending[0].draft_body.is_none());
+    assert_eq!(h.shared.0.lock().unwrap().delivered_ids, ["not-tested"]);
+}
+
+#[tokio::test]
 async fn dm_wake_is_signed_and_only_unfinished_preparation_resumes() {
     let mut h = TestHarness::new();
     let policy = default_policy_toml(&[], None).replace(
@@ -635,4 +657,33 @@ chat_only = true"#,
         h.shared.0.lock().unwrap().delivered_ids,
         ["denied", "silent", "valid", "valid", "valid"]
     );
+}
+
+#[tokio::test]
+async fn silent_media_offer_records_only_signed_canonical_id_and_never_wakes() {
+    let mut h = TestHarness::new();
+    let id = uuid::Uuid::new_v4();
+    let policy = default_policy_toml(&[], None);
+    write_0600(
+        &h.policy_path,
+        &format!(
+            "{policy}\n[peers.\"{}\"]\nlabel=\"peer\"\ntier=\"colleague\"\nmedia_ipv4=\"127.0.0.1\"\n",
+            h.peer_gate.public_key()
+        ),
+    );
+    let valid = h.sign_with_wake("offer", &format!("waa-media-v1 {id}"), false);
+    let invalid = h.sign_with_wake("other", &format!("waa-media-v1 {id} extra"), false);
+    h.shared.0.lock().unwrap().messages = vec![valid, invalid];
+    h.tick().await;
+    assert!(h.outbox.list_pending().unwrap().is_empty());
+    let log = waa_adapters::orca::run_audit(&h.policy_path, 10).unwrap();
+    let found: Vec<_> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "inbound_media_offer")
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["attachment_id"], id.to_string());
+    assert!(!log.to_string().contains(" extra"));
 }

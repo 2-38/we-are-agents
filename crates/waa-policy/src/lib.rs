@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod config;
+pub mod diagnosis;
 pub mod dlp;
 pub mod engine;
 pub mod error;
