@@ -621,6 +621,24 @@ function configureInvite() {
   }
 }
 configureInvite();
+// Same-document links do not reload the entry module. Strip before any async work.
+addEventListener("hashchange", () => {
+  const candidate = location.hash.slice(1);
+  history.replaceState(null, "", "/");
+  if (panels.includes(candidate)) return navigate(candidate);
+  if (!inviteFormat.test(candidate) || session) {
+    $("notice").textContent =
+      "招待を確認できません。接続中の場合は別のタブで開いてください。";
+    return;
+  }
+  joining = true;
+  fragment = candidate;
+  panel = "setup";
+  $("intro").textContent = "このタブでログインして招待を確認してください。";
+  $("start").disabled = true;
+  configureInvite();
+  run(refresh)();
+});
 let session;
 run(refresh)();
 addEventListener("pageshow", (e) => {

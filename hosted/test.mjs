@@ -212,6 +212,7 @@ test("isolated hosted service", async (t) => {
   await guest.goto(again).catch(() => {
     throw Error("navigation failed");
   });
+  await guest.waitForFunction(() => !location.hash);
   await guest.waitForSelector("#entry");
   assert.ok(
     await guest.evaluate(
@@ -247,7 +248,7 @@ import { identity, channel, encode, ticketHash } from "./channel.js";
 async function verifyRooms(page) {
   const api = async (action, b = {}) => {
     const r = await page.request.post(origin + "/api/" + action, {
-      headers: { Origin: origin },
+      headers: { Origin: origin, "cf-connecting-ip": "synthetic-directory" },
       data: b,
     });
     if (!r.ok()) throw Error("request rejected");
