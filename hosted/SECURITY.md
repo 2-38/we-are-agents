@@ -38,3 +38,8 @@ The CLI accepts only two distinct private/shared IPv4 literals and a high port v
 Each generation has two fresh ephemeral certificates from a fixed local OpenSSL executable. The peer fingerprint is bound to the invitation, role and generation by authenticated session signalling. Both TLS 1.3 endpoints request the peer certificate. Public CA validation is disabled for these self-signed keys. Before attaching an application stream each endpoint requires the exact SHA-256 certificate pin, exact local and remote addresses, a live session and a fresh TLS handshake. The listener is restricted to one socket and closed upon authentication. Browser handles and the file parser are shared with WebRTC. Binary data uses a same-origin authenticated loopback stream and bounded writes. Transfer control never grants the MCP client file access.
 
 Linux tests substitute two loopback literals only in a temporary synthetic CLI bundle. The production address validator is tested independently. Negative tests cover swapped and replayed page pairing, stale generations, wrong certificate pins, unauthorized initiation and cancellation. No client test requires an installed agent or real VPN.
+
+Tool profiles do not authenticate a client process. Only use an isolated account and a single trusted client.
+A process with the same UID could claim the local socket first. Refuse unexpected LINK prompts and restart.
+The clipboard may sync across devices. Review the excerpt and remove confidential content before copying.
+Replies are untrusted drafts. Recheck the recipient and text before sending. Revocation cannot recall exported data.

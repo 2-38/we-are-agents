@@ -18,6 +18,8 @@ import {
   ticketHash,
   pollState,
   mountMedia,
+  profiles,
+  clientConfig,
 } from "./channel.js";
 
 process.umask(0o077);
@@ -26,6 +28,7 @@ import { createServer as createHttpServer } from "node:http";
 const mediaEnabled =
   process.env.WAA_MEDIA === "1" &&
   ["host", "prepare"].includes(process.argv[2]);
+const tool = process.env.WAA_TOOL;
 const duration = process.env.WAA_MINUTES === "120" ? 120 : 15;
 function mediaPage() {
   const pair = document.getElementById("pair"),
@@ -1084,12 +1087,12 @@ function conversation(auth, link, name, end, mcp, hosting) {
       if (!ready && inbox.length) session.notice?.schedule();
       ready = true;
     },
-    async authorized() {
-      if (closed || !accepted || !inbox.length) return false;
+    async authorized(requireUnread = true) {
+      if (closed || !accepted || (requireUnread && !inbox.length)) return false;
       const state = await api("poll", { ...auth, seen: { [id]: seen } });
       return (
         !closed &&
-        !!inbox.length &&
+        (!requireUnread || !!inbox.length) &&
         (hosting
           ? state.peers.some((p) => p.id === id && p.accepted)
           : state.accepted)
@@ -1415,20 +1418,36 @@ async function prepare(session) {
   ];
   check(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(command + args[0]));
   const quote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
-  const config = JSON.stringify({ mcpServers: { waa: { command, args } } });
-  const toml =
-    "mcp_servers.waa={command=" +
-    JSON.stringify(command) +
-    ",args=" +
-    JSON.stringify(args) +
-    "}";
+  const selected = tool ? profiles[tool] : null;
   tty().print(
     "照合コード " +
       session.code +
-      "\n別の端末でどちらか1つを実行してください。3分以内・1回限りです。",
+      "\n3分以内・1回限りです。既存設定に追加しないでください。",
   );
-  tty().print("claude --strict-mcp-config --mcp-config " + quote(config));
-  tty().print("codex -c " + quote(toml));
+  if (selected) {
+    check(!/[$`%]/.test(command + args[0]));
+    tty().print(
+      selected[0] +
+        " ｜ 承認待ち ｜ " +
+        (process.env.WAA_TTY_SEND === "1" ? "送信ごとに本人確認" : "受信のみ") +
+        "\n" +
+        selected[1],
+    );
+    tty().print(
+      "専用環境だけに設定し、他のセッションは閉じてください。アプリ名は本人確認には使えません。",
+    );
+  }
+  if (!tool || tool === "claude-code")
+    tty().print(
+      "claude --strict-mcp-config --mcp-config " +
+        quote(clientConfig("claude-code", command, args)),
+    );
+  if (!tool || tool === "codex")
+    tty().print("codex -c " + quote(clientConfig("codex", command, args)));
+  if (tool && !["claude-code", "codex"].includes(tool)) {
+    tty().print("今回の設定（JSON）");
+    tty().print(clientConfig(tool, command, args));
+  }
   tty().print("終了するにはこの端末で Ctrl+C を押してください。");
   const timer = setTimeout(() => listener.close(), 180000);
   const [socket] = await Promise.race([
@@ -1441,8 +1460,17 @@ async function prepare(session) {
   listener.close();
   process.removeListener("exit", cleanup);
   cleanup();
-  tty().print("接続しました。");
-  await serve(session, socket, socket);
+  tty().print(
+    tool
+      ? "MCP 起動・本人の許可待ち。session_read を呼び出してください。"
+      : "接続しました。",
+  );
+  try {
+    await serve(session, socket, socket);
+  } finally {
+    socket.destroy();
+    tty().print("切断済み。専用環境の一時設定を削除してください。");
+  }
 }
 async function attach(path) {
   check(/^\/tmp\/waa-session-[a-zA-Z0-9]{6}\/stdio$/.test(path));
@@ -1463,6 +1491,10 @@ async function serve(session, input = process.stdin, output = process.stdout) {
   const reply = (data) =>
     output.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
   const diagnose = diagnosisEnabled ? diagnostics(session) : null;
+  let linked = !tool;
+  const offered =
+    tool && process.env.WAA_TTY_SEND !== "1" ? tools.slice(0, 1) : tools;
+  const available = diagnose ? [...offered, diagnosticTool] : offered;
   let checkedRead = false;
   let ready = false;
   const lines = createInterface({ input, terminal: false });
@@ -1507,7 +1539,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
       if (req.method === "tools/list") {
         reply({
           id,
-          result: { tools: diagnose ? [...tools, diagnosticTool] : tools },
+          result: { tools: available },
         });
         continue;
       }
@@ -1516,6 +1548,46 @@ async function serve(session, input = process.stdin, output = process.stdout) {
         continue;
       }
       const { name, arguments: args } = req.params;
+      check(available.some((t) => t.name === name));
+      if (!linked) {
+        if (!session.connected()) {
+          check(name === "session_read");
+          reply({
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    accepted: false,
+                    write: false,
+                    messages: [],
+                  }),
+                },
+              ],
+            },
+          });
+          continue;
+        }
+        const consent = await tty().ask(
+          profiles[tool][0] +
+            " ｜ 照合コード " +
+            session.code +
+            "\n選んだ専用セッションだけが起動中か確認してください。受信内容が外部 AI に渡る場合があります。今回の読み取りを許可するには LINK と入力: ",
+        );
+        if (
+          consent !== "LINK" ||
+          input.destroyed ||
+          !session.connected() ||
+          !(await session.authorized(false)) ||
+          Date.now() >= session.end
+        ) {
+          reply({ id, error: { code: -32602, message: "Request rejected" } });
+          return;
+        }
+        linked = true;
+        tty().print("接続済み。権限は今回の1接続のみです。");
+      }
       let data;
       if (name === "session_check" && diagnose) {
         const content = await diagnose.run(args);
@@ -1523,8 +1595,15 @@ async function serve(session, input = process.stdin, output = process.stdout) {
         continue;
       }
       if (name === "session_read") {
+        if (tool && linked && session.connected())
+          check(await session.authorized(false));
         data = session.read();
-        if (diagnose && !checkedRead && data.accepted) {
+        if (tool) {
+          data.write = data.write && process.env.WAA_TTY_SEND === "1";
+          if (!checkedRead && data.accepted)
+            tty().print("読み取り確認済み。AI の理解は未確認です。");
+        }
+        if ((tool || diagnose) && !checkedRead && data.accepted) {
           checkedRead = true;
           tty().print(
             "承認済みの接続で MCP 読み取り呼出を確認しました。本文の理解と送信は別に確認してください。",
@@ -1571,6 +1650,12 @@ async function main() {
       (origin.startsWith("https://") || origin === "http://localhost:18476"),
   );
   const mode = process.argv[2];
+  if (tool)
+    check(
+      ["host", "prepare"].includes(mode) &&
+        Object.hasOwn(profiles, tool) &&
+        !profiles[tool][3],
+    );
   if (mode === "bind") return bind();
   check(["join", "mcp", "prepare", "host"].includes(mode));
   if (mode === "host" || mode === "prepare") tty().protect();

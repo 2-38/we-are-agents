@@ -18,10 +18,11 @@ VPN=len(sys.argv)>3 and sys.argv[3]=="vpn"
 MEDIA=VPN or (len(sys.argv)>3 and sys.argv[3]=="media")
 
 class Peer:
-    def __init__(self, mode, stub=None):
+    def __init__(self, mode, stub=None, profile=None, write=True):
         self.pid, self.fd = pty.fork()
         if not self.pid:
-            env = {"WAA_TTY_SEND": "1"}
+            env = {"WAA_TTY_SEND": "1"} if write else {}
+            if profile: env["WAA_TOOL"]=profile
             if CHECK and mode=="host": env.update(WAA_CHECK="1")
             if VPN: env.update(WAA_VPN="1")
             if MEDIA: env.update(WAA_MEDIA="1", WAA_MINUTES="120")
