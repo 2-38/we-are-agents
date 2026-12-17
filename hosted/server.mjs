@@ -1,4 +1,5 @@
-import { clientSource } from "./download.mjs";
+import { publicFiles, attachManifest, metadata } from "./public-build.mjs";
+import { existsSync } from "node:fs";
 import { rooms } from "./rooms.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -104,6 +105,12 @@ function fresh(s) {
 const list = (owner) =>
   sql("select id,created from keys where owner=? order by created").all(owner);
 async function api(action, b, req, res, ip) {
+  if (
+    process.env.WAA_DRAIN_FILE &&
+    action !== "me" &&
+    existsSync(process.env.WAA_DRAIN_FILE + ".checking")
+  )
+    throw Error("checking release");
   const sid = hash(
     (req.headers.cookie || "")
       .split("; ")
@@ -271,6 +278,12 @@ async function api(action, b, req, res, ip) {
     audit(p.mode, user);
     return {};
   }
+  if (
+    action === "create" &&
+    process.env.WAA_DRAIN_FILE &&
+    existsSync(process.env.WAA_DRAIN_FILE)
+  )
+    throw Error("draining");
   return dispatch(action, b, s, ip);
 }
 const dispatch = rooms({
@@ -302,31 +315,8 @@ if (process.env.WAA_STATUS_FILE)
       console.error("Unable to update local room count");
     }
   });
-const assets = new Map();
-for (const [path, file, type] of [
-  ["/", "index.html", "text/html"],
-  ["/vault.js", "vault.js", "text/javascript"],
-  ["/app.js", "app.js", "text/javascript"],
-  ["/channel.js", "channel.js", "text/javascript"],
-  ["/qr.js", "node_modules/qrcode-generator/dist/qrcode.js", "text/javascript"],
-  ["/style.css", "style.css", "text/css"],
-  [
-    "/auth.js",
-    "node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js",
-    "text/javascript",
-  ],
-]) {
-  assets.set(path, { body: readFileSync(file), type });
-}
-const cli = clientSource(origin);
-assets.set("/waa-session.mjs", { type: "application/octet-stream", body: cli });
-assets.set("/guide", {
-  type: "text/html",
-  body: readFileSync("guide.html", "utf8").replace(
-    "__DIGEST__",
-    createHash("sha256").update(cli).digest("hex"),
-  ),
-});
+const assets = publicFiles(origin);
+attachManifest(assets, metadata());
 const server = http.createServer(
   { requestTimeout: 10000, headersTimeout: 5000 },
   async (req, res) => {
