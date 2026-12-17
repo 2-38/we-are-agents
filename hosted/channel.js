@@ -997,3 +997,162 @@ export function mountMedia(parent, signal, end, vpn = null) {
     },
   };
 }
+
+// Shared by the public guide and the standalone CLI. All entries are static.
+// A profile selects syntax, never an authenticated identity or a permission.
+export const profiles = {
+  "t3-code": [
+    "T3 Code",
+    "Settings → Tools で空の専用プロジェクトを選び、表示された waa の command と args だけを登録します。設定ファイルでは projectSettingsOverrides の対象 ID 内に限定。同じプロジェクトの他セッションにも届くため1つだけ開きます。旧版は隔離環境が必要です。既存スレッドへの後付けは未検証です。",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md",
+  ],
+  muse: [
+    "Muse（Meta の個人用）",
+    "Muse Code とは別の製品です。個人用 Muse のローカル接続は未確認です。",
+    "https://www.meta.com/help/superintelligence/1331373868832401/",
+    "manual",
+  ],
+  pickle: [
+    "ピクル（Pickle）",
+    "pickle.com の個人用エージェントです。ローカル接続は未確認です。",
+    "https://pickle.com/ja",
+    "manual",
+  ],
+  "claude-code": [
+    "Claude Code",
+    "空の作業場所で表示された --strict-mcp-config 付きコマンドを実行します。",
+    "https://code.claude.com/docs/en/cli-reference",
+  ],
+  codex: [
+    "Codex",
+    "空の CODEX_HOME と作業場所を用意し、表示された -c 付きコマンドで今回だけ追加します。",
+    "https://developers.openai.com/codex/mcp/",
+  ],
+  cursor: [
+    "Cursor",
+    "専用の空フォルダで .cursor/mcp.json を新規作成します。ユーザー共通設定には追加しません。",
+    "https://cursor.com/docs/context/mcp",
+  ],
+  vscode: [
+    "VS Code / GitHub Copilot",
+    "専用の空フォルダで .vscode/mcp.json を作成します。VS Code 形式の servers を使います。",
+    "https://code.visualstudio.com/docs/agents/reference/mcp-configuration",
+  ],
+  "gemini-cli": [
+    "Gemini CLI",
+    "専用の空フォルダで .gemini/settings.json を作成します。信頼できる専用フォルダだけで起動してください。",
+    "https://geminicli.com/docs/tools/mcp-server/",
+  ],
+  opencode: [
+    "OpenCode",
+    "専用の空フォルダで opencode.jsonc を作成します。mcp.servers 形式に対応する版が必要です。",
+    "https://opencode.ai/docs/mcp-servers/",
+  ],
+  "claude-desktop": [
+    "Claude Desktop",
+    "独立した OS ユーザーの claude_desktop_config.json だけで使います。チャット間で設定を共有する場合は手渡しを選んでください。",
+    "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
+  ],
+  orca: [
+    "Orca",
+    "専用ホストの Settings → MCP servers に貼り付け、対象を空のワークスペースに限定します。プロセス共有はオフにしてください。",
+    "https://orca.dev/docs/agents/mcp-servers",
+  ],
+  openclaw: [
+    "OpenClaw",
+    "専用の隔離 Gateway だけの設定に mcp.servers を追加します。既存 Gateway や自動起動する Bot には追加しません。",
+    "https://docs.openclaw.ai/tools/mcp",
+  ],
+  "muse-code": [
+    "Muse Code",
+    "専用の空フォルダで .mcp.json を作成します。個人用 Muse の設定には使えません。",
+    "https://meta-models.github.io/muse-code-sdk/1.4/guides/extend/mcp-servers/",
+  ],
+  "generic-stdio": [
+    "その他のローカル MCP",
+    "mcpServers の command と args を専用の stdio クライアントに指定します。",
+    "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
+  ],
+  "chatgpt-web": [
+    "ChatGPT（Web）",
+    "リモート接続は未提供です。ローカルの設定やアドレスは登録しません。",
+    "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",
+    "manual",
+  ],
+  "claude-web": [
+    "Claude（Web）",
+    "リモート接続は未提供です。デスクトップ版のローカル設定は使えません。",
+    "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
+    "manual",
+  ],
+  "gemini-web": [
+    "Gemini アプリ",
+    "Gemini CLI とは別です。カスタム接続には米国・18歳以上・個人アカウント等の条件があります。ここでは専用 OAuth を提供していません。",
+    "https://support.google.com/gemini/answer/17209137?hl=en",
+    "manual",
+  ],
+  perplexity: ["Perplexity", "実アプリ未確認です。", "", "manual"],
+  manus: ["Manus", "実アプリ未確認です。", "", "manual"],
+  manual: [
+    "その他のアプリ",
+    "アプリの入力欄に本人が貼り付けられる場合に利用できます。",
+    null,
+    "manual",
+  ],
+};
+export function clientConfig(profile, command, args) {
+  if (!Object.hasOwn(profiles, profile) || profiles[profile][3]) throw Error();
+  if (profile === "codex")
+    return (
+      "mcp_servers.waa={command=" +
+      JSON.stringify(command) +
+      ",args=" +
+      JSON.stringify(args) +
+      "}"
+    );
+  const waa = { command, args };
+  if (profile === "vscode")
+    return JSON.stringify({ servers: { waa: { type: "stdio", ...waa } } });
+  if (profile === "opencode")
+    return JSON.stringify({
+      mcp: { servers: { waa: { type: "local", command: [command, ...args] } } },
+    });
+  if (profile === "openclaw")
+    return JSON.stringify({
+      mcp: { servers: { waa: { transport: "stdio", ...waa } } },
+    });
+  return JSON.stringify({ mcpServers: { waa } });
+}
+function guide() {
+  const select = document.getElementById("tool");
+  if (!select) return;
+  const mode = document.getElementById("permission"),
+    role = document.getElementById("role");
+  for (const [key, [name]] of Object.entries(profiles))
+    select.add(new Option(name, key));
+  function render() {
+    const key = select.value;
+    if (!Object.hasOwn(profiles, key)) return;
+    const [name, note, link, manual] = profiles[key];
+    const byId = (id) => document.getElementById(id);
+    byId("toolNote").textContent = note;
+    byId("reference").hidden = !link;
+    byId("reference").href = link || "#tools";
+    byId("reference").textContent = name + " の公式資料";
+    byId("way").textContent = manual
+      ? "本人が1件ずつ渡す"
+      : "専用セッション（stdio MCP）";
+    byId("localSteps").hidden = !!manual;
+    byId("manualSteps").hidden = !manual;
+    byId("launch").textContent = manual
+      ? ""
+      : "WAA_TOOL=" +
+        key +
+        (mode.value === "send" ? " WAA_TTY_SEND=1" : "") +
+        " node waa-session.mjs " +
+        (role.value === "host" ? "host" : "prepare");
+  }
+  select.onchange = mode.onchange = role.onchange = render;
+  render();
+}
+if (typeof document !== "undefined") guide();
