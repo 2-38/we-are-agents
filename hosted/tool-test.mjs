@@ -157,6 +157,12 @@ test(
     assert.match(await b.textContent("#toolNote"), /muse mcp list --project/);
     assert.match(await b.textContent("#toolNote"), /T3 Code/);
     await b.selectOption("#tool", "pickle");
+    assert.equal(
+      await b.locator("#tryFirst a").getAttribute("href"),
+      "#first-pickle",
+    );
+    assert.doesNotMatch(await b.locator("#manualSteps").innerText(), /Muse/);
+    assert.match(await b.locator("#manualSteps").innerText(), /Open Browser/);
     assert.ok(await b.locator("#copyRoute").isHidden());
     await b.selectOption("#route", "copy");
     assert.ok(await b.locator("#browserRoute").isHidden());
@@ -185,9 +191,9 @@ test(
     await phone.setViewportSize({ width: 390, height: 844 });
     await phone.goto(origin + "/guide#muse");
     assert.equal(await phone.inputValue("#tool"), "muse");
-    assert.ok(await phone.locator("#museSteps").isVisible());
+    assert.ok(await phone.locator("#personalSteps").isVisible());
     assert.equal(
-      await phone.locator("#museSteps a").first().getAttribute("href"),
+      await phone.locator("#personalSteps a").first().getAttribute("href"),
       "https://muse.ai/",
     );
     assert.doesNotMatch(
@@ -508,7 +514,21 @@ test(
       "resume",
       "typed",
       "success",
+      "pickle-cancel",
+      "pickle-switch",
+      "pickle-success",
     ]) {
+      const pickle = mode.startsWith("pickle-");
+      if (pickle) {
+        await owner.goto(origin + "/guide#pickle");
+        await owner.waitForSelector("#tryFirst a[href='#first-pickle']");
+        await owner.locator("#tryFirst a").click();
+        await owner.waitForSelector("#question");
+        assert.equal(owner.url(), origin + "/guide#first-pickle");
+        assert.equal(await owner.inputValue("#question"), "");
+        assert.doesNotMatch(await owner.locator("body").innerText(), /Muse/i);
+        assert.equal(await owner.locator("#first a[href*='muse']").count(), 0);
+      }
       await agent.goto(origin + "/agent");
       await agent.getByRole("button", { name: "公開番号を作る" }).click();
       await agent.waitForSelector("#number");
@@ -516,9 +536,29 @@ test(
       if (mode === "resume") {
         await advance(31000); // No inactivity cutoff before the number has been claimed.
         await owner.click("#sample");
-      } else if (mode === "success") await owner.click("#sample");
+      } else if (mode.endsWith("success")) await owner.click("#sample");
       else await owner.fill("#question", question);
       await owner.click("#previewFirst");
+      if (pickle) {
+        const body = await owner.locator("body").innerText();
+        assert.match(body, /Open Browser/);
+        assert.match(body, /I’m done/);
+        assert.doesNotMatch(body, /Muse/i);
+        assert.equal(
+          await owner
+            .locator("#first a[data-personal=site]")
+            .getAttribute("href"),
+          "https://pickle.com/ja",
+        );
+        const instruction = await owner.inputValue("#firstShare textarea");
+        assert.ok(
+          instruction.endsWith(origin + "/agent") &&
+            !instruction.includes(sample) &&
+            !instruction.includes(number) &&
+            !instruction.includes(question) &&
+            !/Muse|Pickle|ピクル|#/.test(instruction),
+        );
+      }
       await owner.fill("#lookup", number);
       await owner.click("#connectFirst");
       await agent.waitForSelector(".comparison");
@@ -538,7 +578,17 @@ test(
           await cdp.detach();
         }
       }
-      if (mode.startsWith("freeze-")) {
+      if (mode === "pickle-switch") {
+        assert.ok(await owner.locator("#firstBack").isHidden());
+        await owner.goto(origin + "/guide#first");
+        await owner.locator("#first").getByText("Meta の個人用 Muse").waitFor();
+        await agent.getByRole("link", { name: /新しい番号/ }).waitFor();
+        assert.equal(await owner.locator("#firstPair button").count(), 0);
+        assert.doesNotMatch(
+          await owner.locator("#first").innerText(),
+          /ピクル|Pickle|Open Browser/,
+        );
+      } else if (mode.startsWith("freeze-")) {
         await owner
           .getByRole("status")
           .filter({ hasText: /新しい番号/ })
@@ -552,7 +602,7 @@ test(
           .evaluate((el) => (el.textContent = "合成の不一致"));
         assert.ok((await compare(owner)) !== (await compare(agent)));
         await owner.getByText("不一致のため中止").click();
-      } else if (mode === "cancel")
+      } else if (mode.endsWith("cancel"))
         await agent.getByRole("button", { name: "参加を取り消す" }).click();
       else if (mode === "timeout") await advance(180001);
       else if (mode === "disconnect") await agent.goto("about:blank");
@@ -574,6 +624,10 @@ test(
         assert.equal(await owner.getByText("不一致のため中止").count(), 0);
         assert.equal(await agent.locator("blockquote").count(), 0);
         await share.click();
+        if (pickle) {
+          await owner.getByText(/下書き待ち。.*I’m done/).waitFor();
+          assert.doesNotMatch(await owner.locator("body").innerText(), /Muse/i);
+        }
         await agent
           .getByText(mode === "typed" ? question : sample, { exact: true })
           .waitFor();
@@ -584,6 +638,15 @@ test(
           await owner.getByRole("button", { name: /送信/ }).count(),
           0,
         );
+        if (pickle) {
+          assert.ok(await owner.locator("#firstBack").isHidden());
+          await owner.goto(origin + "/guide#first");
+          await owner
+            .locator("#first")
+            .getByText("Meta の個人用 Muse")
+            .waitFor();
+          assert.equal(await owner.textContent("#draftFirst"), "");
+        }
         await owner.click("#clearFirst");
         assert.ok(!(await owner.locator("body").innerText()).includes(reply));
       }
@@ -607,8 +670,11 @@ test(
     );
     assert.equal(
       calls.filter((c) => c.body && JSON.parse(c.body).op === "put").length,
-      6,
+      8,
     );
+    await owner.goto(origin + "/guide#first-unknown");
+    await owner.waitForSelector("#tools");
+    assert.ok(await owner.locator("#first").isHidden());
     for (const page of [owner, agent])
       assert.ok(
         await page.evaluate(
