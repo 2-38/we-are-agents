@@ -255,6 +255,41 @@ fn collector_auth_strict_schema_dedup_nonblocking_spool_and_retention_pruning() 
     assert!(text.contains("Endpoint Events: 2"));
     assert!(text.contains("Cloudflared Tunnel Counters"));
 
+    // Reject the second sample. Only the successful prefix may leave the spool.
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_sample BEFORE INSERT ON cloudflared_samples
+        WHEN NEW.total_requests = 2 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+    )
+    .unwrap();
+    let sample_time = waa_policy::telemetry::now_epoch_secs();
+    let mut queue = TelemetrySpool::open(live_client.spool_path(), 100).unwrap();
+    for n in [3, 1, 2] {
+        queue
+            .enqueue_cloudflared(&CloudflaredSample {
+                schema: 1,
+                sample_id: uuid::Uuid::new_v4().to_string(),
+                ts_epoch_secs: sample_time + n,
+                total_requests: n as u64,
+                request_errors: 0,
+                ha_connections: 1,
+                concurrent_requests: 0,
+            })
+            .unwrap();
+    }
+    let flush = || {
+        rt.block_on(live_client.flush_cloudflared_best_effort())
+            .unwrap()
+    };
+    assert_eq!(flush(), (1, 2));
+    assert_eq!(queue.peek_cloudflared(1).unwrap()[0].total_requests, 2);
+    db.execute_batch("DROP TRIGGER fail_sample").unwrap();
+    assert_eq!(flush(), (2, 0));
+    let summary = store.summarize("retry", Some(sample_time + 2)).unwrap();
+    let tunnel = &summary["cloudflared_tunnel"];
+    assert_eq!(tunnel["sample_count"], 2);
+    assert_eq!(tunnel["period_delta_total_requests"], 2);
+
     // Legacy caps must never drop pending rows.
     let mut capped_spool = TelemetrySpool::open(&root.join("cap-spool.sqlite3"), 10).unwrap();
     for i in 0..15 {
@@ -431,5 +466,126 @@ fn legacy_collector_limits_keep_six_months_even_at_high_volume() {
     assert_eq!(
         store.summarize("all", None).unwrap()["endpoint_operations"]["total_events"],
         160
+    );
+}
+
+#[test]
+fn v1_spool_round_trips_legacy_payloads_and_orders_equal_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spool");
+    let legacy = json!({
+        "schema": 1, "event_id": "00000000-0000-4000-8000-000000000002",
+        "ts_epoch_secs": 1750000000, "waa_version": "0.4.0", "os_arch": "other",
+        "component": "group_cli", "event_kind": "group_post", "outcome": "ok",
+        "transport_link": "unknown", "duration_ms": 8, "driver": "none",
+        "fallback_count": 0, "retry_count": 1, "quarantine_reason": "none"
+    });
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE spool_events (event_id TEXT PRIMARY KEY,
+        ts_epoch_secs INTEGER NOT NULL, payload_json TEXT NOT NULL);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO spool_events VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            legacy["event_id"].as_str(),
+            legacy["ts_epoch_secs"].as_i64(),
+            legacy.to_string()
+        ],
+    )
+    .unwrap();
+    let mut spool = TelemetrySpool::open(&path, 1).unwrap();
+    let mut first = spool.peek_events(1).unwrap().pop().unwrap();
+    assert_eq!(serde_json::to_value(&first).unwrap(), legacy);
+    first.event_id = "00000000-0000-4000-8000-000000000001".into();
+    spool.enqueue_event(&first).unwrap();
+    first.duration_ms = 99;
+    spool.enqueue_event(&first).unwrap();
+    drop(spool);
+
+    let raw: String = db
+        .query_row(
+            "SELECT payload_json FROM spool_events WHERE event_id = ?1",
+            [&first.event_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut expected = legacy;
+    expected["event_id"] = json!(first.event_id);
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), expected);
+    let reopened = TelemetrySpool::open(&path, 1).unwrap();
+    assert_eq!(reopened.event_count().unwrap(), 2);
+    assert_eq!(reopened.peek_events(1).unwrap()[0].event_id, first.event_id);
+}
+
+#[test]
+fn failed_batch_rolls_back_and_retry_preserves_both_retention_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("collector");
+    let mut store = TelemetryStore::open(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_second BEFORE INSERT ON telemetry_events
+        WHEN NEW.duration_ms = 2 BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+    )
+    .unwrap();
+    let now = waa_policy::telemetry::now_epoch_secs();
+    let mut events = Vec::new();
+    for (index, days) in [179, 181].into_iter().enumerate() {
+        let mut event = TelemetryEvent::new(
+            TelemetryComponent::GroupCli,
+            TelemetryEventKind::GroupPost,
+            TelemetryOutcome::Ok,
+        );
+        event.ts_epoch_secs = now - days * 86_400;
+        event.duration_ms = index as u64 + 1;
+        events.push(event);
+    }
+    assert!(store.ingest_events(&events, 365, 1).is_err());
+    assert_eq!(
+        store.summarize("all", None).unwrap()["endpoint_operations"]["total_events"],
+        0
+    );
+    db.execute_batch("DROP TRIGGER fail_second").unwrap();
+    assert_eq!(store.ingest_events(&events, 365, 1).unwrap().accepted, 2);
+    assert_eq!(
+        store.ingest_events(&events, 365, 1).unwrap().deduplicated,
+        2
+    );
+    for event in &events {
+        let sample = CloudflaredSample {
+            schema: 1,
+            sample_id: event.event_id.clone(),
+            ts_epoch_secs: event.ts_epoch_secs,
+            total_requests: event.duration_ms,
+            request_errors: 0,
+            ha_connections: 1,
+            concurrent_requests: 0,
+        };
+        assert_eq!(
+            store.ingest_cloudflared(&sample, 365, 1).unwrap().accepted,
+            1
+        );
+        assert_eq!(
+            store
+                .ingest_cloudflared(&sample, 365, 1)
+                .unwrap()
+                .deduplicated,
+            1
+        );
+    }
+    drop(store);
+    let mut reopened = TelemetryStore::open(&path).unwrap();
+    let pruned = reopened.prune(179, 1).unwrap();
+    assert_eq!((pruned.events_deleted, pruned.cloudflared_deleted), (1, 1));
+    let summary = reopened.summarize("all", None).unwrap();
+    assert_eq!(
+        summary["endpoint_operations"]["by_event_kind"]["group_post"]["latency_ms"]["max"],
+        1
+    );
+    assert_eq!(
+        summary["cloudflared_tunnel"]["latest_cumulative_total_requests"],
+        1
     );
 }
