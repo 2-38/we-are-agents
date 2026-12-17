@@ -374,14 +374,20 @@ test(
       (await allow(b, "poll", { ...auth, seen })).messages.length,
       0,
     );
-    const pending = post(b, "poll", {
-      ...auth,
-      seen,
-      wait: true,
-      revision: delivered.revision,
-    });
+    // The retry response proves one poll is already asleep before logout.
+    const poll = () =>
+      post(b, "poll", {
+        ...auth,
+        seen,
+        wait: true,
+        revision: delivered.revision,
+      });
+    const polls = [poll(), poll()];
+    const busy = await Promise.race(polls);
+    assert.equal((await busy.json()).retry, true);
     await allow(b, "logout", {});
-    assert.equal((await pending).status(), 400);
+    const responses = await Promise.all(polls);
+    assert.equal(responses.find((r) => r !== busy).status(), 400);
     await reject(b, "poll", auth);
     assert.equal((await allow(a, "poll", host)).peers.length, 0);
     const { handle, code: device } = await allow(a, "device", {
