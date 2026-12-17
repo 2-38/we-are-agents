@@ -1334,12 +1334,30 @@ function diagnostics(session) {
           : /^[0-9a-f]{8}$/;
     const valid = format.test(answer);
     const correct = answer === expected;
-    results[category] = correct ? "確認済み" : valid ? "要件未達" : "未確認";
+    // An MCP client can forward a model output or a manual correction.
+    // Its claim alone cannot identify which produced malformed data.
+    let malformedModel = false;
+    if (!valid) {
+      malformedModel =
+        (await tty().ask(
+          capabilities[category] +
+            " の回答形式不正。元の AI 応答そのものだと本人が確認できた場合だけ MODEL と入力。入力ミス・不明なら空欄で Enter: ",
+        )) === "MODEL";
+      expire();
+      check(trial && alive());
+    }
+    results[category] = correct
+      ? "確認済み"
+      : valid || malformedModel
+        ? "要件未達"
+        : "未確認";
     reasons[category] = correct
       ? "試験範囲で正答"
       : valid
         ? "回答違い"
-        : "回答形式不正・判定保留";
+        : malformedModel
+          ? "AI の回答形式不正"
+          : "回答形式不正・判定保留";
     trial = null;
     return show();
   };

@@ -73,7 +73,10 @@ class Peer:
                 summary=self.read("送信先の照合コード ")
                 assert "回答違い" in summary and ("実行不能" in summary or "課題生成不可" in summary) and "回答形式不正" in summary
                 assert "試験範囲で正答" in summary and "本人が判断" in summary
-            self.read("CHECK と入力: " if params["name"]=="session_check" else "SEND と入力: ")
+            if params["name"]=="session_check" and params["arguments"]["action"]=="answer":
+                self.read("空欄で Enter: ")
+            else:
+                self.read("CHECK と入力: " if params["name"]=="session_check" else "SEND と入力: ")
             self.type(confirm)
         assert select.select([self.client.stdout], [], [], 10)[0]
         return json.loads(self.client.stdout.readline())
@@ -195,14 +198,19 @@ def run(stub=None, invalid=False):
                     assert result(diagnostic("answer",id=sample["id"],answer=colors))[kind]=="確認済み"
                     sample=result(diagnostic("start","CHECK",kind=kind))
                     if kind=="video":
-                        assert result(diagnostic("answer",id=sample["id"],answer="invalid"))[kind]=="未確認"
+                        assert result(diagnostic("answer","",id=sample["id"],answer="invalid"))[kind]=="未確認"
                     else:
                         assert result(diagnostic("unavailable",id=sample["id"]))[kind]=="未確認"
                 else:
                     assert sample[kind]=="未確認"
             sample=result(diagnostic("start","CHECK",kind="judgment"))
-            assert result(diagnostic("answer",id=sample["id"],answer="invalid"))["judgment"]=="未確認"
+            assert result(diagnostic("answer","",id=sample["id"],answer="invalid"))["judgment"]=="未確認"
             host.read("回答形式不正・判定保留")
+            sample=result(diagnostic("start","CHECK",kind="judgment"))
+            assert "error" in diagnostic("answer",id=sample["id"],answer=[])
+            assert result(diagnostic("status"))["judgment"]=="未確認"
+            assert result(diagnostic("answer","MODEL",id=sample["id"],answer="invalid"))["judgment"]=="要件未達"
+            host.read("AI の回答形式不正")
             host.diagnosed=True
             host.current_code=code
         if MEDIA:
