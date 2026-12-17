@@ -118,6 +118,10 @@ test(
           "WAA_TOOL=" + id + " node waa-session.mjs prepare",
         );
     }
+    await b.selectOption("#tool", "muse-code");
+    assert.match(await b.textContent("#summaryNote"), /1\.5\.0/);
+    assert.match(await b.textContent("#toolNote"), /muse mcp list --project/);
+    assert.match(await b.textContent("#toolNote"), /T3 Code/);
     await b.selectOption("#tool", "pickle");
     assert.ok(await b.locator("#copyRoute").isHidden());
     await b.selectOption("#route", "copy");

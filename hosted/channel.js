@@ -1065,7 +1065,7 @@ export const profiles = {
   ],
   "muse-code": [
     "Muse Code",
-    "対象は専用の空フォルダに置く .mcp.json の mcpServers です。同じプロジェクトで共有されます。個人用 Muse やユーザー共通の settings.json には使いません。",
+    "新しい空の専用 Git プロジェクトを用意し、.mcp.json の mcpServers だけを設定します。内容を本人が確認した範囲だけ信頼し、muse mcp list --project で waa を確認します。同じプロジェクトで共有されるため、ファイルはコミットせず終了時に削除します。個人用 Muse や共通 settings.json は対象外です。T3 Code からの注入には非対応です。",
     "https://meta-models.github.io/muse-code-sdk/1.4/guides/extend/mcp-servers/",
   ],
   "github-copilot": [
@@ -1230,11 +1230,13 @@ function guide() {
     byId("toolNote").textContent = note;
     byId("summaryNote").textContent = ["roo-code", "windsurf"].includes(key)
       ? note
-      : key === "t3-code"
-        ? "Settings → Tools で空の専用プロジェクトを選びます。同じプロジェクトに共有されるため他のセッションを開かないでください。"
-        : manual
-          ? note
-          : "専用環境を使い、設定の詳細を確認してください。";
+      : key === "muse-code"
+        ? "Muse Code 1.5.0 の試験では、信頼済みの専用 Git プロジェクトで設定を読み取れました。試した非 Git フォルダでは0件でした。下の設定手順を確認してください。"
+        : key === "t3-code"
+          ? "Settings → Tools で空の専用プロジェクトを選びます。同じプロジェクトに共有されるため他のセッションを開かないでください。"
+          : manual
+            ? note
+            : "専用環境を使い、設定の詳細を確認してください。";
     byId("toolNote").parentElement.hidden = !!manual;
     byId("accessNote").textContent =
       (role.value === "host" ? "招待側" : "参加側") +
