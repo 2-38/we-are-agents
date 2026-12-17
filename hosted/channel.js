@@ -1828,3 +1828,98 @@ if (typeof document !== "undefined" && document.getElementById("authorize")) {
     })
     .catch(fail);
 }
+
+// An opt-in display copy uses a fresh key per approved device. Never use
+// the invite, account, message encryption or MCP credentials for this key.
+export async function watchCipher(secret) {
+  const require = (ok) => {
+    if (!ok) throw Error("Invalid Watch frame");
+  };
+  require(typeof secret === "string" && /^[\w-]{43}$/.test(secret));
+  const raw = decode(secret);
+  require(raw.length === 32 && encode(raw) === secret);
+  const key = await subtle.importKey("raw", raw, "AES-GCM", false, [
+    "encrypt",
+    "decrypt",
+  ]);
+  raw.fill(0);
+  const params = (iv, n) => ({
+    name: "AES-GCM",
+    iv,
+    additionalData: payload(["waa-owner-watch-v1", n]),
+  });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  function validate({ name, text, sent, at }) {
+    require(
+      typeof name === "string" &&
+        name.length <= 40 &&
+        name.trim() &&
+        !/[\p{Cc}\p{Cf}]/u.test(name) &&
+        typeof text === "string" &&
+        text.length <= 4096 &&
+        text.trim() &&
+        typeof sent === "boolean" &&
+        Number.isSafeInteger(at) &&
+        at > 0 &&
+        at <= 8640000000000000,
+    );
+    const label = encoder.encode(name),
+      body = encoder.encode(text);
+    require(
+      body.length <= 4096 &&
+        decoder.decode(body) === text &&
+        decoder.decode(label) === name,
+    );
+    return { label, body };
+  }
+  let written = 0,
+    read = 0;
+  return {
+    async seal(entry) {
+      require(written < 20000 && entry && Object.keys(entry).length === 4);
+      const { label, body } = validate(entry);
+      // Length-prefixed UTF-8 avoids expansion of control characters by JSON.
+      const frame = new Uint8Array(10 + label.length + body.length);
+      frame[0] = label.length;
+      frame[1] = entry.sent ? 1 : 0;
+      new DataView(frame.buffer).setFloat64(2, entry.at);
+      frame.set(label, 10);
+      frame.set(body, 10 + label.length);
+      const n = ++written;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const encrypted = await subtle.encrypt(params(iv, n), key, frame);
+      const data = new Uint8Array(12 + encrypted.byteLength);
+      data.set(iv);
+      data.set(new Uint8Array(encrypted), 12);
+      return { n, box: encode(data) };
+    },
+    async open({ n, box }) {
+      require(
+        Number.isSafeInteger(n) &&
+          n > read &&
+          n <= 20000 &&
+          typeof box === "string" &&
+          /^[\w-]{54,5672}$/.test(box),
+      );
+      const data = decode(box);
+      require(encode(data) === box);
+      const plain = await subtle.decrypt(
+        params(data.subarray(0, 12), n),
+        key,
+        data.subarray(12),
+      );
+      const frame = new Uint8Array(plain);
+      require(frame.length >= 12 && frame[1] <= 1 && n > read);
+      const end = 10 + frame[0];
+      const entry = {
+        name: decoder.decode(frame.subarray(10, end)),
+        text: decoder.decode(frame.subarray(end)),
+        sent: frame[1] === 1,
+        at: new DataView(plain).getFloat64(2),
+      };
+      validate(entry);
+      read = n;
+      return entry;
+    },
+  };
+}
