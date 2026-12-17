@@ -589,3 +589,84 @@ fn failed_batch_rolls_back_and_retry_preserves_both_retention_windows() {
         1
     );
 }
+
+#[test]
+fn flush_counts_unreadable_prefix_without_sending_past_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    generate_token_file(&root.join("token")).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = ResolvedTelemetryClient::from_config(
+        &root,
+        &root,
+        &TelemetryConfig {
+            enabled: true,
+            collector_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            token_file: Some("token".into()),
+            timeout_secs: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let flush = || {
+        rt.block_on(async {
+            (
+                client.flush_events_best_effort().await,
+                client.flush_cloudflared_best_effort().await.unwrap(),
+            )
+        })
+    };
+    assert_eq!(flush(), ((0, 0), (0, 0)));
+    let mut spool = TelemetrySpool::open(client.spool_path(), 100).unwrap();
+    let db = rusqlite::Connection::open(client.spool_path()).unwrap();
+    for i in 0..50 {
+        db.execute("INSERT INTO spool_events VALUES (?1, 1, '{')", [i])
+            .unwrap();
+        if i < 20 {
+            db.execute("INSERT INTO spool_cloudflared VALUES (?1, 1, x'FF')", [i])
+                .unwrap();
+        }
+    }
+    let at_limit = flush();
+    let event = TelemetryEvent::new(
+        TelemetryComponent::GroupCli,
+        TelemetryEventKind::GroupPost,
+        TelemetryOutcome::Ok,
+    );
+    spool.enqueue_event(&event).unwrap();
+    spool
+        .enqueue_cloudflared(&CloudflaredSample {
+            schema: 1,
+            sample_id: uuid::Uuid::new_v4().to_string(),
+            ts_epoch_secs: event.ts_epoch_secs,
+            total_requests: 1,
+            request_errors: 0,
+            ha_connections: 1,
+            concurrent_requests: 0,
+        })
+        .unwrap();
+    for _ in 0..2 {
+        let result = flush();
+        let (sent, remaining) = rt.block_on(client.flush_events_with_count());
+        assert_eq!((sent, remaining.unwrap()), (0, 51));
+        assert_eq!(spool.event_count().unwrap(), 51);
+        assert_eq!(spool.cloudflared_count().unwrap(), 21);
+        assert_eq!(spool.peek_events(51).unwrap().len(), 1);
+        assert_eq!(spool.peek_cloudflared(21).unwrap().len(), 1);
+        assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        assert_eq!(result, ((0, 51), (0, 21)));
+    }
+    assert_eq!(at_limit, ((0, 50), (0, 20)));
+
+    drop(db);
+    drop(spool);
+    fs::write(client.spool_path(), b"invalid sqlite").unwrap();
+    assert_eq!(rt.block_on(client.flush_events_best_effort()), (0, 0));
+    let (sent, remaining) = rt.block_on(client.flush_events_with_count());
+    assert_eq!(sent, 0);
+    assert!(remaining.is_err());
+    assert!(rt.block_on(client.flush_cloudflared_best_effort()).is_err());
+}

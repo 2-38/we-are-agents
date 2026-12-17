@@ -133,15 +133,28 @@ impl ResolvedTelemetryClient {
 
     /// Best-effort non-blocking flush of spooled endpoint events (bounded timeout, no redirects).
     /// Returns `(sent_count, remaining_count)`; silently keeps unsent events in spool on outage.
+    /// If counting fails, the legacy estimate is the unsent batch size or zero when
+    /// no batch is known. Use flush_events_with_count to distinguish this from empty.
     pub async fn flush_events_best_effort(&self) -> (usize, usize) {
-        let Ok(mut spool) = TelemetrySpool::open(&self.spool_path, self.max_spool_events) else {
-            return (0, 0);
+        let (sent, remaining, unsent) = self.flush_events().await;
+        (sent, remaining.unwrap_or(unsent))
+    }
+
+    /// Flush once and report the sent count even if reading the remaining count fails.
+    pub async fn flush_events_with_count(&self) -> (usize, Result<usize, PolicyError>) {
+        let (sent, remaining, _) = self.flush_events().await;
+        (sent, remaining)
+    }
+
+    async fn flush_events(&self) -> (usize, Result<usize, PolicyError>, usize) {
+        let mut spool = match TelemetrySpool::open(&self.spool_path, self.max_spool_events) {
+            Ok(spool) => spool,
+            Err(err) => return (0, Err(err), 0),
         };
-        let Ok(batch) = spool.peek_events(50) else {
-            return (0, 0);
-        };
+        // SQL limits apply before decoding, so an empty batch can hide queued rows.
+        let batch = spool.peek_events(50).unwrap_or_default();
         if batch.is_empty() {
-            return (0, 0);
+            return (0, spool.event_count(), 0);
         }
         let ids: Vec<String> = batch.iter().map(|e| e.event_id.clone()).collect();
         let req_body = EventBatchRequest {
@@ -149,17 +162,14 @@ impl ResolvedTelemetryClient {
             events: batch,
         };
         let Ok(client) = build_telemetry_http_client(self.timeout) else {
-            let rem = spool.event_count().unwrap_or(ids.len());
-            return (0, rem);
+            return (0, spool.event_count(), ids.len());
         };
         let url = format!("{}/v1/events", self.collector_url.trim_end_matches('/'));
         if self.post(&client, &url, &req_body).await {
             let _ = spool.delete_events(&ids);
-            let rem = spool.event_count().unwrap_or(0);
-            (ids.len(), rem)
+            (ids.len(), spool.event_count(), 0)
         } else {
-            let rem = spool.event_count().unwrap_or(ids.len());
-            (0, rem)
+            (0, spool.event_count(), ids.len())
         }
     }
 
@@ -178,7 +188,7 @@ impl ResolvedTelemetryClient {
         let mut spool = TelemetrySpool::open(&self.spool_path, self.max_spool_events)?;
         let samples = spool.peek_cloudflared(20)?;
         if samples.is_empty() {
-            return Ok((0, 0));
+            return Ok((0, spool.cloudflared_count()?));
         }
         let client = build_telemetry_http_client(self.timeout)?;
         let url = format!(
@@ -194,7 +204,7 @@ impl ResolvedTelemetryClient {
                 break;
             }
         }
-        let remaining = spool.cloudflared_count().unwrap_or(0);
+        let remaining = spool.cloudflared_count()?;
         Ok((sent, remaining))
     }
 }

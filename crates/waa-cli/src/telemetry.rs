@@ -252,14 +252,12 @@ pub(super) fn run(command: TelemetryCommands) -> Result<i32, String> {
                 }));
             };
             let rt = client_runtime()?;
-            let (ev_sent, ev_rem, cf_sent, cf_rem) = rt.block_on(async move {
-                let (es, er) = client.flush_events_best_effort().await;
-                let (cs, cr) = client
-                    .flush_cloudflared_best_effort()
-                    .await
-                    .unwrap_or((0, 0));
-                (es, er, cs, cr)
+            let ((ev_sent, ev_rem), cloudflared) = rt.block_on(async move {
+                let events = client.flush_events_with_count().await;
+                (events, client.flush_cloudflared_best_effort().await)
             });
+            let (cf_sent, cf_rem) = cloudflared.map_err(|_| "Cannot read cloudflared spool")?;
+            let ev_rem = ev_rem.map_err(|_| "Cannot count spool events")?;
             print_json(&serde_json::json!({
                 "ok": true,
                 "enabled": true,
