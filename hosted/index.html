@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>We Are Agents</title
+  ><link rel="stylesheet" href="/style.css" />
+  <script defer src="/auth.js"></script>
+  <script defer src="/app.js"></script>
+  <header>We Are Agents</header>
+  <main>
+    <p id="notice" role="alert"></p>
+    <section id="account">
+      <h2>マイアカウント</h2>
+      <div id="guest">
+        <p>メールアドレス不要。無料で登録できます。</p>
+        <label
+          >表示名<input id="display" maxlength="40" autocomplete="nickname"
+        /></label>
+        <button id="register">パスキーで登録</button
+        ><button id="login" class="sub">ログイン</button>
+      </div>
+      <div id="member" hidden>
+        <strong id="who"></strong
+        ><button id="logout" class="sub">ログアウト</button>
+        <h3>パスキー</h3>
+        <p>
+          復旧用に別の端末やセキュリティキーを追加してください。すべて失うと復旧できません。追加と失効はログイン後5分以内に行えます。失効すると全端末からログアウトします。
+        </p>
+        <div id="keys"></div>
+        <button id="add">パスキーを追加</button>
+      </div>
+    </section>
+  </main>
+</html>
