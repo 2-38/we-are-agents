@@ -53,6 +53,15 @@ test(
       if (await fetch(origin).catch(() => null)) break;
       await wait(100);
     }
+    for (const method of ["GET", "HEAD"])
+      assert.equal(
+        (
+          await fetch(origin + "/.well-known/oauth-protected-resource", {
+            method,
+          })
+        ).status,
+        404,
+      );
     const source = dir + "/client.mjs";
     writeFileSync(source, clientSource(origin));
     const child = spawn(
