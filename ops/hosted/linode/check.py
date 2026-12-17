@@ -105,6 +105,7 @@ def build(commit, dest):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env={
+            **p.proxy_env(),
             "HOME": str(dest),
             "PATH": str(BASE / "toolchain/bin") + ":/usr/bin:/bin",
             "TMPDIR": str(dest),
@@ -131,9 +132,23 @@ def compare(root, hashes):
     p.require(found == hashes)
 
 
+def configure_proxy():
+    from ipaddress import IPv4Address
+    from urllib.parse import urlsplit
+
+    address = Path("/etc/waa-check/https-proxy").read_text().strip()
+    p.require(re.fullmatch(r"http://127[.][0-9.]+:[0-9]+", address))
+    endpoint = urlsplit(address)
+    p.require(IPv4Address(endpoint.hostname).is_loopback and endpoint.port)
+    os.environ.pop("NO_PROXY", None)
+    os.environ.pop("no_proxy", None)
+    p.PROXIES = {"https": address}
+
+
 def verify(tag, workflow):
     commit, run, attempt = parse(tag)
     p.require(workflow == pin())
+    configure_proxy()
     info, root, evidence = current()
     p.require(tag == tag_for(info))
     print("Verifying published provenance", commit, run, attempt, flush=True)

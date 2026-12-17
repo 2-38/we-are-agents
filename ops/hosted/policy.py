@@ -19,6 +19,7 @@ PUBLIC = Path("/var/lib/waa-publish")
 CONF = Path("/etc/waa-deploy")
 MAX = 64 * 1024 * 1024
 BUNDLE = 512 * 1024
+PROXIES = {}
 
 
 def require(value):
@@ -49,7 +50,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url, limit=2**20):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(PROXIES), NoRedirect())
     with opener.open(url, timeout=12) as response:
         data = response.read(limit + 1)
         require(response.status == 200 and len(data) <= limit)
@@ -156,7 +157,12 @@ def verify_bundle(directory, commit, run, attempt):
         capture_output=True,
         timeout=40,
         check=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GH_NO_UPDATE_NOTIFIER": "1"},
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/nonexistent",
+            "GH_NO_UPDATE_NOTIFIER": "1",
+            **proxy_env(),
+        },
     )
     signed_identity(
         json.loads(result.stdout),
@@ -165,3 +171,7 @@ def verify_bundle(directory, commit, run, attempt):
         attempt,
         digest((directory / "waa-hosted.tar.gz").read_bytes()),
     )
+
+
+def proxy_env():
+    return {"https_proxy": PROXIES["https"], "HTTPS_PROXY": PROXIES["https"]} if PROXIES else {}

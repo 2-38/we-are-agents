@@ -12,7 +12,7 @@
 
 ```sh
 mkdir -p hosted/dist/check-install
-cp ops/hosted/linode/{check.py,trigger.py,install-check.sh,private.yml.in,runner-hardening.conf,waa-trigger.service,waa-trigger.path} hosted/dist/check-install/
+cp ops/hosted/linode/{check.py,trigger.py,start.sh,hook.py,install-check.sh,private.yml.in,runner-hardening.conf,waa-trigger.service,waa-trigger.path} hosted/dist/check-install/
 cp ops/hosted/{policy.py,inspect_release.py,activate.py} hosted/package.sh hosted/dist/check-install/
 (cd ops/hosted && /usr/bin/python3 -B -W always::ResourceWarning -m unittest -v)
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C hosted/dist/check-install -cf - . | gzip -n > hosted/dist/waa-check.tar.gz
@@ -26,3 +26,11 @@ sha256sum hosted/dist/waa-check.tar.gz
 private の固定ジョブは checkout を行いません。管理者が別途設置した検証コードが公開署名・GitHub-hosted runner・ソースと実行を照合し、GitHub の同一コミットから許可したファイルだけを読みます。取得したアプリコードやビルドスクリプトを実行しません。固定レシピで npm ci --ignore-scripts を使い、再生成したアーカイブ、稼働ツリー、公開JS・CLIと署名を比較します。ファイル一覧、Nodeや依存の取得元、公開パスを変更する際は、事前に管理者用レシピと検査項目を更新してください。
 
 署名と再計算を組み合わせても、そのホストの管理者やOSに対する信頼は残ります。外部の利用者は別の端末で [公開手順](../../../hosted/README.md#公開版を照合する) を実行してください。検査にはダウンロード、ディスクI/O、CPU時間、runner更新の負担があります。private repo や固定ランナーを不要とする場合は、同等の検査を専用UIDの固定サービスで実行する運用も可能です。
+
+## 開始フックとプロキシ
+
+ランナーの起動前に /etc/waa-check/https-proxy を root 所有 0644 で用意し、許可リストを設定した専用ローカル CONNECT プロキシの URL（http スキーム、IPv4 ループバック、ポート番号必須、認証情報なし）だけを記録します。runner サービス自体にも同じ https_proxy と HTTPS_PROXY を設定します。再検査コードはこのファイルを必須として、Python、gh、curl、npm に設定を渡します。直接外部通信はOSで遮断します。プロキシでは codeload.github.com、registry.npmjs.org、nodejs.org、公開サービス、GitHub Actionsの必要なホストだけを許可します。タグ送信用UIDのSSHは別経路です。
+
+管理者設置の start.sh を ACTIONS_RUNNER_HOOK_JOB_STARTED に指定します。runner を再起動し、最初の軽量タグの Set up runner で成功行を確認します。固定パス .github/workflows/check.yml、非公開リポジトリ、固定コミット、タグ作成push、現在の署名付き成功記録を照合します。必須フィールド欠落、上書き、別のワークフローは失敗します。値はコマンドやログに展開しません。フックは多層防御の一部です。runner 自体、ジョブ準備処理や private repo の書き込み権限を持つ管理者に対する隔離を保証しません。OSの権限制限は必須です。
+
+[GitHub の開始スクリプト仕様](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts) と [runner の公開実装](https://github.com/actions/runner/blob/main/src/Runner.Worker/JobHookProvider.cs) を参照してください。
