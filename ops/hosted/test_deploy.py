@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import tarfile
 import tempfile
 import threading
@@ -55,7 +56,7 @@ class Deployment(unittest.TestCase):
         self.info = dict(signed=True, commit="b" * 40, sha256="2" * 64, run="8", attempt="1")
         a.atomic(self.old / "waa-build.json", self.first)
         a.link(a.CURRENT, self.old)
-        with sqlite3.connect(audit.DB) as db:
+        with closing(sqlite3.connect(audit.DB)) as db, db:
             db.execute("create table original (value integer)")
         self.actions = []
 
@@ -218,10 +219,9 @@ class Deployment(unittest.TestCase):
         def health(path, external):
             if external:
                 self.assertEqual(path, self.new)
-                with sqlite3.connect(audit.DB) as db:
+                with closing(sqlite3.connect(audit.DB)) as db, db:
                     db.execute("pragma journal_mode=wal")
                     db.execute("drop table original")
-                db.close()
                 raise ValueError()
 
         with patch.object(a, "check_health", health), self.assertRaises(ValueError):
@@ -230,7 +230,7 @@ class Deployment(unittest.TestCase):
         self.assertFalse((self.home / "current").is_symlink())
         self.assertFalse(any(file.exists() for file in (a.CHECKING, a.DRAIN, a.TRANSACTION)))
         self.assertEqual(self.actions, ["kill", "stop", "start", "stop", "start"])
-        with sqlite3.connect(audit.DB) as db:
+        with closing(sqlite3.connect(audit.DB)) as db, db:
             self.assertEqual(db.execute("pragma quick_check").fetchone(), ("ok",))
             db.execute("select * from original")
 
@@ -326,3 +326,14 @@ class Deployment(unittest.TestCase):
             (release / "server.mjs").write_bytes(b"modified")
             with self.assertRaises(ValueError):
                 a.prepare(archive, release)
+
+    def test_fresh_github_snapshot(self):
+        with patch.object(p, "fetch", return_value=b"{}") as fetch, patch.object(
+            p.time, "time_ns", side_effect=[1, 2, 3]
+        ):
+            p.api("git/ref/heads/main")
+            p.api("git/ref/heads/main")
+            p.api("actions/runs?event=push")
+            urls = [call.args[0] for call in fetch.call_args_list]
+            self.assertNotEqual(urls[0], urls[1])
+            self.assertTrue(urls[2].endswith("?event=push&_waa=3"))

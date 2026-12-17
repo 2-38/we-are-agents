@@ -9,6 +9,7 @@ members = [
     "crates/waa-smoke",
     "crates/waa-update",
     "crates/waa-viewer",
+    "crates/waa-storage",
     "crates/waa-cli",
 ]
 
@@ -27,6 +28,7 @@ waa-adapters = { path = "crates/waa-adapters" }
 waa-smoke = { path = "crates/waa-smoke" }
 waa-update = { path = "crates/waa-update" }
 waa-viewer = { path = "crates/waa-viewer" }
+waa-storage = { path = "crates/waa-storage" }
 
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }

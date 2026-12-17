@@ -292,3 +292,62 @@ pre {
     font-size: 17px;
   }
 }
+#peers details { overflow-wrap: anywhere; }
+#peers details input[type="file"] { max-width: 100%; }
+@media (max-width: 380px) {
+  #duration, #count { padding-inline: 5px; font-size: 14px; }
+  #setup .choice { text-wrap: balance; }
+}
+#requirements select { display: block; width: 100%; }
+#requirements dl div {display:flex;justify-content:space-between;border-bottom:1px solid #dde3eb;padding:4px 0}
+#requirements dd {margin:0;font-weight:bold}
+#available {white-space:pre-line}
+#peers details p {margin:6px 0}
+#peers details [role=alert] {color:#af2d21}
+#peers details p:not([role]) {background:none;padding:0}
+#peers details [role=status] {font-weight:600}
+#tools select {display:block;width:100%;margin:6px 0 14px;}
+#tools ol {padding-inline-start:1.5em}
+#tools li {margin:10px 0;overflow-wrap:anywhere}
+#tools pre {user-select:all}
+.handoff:not(:empty){padding:14px;margin:12px 0;border:1px solid #bcc9e7;border-radius:14px}
+.handoff textarea{min-height:92px}
+.handoff p {white-space:pre-wrap;unicode-bidi:plaintext}
+article .handoff, article .handoff div {max-height:none;overflow:visible}
+.handoff label,.handoff strong,#participant strong{display:block;margin-top:12px}
+
+#tryFirst a {
+  text-wrap: balance;
+  display: inline-block;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #3756c1;
+  color: white;
+  text-decoration: none;
+  font-weight: 600;
+}
+#first blockquote, #participant blockquote {
+  margin: 12px 0;
+  padding: 12px;
+  border-left: 3px solid #3756c1;
+  background: #f5f7fa;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#participant .comparison, #firstPair .comparison {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+#first > a {
+  display: block;
+  margin-top: 1rem;
+}
+#first label span {
+  display: inline-block;
+  font-size: 0.9em;
+}
+#numberStep > a {
+  display: block;
+  margin-bottom: 12px;
+}

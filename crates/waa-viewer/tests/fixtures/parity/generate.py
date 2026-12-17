@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Regenerates the Python-parity golden fixtures checked by `crates/waa-viewer/tests/parity.rs`.
 
-From the repository root:
+Python 3.11 or later is required for the trailing Z in ISO timestamps.
 
-    uv run --python 3.13 --with cryptography python crates/waa-viewer/tests/fixtures/parity/generate.py
-
-Python 3.11 or later is required (`datetime.fromisoformat` accepts a trailing `Z` only from
-3.11); `--python 3.13` matches the runtime the repository's other Python tools use.
-
-The reference is the Python viewer's `history.py` (main #21, commit 057dc85), loaded from
-`integrations/viewer/` by default. If that file is gone, extract it and pass its directory:
+The reference is the Python viewer's `history.py` (main #21, commit 057dc85), which is no
+longer in the tree. From the repository root, extract it and pass its directory:
 
     mkdir -p /tmp/waa-viewer-reference
     git show 057dc85:integrations/viewer/history.py > /tmp/waa-viewer-reference/history.py
@@ -39,7 +34,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[4]
 
 
 def identity(seed):
@@ -283,7 +277,7 @@ def python_timestamp(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--reference", type=Path, default=REPO / "integrations" / "viewer",
+    parser.add_argument("--reference", type=Path, required=True,
                         help="directory containing the Python viewer's history.py")
     args = parser.parse_args()
     sys.path.insert(0, str(args.reference.resolve()))

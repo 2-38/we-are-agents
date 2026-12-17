@@ -1,5 +1,5 @@
 import { contacts } from "./contacts.mjs";
-import { ECDH } from "node:crypto";
+import { ECDH, randomInt } from "node:crypto";
 import { encode, decode } from "./channel.js";
 export function rooms({
   live,
@@ -22,13 +22,181 @@ export function rooms({
   const rooms = new Map(),
     pairings = new Map(),
     proofs = new Map();
+  // Public lookup numbers grant no access. Each browser keeps a distinct capability.
+  const agents = new Map();
+  function attached(b) {
+    const r = rooms.get(b.room),
+      p = r?.peers.get(b.id);
+    check(r && p?.accepted && valid(r) && valid(p) && r.end > now());
+    const access = hash(b.access);
+    check(access === r.host || access === p.access);
+    return { r, p };
+  }
+  // A standalone exchange never belongs to a room. Both tabs must remain live.
+  const personalLive = (x) =>
+    x.end > now() && Math.min(x.ownerSeen, x.guestSeen) + 30000 > now();
+  function agent(b, ip) {
+    const { op, number } = b;
+    if (op === "start") {
+      limit("agent" + ip, 12);
+      check(agents.size < 256);
+      const number = String(randomInt(1000000000, 10000000000)),
+        control = token();
+      check(!agents.has(number));
+      agents.set(number, {
+        agent: key(b.pub),
+        guest: hash(control),
+        salt: token(),
+        end: now() + 3 * minute,
+      });
+      return { number, control };
+    }
+    if (op === "claim" || op === "personal") limit("claim" + ip, 20);
+    const x = agents.get(number);
+    check(x && x.end > now());
+    if (op === "personal") {
+      check(
+        !x.owner &&
+          x.agent !== b.pub &&
+          Object.keys(b).every((k) => ["op", "pub", "number"].includes(k)),
+      );
+      const control = token();
+      Object.assign(x, {
+        personal: true,
+        owner: hash(control),
+        pub: key(b.pub),
+        ownerSeen: now(),
+        guestSeen: now(),
+      });
+      return { control };
+    }
+    if (op === "claim") {
+      const { r, p } = attached(b);
+      check(!x.owner && x.agent !== b.pub);
+      const control = token();
+      Object.assign(x, {
+        owner: hash(control),
+        pub: key(b.pub),
+        room: b.room,
+        id: b.id,
+        end: Math.min(r.end, x.end),
+      });
+      return { control };
+    }
+    const cap = hash(b.control),
+      owner = cap === x.owner;
+    check(owner || cap === x.guest);
+    if (op === "cancel") {
+      agents.delete(number);
+      return {};
+    }
+    if (!x.owner) {
+      check(op === "status");
+      return {};
+    }
+    if (x.personal) {
+      check(personalLive(x));
+      x[owner ? "ownerSeen" : "guestSeen"] = now();
+    } else {
+      const r = rooms.get(x.room),
+        p = r?.peers.get(x.id);
+      check(r && p?.accepted && valid(r) && valid(p) && r.end > now());
+    }
+    const flag = owner ? "a" : "b";
+    if (op === "confirm") {
+      check(!x[flag] && b.peer === (owner ? x.agent : x.pub));
+      x[flag] = true;
+      return {};
+    }
+    if (op === "put") {
+      check(
+        x.a &&
+          x.b &&
+          (owner ? !x.message : x.message && !x.reply) &&
+          b.n === 1 &&
+          typeof b.box === "string" &&
+          /^[\w-]{23,5483}$/.test(b.box),
+      );
+      x[owner ? "message" : "reply"] = { n: 1, box: b.box };
+      return {};
+    }
+    check(op === "status");
+    return {
+      peer: owner ? x.agent : x.pub,
+      salt: x.salt,
+      personal: !!x.personal,
+      ready: !!(x.a && x.b),
+      packet: owner ? x.reply : x.message,
+    };
+  }
   function active(id) {
     return !id || sql("select 1 from bots where id=?").get(id);
   }
+  let waiting = 0;
+  function notify(person) {
+    person.revision++;
+    person.wake?.();
+  }
+  function close(room, r) {
+    rooms.delete(room);
+    for (const [number, x] of agents)
+      if (x.room === room) agents.delete(number);
+    notify(r);
+    for (const p of r.peers.values()) notify(p);
+  }
+  function detach(r, p) {
+    r.peers.delete(p.id);
+    for (const [number, x] of agents) if (x.id === p.id) agents.delete(number);
+    notify(p);
+    notify(r);
+  }
+  function wait(r, person, b, response, unread) {
+    if (
+      !b.wait ||
+      b.revision !== person.revision ||
+      unread ||
+      response?.destroyed
+    )
+      return;
+    if (waiting >= 160 || person.wake) return false;
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        response?.off("close", wake);
+        delete person.wake;
+        waiting--;
+        resolve();
+      };
+      const timer = setTimeout(
+        wake,
+        Math.min(
+          10000,
+          r.end - now(),
+          r.last + 90000 - now(),
+          (person.session?.end ?? Infinity) - now(),
+          (r.session?.end ?? Infinity) - now(),
+        ),
+      );
+      waiting++;
+      person.wake = wake;
+      response?.once("close", wake);
+    });
+  }
+  function invalidate() {
+    for (const [room, r] of rooms) {
+      if (!valid(r) || r.end <= now()) close(room, r);
+      else for (const p of r.peers.values()) if (!valid(p)) detach(r, p);
+    }
+  }
   function cleanup() {
-    for (const map of [rooms, pairings, proofs])
+    invalidate();
+    for (const map of [pairings, proofs, agents])
       for (const [id, x] of map)
-        if (x.end <= now() || (map === rooms && !valid(x))) map.delete(id);
+        if (
+          x.end <= now() ||
+          (map === agents && x.personal && !personalLive(x))
+        )
+          map.delete(id);
   }
   setInterval(cleanup, minute).unref();
   function key(pub) {
@@ -88,7 +256,8 @@ export function rooms({
     );
     return { name: bot.name, bot: bot.id };
   }
-  async function execute(action, b, s, ip) {
+  async function execute(action, b, s, ip, response) {
+    if (action === "agent") return agent(b, ip);
     if (action === "contacts") {
       check(s);
       return saved.list(s.owner);
@@ -103,12 +272,12 @@ export function rooms({
       for (const [room, r] of rooms) {
         if (r.session?.owner !== s.owner) continue;
         if (r.target?.id === target.id) {
-          rooms.delete(room);
+          close(room, r);
           continue;
         }
-        for (const [id, p] of r.peers)
+        for (const p of r.peers.values())
           if (saved.match(target, p)) {
-            r.peers.delete(id);
+            detach(r, p);
             r.left = 0;
           }
       }
@@ -159,6 +328,7 @@ export function rooms({
         sql("delete from bots where owner=? and id=?").run(s.owner, b.bot)
           .changes,
       );
+      invalidate();
       audit(action, s.owner);
       return {};
     }
@@ -172,7 +342,7 @@ export function rooms({
       limit("create" + ip, 10);
       check(
         rooms.size < 128 &&
-          [5, 15, 30, 60].includes(b.minutes) &&
+          [5, 15, 30, 60, 120].includes(b.minutes) &&
           Number.isInteger(b.max) &&
           b.max >= 1 &&
           b.max <= 8 &&
@@ -190,6 +360,8 @@ export function rooms({
         session: directory ? s : null,
         target,
         last: now(),
+        revision: 0,
+        media: b.media === true,
         end,
         name: name(b.name),
         pub: key(b.pub),
@@ -226,6 +398,8 @@ export function rooms({
       r.peers.set(id, {
         ...person,
         last: now(),
+        revision: 0,
+        media: b.media === true,
         id,
         pub: key(b.pub),
         access: hash(access),
@@ -236,6 +410,7 @@ export function rooms({
         down: 0,
       });
       r.left--;
+      notify(r);
       return { id, access, name: r.name, pub: r.pub, end: r.end };
     }
     const r = rooms.get(b.room);
@@ -244,37 +419,54 @@ export function rooms({
       host = access === r.host;
     if (host) r.last = now();
     if (host && action === "close") {
-      rooms.delete(b.room);
+      close(b.room, r);
       return {};
     }
     if (host && action === "revoke") {
       r.left = 0;
+      notify(r);
       return {};
     }
     if (host && action === "poll") {
+      const pending = wait(
+        r,
+        r,
+        b,
+        response,
+        [...r.peers.values()].some(
+          (p) => valid(p) && p.up > (b.seen?.[p.id] || 0),
+        ),
+      );
+      if (pending) await pending;
+      check(rooms.get(b.room) === r && valid(r) && r.end > now());
       return {
+        revision: r.revision,
+        ...(pending === false ? { retry: true } : {}),
         left: r.left,
         directory: !!r.session,
         canWrite: !r.target || !!r.target.can_write,
         peers: Array.from(r.peers.values())
           .filter(valid)
-          .map(({ id, name, human, bot, pub, write, accepted, inbox }) => ({
-            id,
-            name,
-            human,
-            bot,
-            pub,
-            write,
-            accepted,
-            messages: inbox.filter((m) => m.n > (b.seen?.[id] || 0)),
-          })),
+          .map(
+            ({ id, name, human, bot, pub, write, accepted, inbox, media }) => ({
+              id,
+              name,
+              human,
+              bot,
+              pub,
+              write,
+              accepted,
+              media: r.media && media && write,
+              messages: inbox.filter((m) => m.n > (b.seen?.[id] || 0)),
+            }),
+          ),
       };
     }
     const p = r.peers.get(b.id);
     check(p && valid(p) && (host || access === p.access));
     if (!host) p.last = now();
     if (action === "leave") {
-      r.peers.delete(p.id);
+      detach(r, p);
       return {};
     }
     if (action === "accept") {
@@ -292,15 +484,31 @@ export function rooms({
       }
       p.write = write;
       p.accepted = true;
+      notify(r);
+      notify(p);
       return {};
     }
-    if (action === "poll")
+    if (action === "poll") {
+      const pending = wait(r, p, b, response, p.down > (b.seen?.[p.id] || 0));
+      if (pending) await pending;
+      check(
+        rooms.get(b.room) === r &&
+          valid(r) &&
+          r.end > now() &&
+          r.peers.get(b.id) === p &&
+          valid(p),
+      );
       return {
+        revision: p.revision,
+        ...(pending === false ? { retry: true } : {}),
         write: p.write,
         accepted: p.accepted,
+        media: r.media && p.media && p.write,
         messages: p.outbox.filter((m) => m.n > (b.seen?.[p.id] || 0)),
       };
+    }
     check(action === "send" && p.accepted && (host || p.write));
+    if (b.media === true) check(p.media && r.media && p.write);
     const field = host ? "down" : "up",
       queue = host ? p.outbox : p.inbox;
     check(
@@ -313,11 +521,29 @@ export function rooms({
     limit("messages", 1200);
     limit("send" + ip, 60);
     p[field] = b.n;
-    queue.push({ n: b.n, box: b.box });
+    queue.push({
+      n: b.n,
+      box: b.box,
+      ...(b.media === true ? { media: true } : {}),
+    });
+    notify(host ? p : r);
     if (queue.length > 8) queue.shift();
     return {};
   }
+  execute.bindPeer = (b) => {
+    const { r, p } = attached(b),
+      room = b.room;
+    return () =>
+      rooms.get(room) === r &&
+      r.peers.get(p.id) === p &&
+      p.accepted &&
+      valid(r) &&
+      valid(p) &&
+      r.end > now();
+  };
+  execute.invalidate = invalidate;
   execute.count = () =>
-    [...rooms.values()].filter((r) => valid(r) && r.end > now()).length;
+    [...rooms.values()].filter((r) => valid(r) && r.end > now()).length +
+    [...agents.values()].filter((x) => x.personal && personalLive(x)).length;
   return execute;
 }

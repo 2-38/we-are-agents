@@ -10,7 +10,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use common::{capture, config, direct_fixture, group_db, identity, private_root};
-use waa_viewer::history::{digest, open_readonly, read_history};
+use rusqlite::types::Value as SqlValue;
+use waa_viewer::history::{Incoming, Time, digest, incoming, open_readonly, read_history};
 
 #[test]
 fn group_scope_and_readonly() {
@@ -404,7 +405,7 @@ fn mine_flags(scope: &Value) -> Vec<bool> {
         .unwrap_or_default()
 }
 
-/// Port of the received-archive assertions in `test_viewer.py` (main #21).
+/// Port of the received-archive assertions of the former Python viewer tests (main #21).
 #[test]
 fn received_archive_only_replaces_missing_live_rows() {
     let fixture = direct_fixture();
@@ -507,8 +508,8 @@ fn received_copies_are_verified_and_masked_like_live_rows() {
 fn a_received_file_without_its_table_matters_only_when_a_copy_is_needed() {
     let fixture = direct_fixture();
     let mut scope = fixture.scope.clone();
-    // integrations/storage/capture.py leaves a 0-byte file when its first, schema-creating
-    // transaction fails.
+    // `waa storage capture` leaves a 0-byte file when its first, schema-creating transaction
+    // fails.
     let received = fixture.root.join("received");
     fs::write(&received, b"").unwrap();
     scope["received"] = json!(received);
@@ -525,4 +526,45 @@ fn a_received_file_without_its_table_matters_only_when_a_copy_is_needed() {
         read_history(&config(json!({"direct": [scope]}))).is_err(),
         "a needed copy from a store without the received table is an error, as in Python"
     );
+}
+
+/// The verified incoming messages of one scope, as `waa storage capture` copies them.
+#[test]
+fn incoming_lists_only_admitted_verified_messages_of_one_scope() {
+    let fixture = direct_fixture();
+    let scope = config(json!({"direct": [fixture.scope.clone()]}))
+        .direct
+        .remove(0);
+    let inbox = Connection::open(fixture.root.join("inbox")).unwrap();
+    let wire: String = inbox
+        .query_row("SELECT body FROM messages WHERE id='valid'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let expected = Incoming {
+        id: SqlValue::Text("valid".into()),
+        wire,
+        sent_at: Time::Millis(1),
+        body: "test".into(),
+    };
+    assert_eq!(
+        incoming(&scope, None).unwrap(),
+        std::slice::from_ref(&expected)
+    );
+
+    // Only a missing live row reads the saved copy; a held row still masks it.
+    let received = capture(&fixture, &["valid"]);
+    let archive = open_readonly(&received).unwrap();
+    inbox
+        .execute("UPDATE messages SET held=1 WHERE id='valid'", [])
+        .unwrap();
+    assert!(incoming(&scope, Some(&archive)).unwrap().is_empty());
+    inbox
+        .execute("DELETE FROM messages WHERE id='valid'", [])
+        .unwrap();
+    assert!(incoming(&scope, None).unwrap().is_empty());
+    assert_eq!(incoming(&scope, Some(&archive)).unwrap(), [expected]);
+
+    fs::remove_file(fixture.root.join("ledger")).unwrap();
+    assert!(incoming(&scope, None).is_err());
 }

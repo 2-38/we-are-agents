@@ -24,3 +24,75 @@ Tunnel 以外から到達できないようにし、CF-Connecting-IP は信頼�
 prepare は専用端末のプロセスが招待と通信鍵を保持します。所有者専用の一時ディレクトリに Unix ソケットを作り、3分以内の最初の1接続だけを受け付け、接続後にパスを削除します。同一 UID の他プロセスは最初の接続を奪えるため、信頼できないプロセスと OS アカウントを共用しないでください。許可済みの相手と受信内容の扱いを確認し、既存の他ツールにアクセスできる環境から分離してください。ダウンロード画面と同一配信元のハッシュは、配信元自体の侵害を検出するものではありません。
 
 host は1回の申請だけを受け付け、承認後に別の相手への切替はできません。照合コードとリンクは制御端末の代替画面に表示し、標準出力や MCP 応答には含めません。端末エミュレータやセッション記録ツールが代替画面を保存する可能性があるため、記録機能・画面共有のある端末は使用しないでください。
+
+## Direct media
+
+A separate authenticated message type binds WebRTC negotiation to the existing approved peer and never enters text history, session_read or Orca notifications. Ordinary messages keep the original authenticated framing. DataChannel traffic uses the negotiated DTLS channel, ordered frames of at most 16 KiB and a 1 MiB verification window. Both peers must opt in for each transfer before using a fixed Cloudflare STUN endpoint for discovery. This exposes source IP and port to Cloudflare. No TURN service, remote file access, filesystem path tool, automatic preview or execution is provided. Host candidates can expose IP information after consent. mDNS and network policy can prevent direct connectivity even when both peers are online.
+
+The private CLI page binds only to 127.0.0.1 and requires an exact Host, same-origin JSON POST and a random TTY pairing code. It exchanges this once for an in-memory page token. Do not share the terminal, browser profile or pairing code with agents. Another process with the same OS privileges is outside this isolation boundary. Either endpoint may cancel. On loss of signaling the file helper stops when detected, which can take a request timeout. Existing verified blocks can resume only after interruption of the direct path with signaling and both original pages still alive. A file already committed by the browser cannot be retracted. A canceled picker may leave an empty destination. Format checks are a restricted subset of JPEG, PNG and MP4 structure, not a malware scanner. Treat resulting files as untrusted.
+
+## Optional owner-selected VPN transport
+
+The CLI accepts only two distinct private/shared IPv4 literals and a high port via the owner's hidden TTY prompts. Address class does not prove VPN membership or direct routing. Confirm the exact peer and P2P state independently before use and resume. Stop on route changes. Never automatically select a network, probe a range, forward a port, open a firewall, or fall back to another route.
+
+Each generation has two fresh ephemeral certificates from a fixed local OpenSSL executable. The peer fingerprint is bound to the invitation, role and generation by authenticated session signalling. Both TLS 1.3 endpoints request the peer certificate. Public CA validation is disabled for these self-signed keys. Before attaching an application stream each endpoint requires the exact SHA-256 certificate pin, exact local and remote addresses, a live session and a fresh TLS handshake. The listener is restricted to one socket and closed upon authentication. Browser handles and the file parser are shared with WebRTC. Binary data uses a same-origin authenticated loopback stream and bounded writes. Transfer control never grants the MCP client file access.
+
+Linux tests substitute two loopback literals only in a temporary synthetic CLI bundle. The production address validator is tested independently. Negative tests cover swapped and replayed page pairing, stale generations, wrong certificate pins, unauthorized initiation and cancellation. No client test requires an installed agent or real VPN.
+
+Tool profiles do not authenticate a client process. Only use an isolated account and a single trusted client.
+A process with the same UID could claim the local socket first. Refuse unexpected LINK prompts and restart.
+The clipboard may sync across devices. Review the excerpt and remove confidential content before copying.
+Replies are untrusted drafts. Recheck the recipient and text before sending. Revocation cannot recall exported data.
+
+Browser pairing uses a public locator and two independent in-memory capabilities.
+Use a separate browser without account cookies. Compare both screens directly before consenting.
+The public salt is not an invitation secret. A matching code binds the two ephemeral public keys,
+not the recipient's identity. Do not rely on statements in untrusted messages to verify it.
+The service can observe timing and ciphertext sizes. It cannot erase copies already received.
+
+Remote MCP is off by default. Keep it disabled pending independent review and explicit deployment approval.
+The opt-in path trusts the service and the external provider with the chosen plaintext and draft.
+The origin must terminate over HTTPS, preserve Host, Origin and Authorization, disable caching and
+exclude OAuth query strings, authorization headers, cookies and all bodies from access and error logs.
+Protect process memory and crash dumps. No key, invitation or message is part of a connector URL.
+The standard callback carries state, issuer and a short single-use authorization code.
+
+The implementation uses Node crypto, URLSearchParams and opaque random credentials. It is a narrow
+authorization-code implementation, not a general-purpose OAuth server. No arbitrary client metadata
+fetching, registration, token passthrough, refresh, offline access, private_key_jwt or shared app secrets.
+The two public client IDs and callbacks are pinned. Clients that require other IDs or auth methods,
+embedded browsers without the same cookies, and clients that omit the exact resource may fail.
+Poppy account linking stays off. Only /.well-known/oauth-protected-resource/mcp describes the /mcp audience.
+The issuer is the canonical origin. A SameSite Strict HTTP-only cookie and a separate per-page capability
+bind the selected conversation to the browser. A one-time consent nonce and S256 bind the code exchange.
+A pending grant lasts up to five minutes, a code 45 seconds, a bearer at most three minutes.
+The service holds at most 128 grants, prunes invalid grants every two seconds, checks the live peer on
+each use and consumes the body and draft on delivery. Cleartext is never written to SQLite or audit logs.
+Cancellation cannot recall a response already in flight. Use one pending grant per browser.
+
+A request occupies one browser slot and pins an exact client, callback, resource, state, S256
+challenge, conversation and peer. Only the original WAA tab can confirm its comparison value.
+The authorization page needs a separate nonce to approve it afterwards. Competing requests
+must restart. Never open another person's authorization URL. Matching tabs cannot establish
+who owns an external account. If cancellation fails, retry or end the conversation.
+A replayed authorization code invalidates its grant, including the bearer and any draft.
+Only a spent code digest survives while its grant is live. See RFC 6749 section 4.1.2 and
+RFC 7009. Fixed registration alone does not advertise client metadata document support.
+
+The optional WAA_CIMD_FILE must be in a trusted directory writable only by the isolated
+metadata operator. Do not grant the web service or the deployment runner write access.
+The application reads only a bounded, read-only, canonical two-client projection.
+It does not make discovery requests. Configured but missing or stale data blocks authorization.
+An operator refresh invalidates the old cache first and can interrupt active grants.
+
+On Linux set WAA_CIMD_UID to the dedicated non-root writer's numeric UID and
+WAA_CIMD_FILE to an absolute path ending in clients.json. The non-root application
+must run under another UID without capabilities or privileged helpers. Use a local
+filesystem, a writer-owned directory (0755) under root-controlled directories and
+a single-link writer-owned file (0444). No symlinks, group/other directory write
+access, or writable ACLs. The operator and root are trusted. UID checks alone
+cannot establish account isolation or detect a compromised writer.
+A fresh 256-bit generation and the file's device, inode and change time bind
+the entire grant, including pending approvals, codes, tokens, excerpts and drafts.
+Replacement invalidates the grant even if no request saw a gap. Revocation cannot
+recall already delivered data. Setting only one cache variable fails closed.

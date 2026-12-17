@@ -1745,6 +1745,7 @@ dependencies = [
  "waa-mailbox",
  "waa-policy",
  "waa-smoke",
+ "waa-storage",
  "waa-update",
  "waa-viewer",
 ]
@@ -1839,6 +1840,24 @@ dependencies = [
  "waa-identity",
  "waa-mailbox",
  "waa-policy",
+]
+
+[[package]]
+name = "waa-storage"
+version = "0.4.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "hex",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "waa-identity",
+ "waa-policy",
+ "waa-viewer",
 ]
 
 [[package]]

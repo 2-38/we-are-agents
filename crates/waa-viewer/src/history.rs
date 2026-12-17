@@ -467,77 +467,115 @@ fn read_groups(config: &Config, rooms: &mut Rooms) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// A direct scope shows a received message only when the owner's admission ledger lists it
-/// for exactly this network, peer key and local address, and the admission nonce, canonical
-/// digest and signature all match. The live inbox row decides: a held, unapproved, oversized
-/// or reassigned row hides the message. Only when no live row exists is the optional
-/// `received` copy used, verified the same way (the ledger stays authoritative).
-/// Opt-in archived sends are verified against the owner's key and the same addresses.
+/// One admitted, verified incoming direct message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Incoming {
+    /// The ledger's `message_id`, exactly as stored.
+    pub id: SqlValue,
+    /// The signed `waa-signed-v1:` envelope, exactly as read.
+    pub wire: String,
+    /// The store's `sent_at` in milliseconds.
+    pub sent_at: Time,
+    /// The verified, non-empty body.
+    pub body: Arc<str>,
+}
+
+/// The received messages of one direct scope, in ledger order. A message is listed only when
+/// the owner's admission ledger lists it for exactly this network, peer key and local address,
+/// and the admission nonce, canonical digest and signature all match. The live inbox row
+/// decides: a held, unapproved, oversized or reassigned row hides the message. Only when no
+/// live row exists is `archive` (the scope's opened `received` copy) read, verified the same
+/// way, so the ledger stays authoritative. Rows without a numeric `sent_at` are skipped.
+pub fn incoming(
+    scope: &DirectScope,
+    archive: Option<&Connection>,
+) -> Result<Vec<Incoming>, HistoryError> {
+    incoming_with(scope, archive, &mut VerifyMemo::default())
+}
+
+fn incoming_with(
+    scope: &DirectScope,
+    archive: Option<&Connection>,
+    memo: &mut VerifyMemo,
+) -> Result<Vec<Incoming>, HistoryError> {
+    let ledger = open_readonly(&scope.ledger)?;
+    let inbox = open_readonly(&scope.inbox)?;
+    let mut admissions = ledger.prepare(
+        "SELECT message_id,nonce,digest FROM admissions
+         WHERE network_id=? AND sender_key=? AND recipient=?",
+    )?;
+    let mut live = inbox.prepare(
+        "SELECT CASE WHEN held=0 AND approval IS NULL AND length(body)<=65536
+         AND sender=? AND recipient=? THEN body END,sent_at FROM messages WHERE id=?",
+    )?;
+    let mut messages = Vec::new();
+    let mut rows = admissions.query(params![scope.network, scope.peer_key, scope.local])?;
+    while let Some(row) = rows.next()? {
+        let id: SqlValue = row.get(0)?;
+        let (Some(nonce), Some(checksum)) = (text(row.get_ref(1)?), text(row.get_ref(2)?)) else {
+            continue;
+        };
+        let envelope = |found: &rusqlite::Row<'_>| {
+            Ok(text(found.get_ref(0)?)
+                .map(str::to_owned)
+                .zip(sql_time(found.get_ref(1)?)))
+        };
+        let found = match live
+            .query_row(params![scope.peer, scope.local, id], envelope)
+            .optional()?
+        {
+            Some(found) => found,
+            // Prepared on first use, like Python's `incoming`: a `received` file whose
+            // schema was never created only fails a read that needs a saved copy.
+            None => match archive {
+                Some(archive) => archive
+                    .prepare_cached(
+                        "SELECT envelope,sent_at FROM received
+                         WHERE id=? AND length(envelope)<=65536",
+                    )?
+                    .query_row(params![id], envelope)
+                    .optional()?
+                    .flatten(),
+                None => None,
+            },
+        };
+        let Some((wire, sent_at)) = found else {
+            continue;
+        };
+        let admission = Some((nonce, checksum));
+        if let Some(body) = memo.verify(
+            &wire,
+            &scope.peer_key,
+            &scope.network,
+            &scope.peer,
+            &scope.local,
+            admission,
+        ) {
+            messages.push(Incoming {
+                id,
+                wire,
+                sent_at,
+                body,
+            });
+        }
+    }
+    Ok(messages)
+}
+
+/// A direct scope shows the verified `incoming` messages (with its optional `received` copy)
+/// and the opt-in archived sends, verified against the owner's key and the same addresses.
 fn read_direct(
     scope: &DirectScope,
     rooms: &mut Rooms,
     memo: &mut VerifyMemo,
 ) -> Result<(), HistoryError> {
-    let mut entries: Vec<(Time, bool, Arc<str>)> = Vec::new();
-    {
+    let mut entries: Vec<(Time, bool, Arc<str>)> = {
         let archive = scope.received.as_deref().map(open_readonly).transpose()?;
-        let ledger = open_readonly(&scope.ledger)?;
-        let inbox = open_readonly(&scope.inbox)?;
-        let mut admissions = ledger.prepare(
-            "SELECT message_id,nonce,digest FROM admissions
-             WHERE network_id=? AND sender_key=? AND recipient=?",
-        )?;
-        let mut live = inbox.prepare(
-            "SELECT CASE WHEN held=0 AND approval IS NULL AND length(body)<=65536
-             AND sender=? AND recipient=? THEN body END,sent_at FROM messages WHERE id=?",
-        )?;
-        let mut rows = admissions.query(params![scope.network, scope.peer_key, scope.local])?;
-        while let Some(row) = rows.next()? {
-            let id: SqlValue = row.get(0)?;
-            let (Some(nonce), Some(checksum)) = (text(row.get_ref(1)?), text(row.get_ref(2)?))
-            else {
-                continue;
-            };
-            let envelope = |found: &rusqlite::Row<'_>| {
-                Ok(text(found.get_ref(0)?)
-                    .map(str::to_owned)
-                    .zip(sql_time(found.get_ref(1)?)))
-            };
-            let found = match live
-                .query_row(params![scope.peer, scope.local, id], envelope)
-                .optional()?
-            {
-                Some(found) => found,
-                // Prepared on first use, like Python's `incoming`: a `received` file whose
-                // schema was never created only fails a read that needs a saved copy.
-                None => match &archive {
-                    Some(archive) => archive
-                        .prepare_cached(
-                            "SELECT envelope,sent_at FROM received
-                             WHERE id=? AND length(envelope)<=65536",
-                        )?
-                        .query_row(params![id], envelope)
-                        .optional()?
-                        .flatten(),
-                    None => None,
-                },
-            };
-            let Some((wire, time)) = found else {
-                continue;
-            };
-            let admission = Some((nonce, checksum));
-            if let Some(body) = memo.verify(
-                &wire,
-                &scope.peer_key,
-                &scope.network,
-                &scope.peer,
-                &scope.local,
-                admission,
-            ) {
-                entries.push((time, false, body));
-            }
-        }
-    }
+        incoming_with(scope, archive.as_ref(), memo)?
+            .into_iter()
+            .map(|message| (message.sent_at, false, message.body))
+            .collect()
+    };
     if let Some(sent) = &scope.sent {
         let local_key = scope.local_key.as_deref().ok_or(HistoryError)?;
         let db = open_readonly(sent)?;
