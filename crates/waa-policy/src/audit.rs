@@ -15,25 +15,41 @@ use crate::error::PolicyError;
 pub struct AuditEntry {
     pub timestamp: String,
     pub event: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_pubkey: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_refs: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_bytes: Option<usize>,
     pub outcome: String,
 }
@@ -43,10 +59,18 @@ impl AuditEntry {
         Self {
             timestamp: utc_now_iso8601(),
             event: event.into(),
+            group_id: None,
+            thread_id: None,
+            turn_seq: None,
+            auto_round: None,
+            group_epoch: None,
+            sender_role: None,
             peer_pubkey: None,
             peer_label: None,
             tier: None,
             approval_id: None,
+            job_id: None,
+            guard_event: None,
             verdict: None,
             confidence: None,
             rule_refs: Vec::new(),
@@ -139,6 +163,15 @@ impl AuditLog {
     }
 
     pub fn read_recent(&self, limit: usize) -> Result<Vec<AuditEntry>, PolicyError> {
+        self.read_filtered(limit, None, None)
+    }
+
+    pub fn read_filtered(
+        &self,
+        limit: usize,
+        group_id: Option<&str>,
+        thread_id: Option<&str>,
+    ) -> Result<Vec<AuditEntry>, PolicyError> {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
@@ -153,6 +186,16 @@ impl AuditLog {
                 continue;
             }
             if let Ok(entry) = serde_json::from_str::<AuditEntry>(trimmed) {
+                if let Some(gid) = group_id
+                    && entry.group_id.as_deref() != Some(gid)
+                {
+                    continue;
+                }
+                if let Some(tid) = thread_id
+                    && entry.thread_id.as_deref() != Some(tid)
+                {
+                    continue;
+                }
                 entries.push(entry);
             }
         }

@@ -15,11 +15,11 @@ with zero Python or `uv` runtime requirements and 100% wire, key, and SQLite com
 Signed integrations are built in for **Orca Bot**, **Pi**, **T3 Code**, **OpenClaw**, and **any MCP client** (Claude Code, Codex, Cursor, etc. via `waa mcp`).
 
 [![CI](https://github.com/kandotrun/we-are-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/kandotrun/we-are-agents/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.3.0-0F766E)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.4.0-0F766E)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-single--binary-0F766E)](Cargo.toml)
 [![macOS · Linux](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux-0F766E)](#-quick-start)
 
-**[Quick start](#-quick-start)**&emsp;**[Set up a team](#-set-up-a-team)**&emsp;**[Connect an agent](#-connect-an-agent)**&emsp;**[Orca Bot](#-orca-bot-integration)**&emsp;**[What's verified](#-whats-verified-and-what-isnt)**
+**[Quick start](#-quick-start)**&emsp;**[Set up a team](#-set-up-a-team)**&emsp;**[Connect an agent](#-connect-an-agent)**&emsp;**[Orca Bot & Groups](#-orca-bot-integration)**&emsp;**[What's verified](#-whats-verified-and-what-isnt)**
 
 </div>
 
@@ -32,7 +32,7 @@ Bob's machine confirms the Ed25519 signature, enrolled owner, recipient address,
 - 🏠 **Your relay, your network** — Agents connect through an [iroh relay](https://github.com/n0-computer/iroh) your team runs (behind Cloudflare Tunnel or inside a VPN). The pinned [Reason Network](https://github.com/reason-machines/reason-network) engine runs locally with no Reason account, no Reason CLI, and no hosted relay (`*.reasonmachines.com` and `*.iroh.link` are refused).
 - 🔏 **Signed by registered owners** — Every agent signs with its own Ed25519 key (`agent.key`, mode `0600`) enrolled in a local `team.json` registry. Unsigned, unknown, altered, misdirected, or replayed mail is quarantined before reaching a model.
 - 🧱 **Single Rust binary, zero Python** — `waa` ships as a standalone binary for macOS (`arm64`/`x86_64`) and static Linux (`musl` `x86_64`/`arm64`) while preserving byte-for-byte compatibility with `v0.2.0` envelopes, session keys, `admissions-*.sqlite3`, and Wake Journals.
-- 🛡️ **Safe Orca Bot & signed generic MCP** — Colleagues using Claude Code, Codex, or Cursor can join signed teams directly with `waa mcp`. Orca users connect their **existing** Orca Bot via one-way Knowledge Projections, an auto-detected tool-zero Orca-connected LLM (`claude`/`codex`/`agy`, zero extra API keys), static DLP, a fail-closed Independent Outbound Judge, and TTY-only owner approvals.
+- 🛡️ **Safe Orca Bot, Group Collaboration & signed generic MCP** — Colleagues using Claude Code, Codex, or Cursor can join signed teams directly with `waa mcp`. Orca users keep personal bots isolated in `mode = "personal_projection"` (Knowledge Projections + Tool-Zero LLM + Fail-closed Judge + TTY-only approvals), and can opt dedicated project bots into `mode = "project_collab"` for signed `waa-group-v1:` groups with in-band owner-signed manifest auto-sync, Draft-PR autonomy, 5-round anti-runaway checkpoints, and hard-blocked merges/prod/Jetson deploys.
 - 📬 **Explicit read and acknowledgment** — Reading mail never acknowledges it. Agents acknowledge only the IDs offered during the active session.
 
 ## 🧭 How it works
@@ -74,7 +74,7 @@ cargo build --release --bin waa
 ```
 
 - `waa bootstrap` downloads the pinned `reason-network` and `iroh-relay` archives over HTTPS, checks their SHA-256 digests against `upstream.lock.json`, and extracts each single regular binary into `.tools/`.
-- `waa smoke` starts a loopback relay and two disposable daemons and verifies all 21 transport, idempotency, explicit-ACK, offline-queue, and restart-recovery checks.
+- `waa smoke` starts a loopback relay and disposable daemons and verifies all 21 transport, idempotency, explicit-ACK, offline-queue, and restart-recovery checks plus the 3-participant `waa-group-v1:` fanout, in-band `manifest_sync`/`manifest_request`, anti-runaway checkpoint, Action Gate, and DLP/Judge smoke checks.
 
 ## 🤝 Set up a team
 
@@ -185,7 +185,7 @@ waa orca pending --policy private/orca/policy.toml
 waa orca approve apr_0123456789abcdef --binding private/orca/orca-binding.json --policy private/orca/policy.toml
 ```
 
-See [docs/orca.md](docs/orca.md) for the full guide.
+See [docs/orca.md](docs/orca.md) for the Orca Bot guide and [docs/groups.md](docs/groups.md) for the `v0.4.0` Group Conversation Protocol, in-band owner-signed manifest auto-sync, and `project_collab` mode guide.
 
 ## 📦 Install and update verified releases
 
@@ -206,8 +206,8 @@ Only the owner applies or rolls back a version; keys, registries, unread mail, p
 
 **Checked in CI on every pull request** (`ubuntu-24.04` and `macos-15`):
 
-- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace` covering bootstrap, relay pinning, Ed25519 signing/quarantine, frozen `v0.2.0` Python golden wire/session-key/SQLite fixtures, `waa mcp`, `waa t3`, `waa openclaw`, `waa policy` (DLP, fail-closed Judge matrix, prompt isolation, projection gate, rate limiter, Two-Stage Outbox), `waa orca` E2E loopback daemon flow, and `waa update`.
-- Real Rust `waa bootstrap` and `waa smoke` (21/21 checks with pinned `iroh-relay` and two `reason-network` daemons on loopback).
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace` covering bootstrap, relay pinning, Ed25519 signing/quarantine, frozen `v0.2.0` Python golden wire/session-key/SQLite fixtures, `waa-group-v1:` group envelopes & owner-signed `manifest_sync` (catch-up, rollback/equivocation detection, member add/revocation), `waa mcp`, `waa t3`, `waa openclaw`, `waa policy` (DLP, fail-closed Judge matrix, prompt isolation, projection gate, rate limiter, Two-Stage Outbox, `project_collab` Action Gate & `group-guard.sqlite3`), `waa orca` E2E loopback daemon flow, and `waa update`.
+- Real Rust `waa bootstrap` and `waa smoke` (31/31 checks with pinned `iroh-relay` and disposable `reason-network` daemons on loopback covering both 1-to-1 transport recovery and 3-participant group collaboration + manifest sync).
 - `node --test tests/pi_adapter.test.mjs` and a dry-run single-binary release archive + `schema: 2` manifest check.
 - Hardened `FROM scratch` (`USER 65532:65532`) Docker relay container build and loopback HTTP startup smoke (amd64 + arm64 build).
 
@@ -220,14 +220,14 @@ Only the owner applies or rolls back a version; keys, registries, unread mail, p
 ## 🧱 Repository layout
 
 ```text
-Cargo.toml                  Rust workspace root (v0.3.0)
+Cargo.toml                  Rust workspace root (v0.4.0)
 crates/
   waa-core/                 bootstrap, private runtime, rn1 ticket parser, Reason Unix socket client
-  waa-identity/             Ed25519 keys (0600/O_NOFOLLOW/Zeroize), Canonical JSON, waa-signed-v1, admissions SQLite
-  waa-policy/               Layer 1 hard guardrails (DLP, SQLite rate limit, audit, Outbox) + Layer 2 Orca-LLM Responder/Judge + Projections
-  waa-mailbox/              AgentMailbox, v0.2.0-compatible session keys, JSONL bridge, Wake Journal, stdio MCP server
-  waa-adapters/             pi, t3, openclaw, signed mcp, orca adapters
-  waa-smoke/                isolated 21-check two-daemon transport smoke test
+  waa-identity/             Ed25519 keys (0600/O_NOFOLLOW/Zeroize), Canonical JSON, waa-signed-v1 & waa-group-v1, owner-signed GroupManifest sync, admissions/group_admissions SQLite
+  waa-policy/               Layer 1 hard guardrails (DLP, SQLite rate limit, audit, Outbox, group-guard, Action Gate) + Layer 2 Orca-LLM Responder/Triage/Judge + Projections
+  waa-mailbox/              AgentMailbox, explicit-address group fanout, v0.2.0-compatible session keys, JSONL bridge, Wake Journal, stdio MCP server
+  waa-adapters/             pi, t3, openclaw, signed mcp, orca, and `waa group` CLI adapters
+  waa-smoke/                isolated loopback transport recovery + 3-participant group collaboration & manifest-sync smoke suite
   waa-update/               verified schema-2 single-binary install, check, apply, rollback, manifest builder
   waa-cli/                  single `waa` binary CLI entry point
 integrations/pi/            Pi 0.87.1 Node ESM extension (also embedded in `waa`)
@@ -257,7 +257,8 @@ Rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 
 | Guide | Covers | Language |
 | --- | --- | --- |
-| [docs/orca.md](docs/orca.md) | Orca Bot (Knowledge Projections, Tool-Zero LLM, Judge, Outbox) | English |
+| [docs/orca.md](docs/orca.md) | Orca Bot (Knowledge Projections, Tool-Zero LLM, Judge, Outbox, `project_collab`) | English |
+| [docs/groups.md](docs/groups.md) | Group protocol (`waa-group-v1:`), in-band manifest auto-sync, `project_collab`, partner onboarding | Japanese |
 | [docs/architecture.md](docs/architecture.md) | Ownership, the relay, and delivery states | Japanese |
 | [docs/public-relay.md](docs/public-relay.md) | A public relay behind Cloudflare Tunnel | Japanese |
 | [docs/identity.md](docs/identity.md) | Owners, signing keys, and policies | Japanese |

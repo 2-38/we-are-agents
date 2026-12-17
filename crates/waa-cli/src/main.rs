@@ -4,10 +4,11 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand};
 
-use waa_adapters::{mcp, openclaw, orca, pi, t3};
+use waa_adapters::{group, mcp, openclaw, orca, pi, t3};
 use waa_core::bootstrap::{default_network_state, ensure_tools, find_root};
 use waa_core::runtime::{PrivateNetworkEnv, prepare_network, read_invite_file};
 use waa_identity::{initialize_identity, public_identity};
+use waa_policy::PolicyMode;
 use waa_smoke::run_smoke;
 use waa_update::{UpdateManager, generate_manifest, generate_release_descriptor};
 
@@ -87,10 +88,16 @@ enum Commands {
         session: String,
     },
 
-    /// Orca Bot adapter (Plan 1: Knowledge Projections, tool-zero Orca-LLM, fail-closed Judge, Two-Stage Outbox)
+    /// Orca Bot adapter (Plan 1: Knowledge Projections, tool-zero Orca-LLM, fail-closed Judge, Two-Stage Outbox, project_collab)
     Orca {
         #[command(subcommand)]
         command: OrcaCommands,
+    },
+
+    /// Manage owner-signed group manifests, in-band auto-sync, pause/resume, and group posts
+    Group {
+        #[command(subcommand)]
+        command: GroupCommands,
     },
 
     /// Install, check, apply, or roll back verified GitHub single-binary releases
@@ -178,6 +185,14 @@ enum OrcaCommands {
 
         #[arg(long)]
         bot: Option<String>,
+
+        /// Policy mode: "personal_projection" (default) or "project_collab"
+        #[arg(long, default_value = "personal_projection")]
+        mode: String,
+
+        /// Initial allowed repository (owner/repo) when --mode project_collab is used
+        #[arg(long)]
+        repo: Option<String>,
     },
 
     /// Inspect and validate policy.toml
@@ -262,6 +277,282 @@ enum OrcaCommands {
 
         #[arg(long, default_value_t = 50)]
         limit: usize,
+
+        /// Optional filter by group_id
+        #[arg(long)]
+        group: Option<String>,
+
+        /// Optional filter by thread_id
+        #[arg(long)]
+        thread: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GroupCommands {
+    /// Create a new epoch-1 owner-signed group manifest
+    Create {
+        #[arg(long)]
+        id: String,
+
+        #[arg(long)]
+        name: String,
+
+        /// Owner mailbox address (optional when --binding is provided)
+        #[arg(long)]
+        address: Option<String>,
+
+        #[arg(long)]
+        label: Option<String>,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+    },
+
+    /// Add or update a member (owner-only), bump epoch, re-sign, and broadcast manifest_sync
+    AddMember {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        pubkey: String,
+
+        #[arg(long)]
+        address: String,
+
+        #[arg(long)]
+        role: String,
+
+        #[arg(long)]
+        owner_id: String,
+
+        #[arg(long)]
+        owner_name: String,
+
+        #[arg(long)]
+        agent_name: String,
+
+        #[arg(long)]
+        label: Option<String>,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+
+        /// Skip automatic in-band manifest_sync broadcast
+        #[arg(long)]
+        no_sync: bool,
+    },
+
+    /// Remove and revoke a member (owner-only), bump epoch, re-sign, and broadcast manifest_sync
+    RemoveMember {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        pubkey: String,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+
+        /// Skip automatic in-band manifest_sync broadcast
+        #[arg(long)]
+        no_sync: bool,
+    },
+
+    /// Rebroadcast the current owner-signed manifest to group peers over Reason
+    Sync {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+
+        /// Optional single target address to sync
+        #[arg(long)]
+        to: Option<String>,
+    },
+
+    /// Export an owner-signed group manifest JSON for initial partner trust bootstrap
+    Export {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        output: PathBuf,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+    },
+
+    /// Verify owner signature and import a group manifest (root-of-trust bootstrap)
+    Import {
+        #[arg(long)]
+        file: PathBuf,
+
+        #[arg(long)]
+        expected_owner: String,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+    },
+
+    /// List locally stored verified group manifests
+    List {
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+    },
+
+    /// Show group manifest details and recent verified thread messages
+    Show {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        thread: Option<String>,
+
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long)]
+        history: Option<PathBuf>,
+    },
+
+    /// Immediately pause a group or thread (owner-only) and broadcast signed control message
+    Pause {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        thread: Option<String>,
+
+        #[arg(long)]
+        reason: Option<String>,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+    },
+
+    /// Resume a paused group or thread (owner-only) and broadcast signed control message
+    Resume {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        thread: Option<String>,
+
+        #[arg(long)]
+        profile: Option<PathBuf>,
+
+        #[arg(long)]
+        binding: Option<PathBuf>,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+    },
+
+    /// Post a signed message to all active group members (owner posts preempt bot rounds)
+    Post {
+        #[arg(long)]
+        group: String,
+
+        #[arg(long)]
+        thread: Option<String>,
+
+        #[arg(long)]
+        message: String,
+
+        #[arg(long)]
+        reply_to: Option<String>,
+
+        #[arg(long, default_value_t = true)]
+        wake: bool,
+
+        #[arg(long)]
+        binding: PathBuf,
+
+        #[arg(long)]
+        groups_dir: Option<PathBuf>,
+
+        #[arg(long)]
+        history: Option<PathBuf>,
+
+        #[arg(long, default_value = group::DEFAULT_GROUP_SESSION)]
+        session: String,
+
+        #[arg(long)]
+        idempotency_key: Option<String>,
     },
 }
 
@@ -552,8 +843,20 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
         Commands::Orca { command } => match command {
-            OrcaCommands::Init { directory, bot } => {
-                let res = orca::run_init(&directory, bot.as_deref()).map_err(|e| e.to_string())?;
+            OrcaCommands::Init {
+                directory,
+                bot,
+                mode,
+                repo,
+            } => {
+                let parsed_mode = PolicyMode::parse(&mode).map_err(|e| e.to_string())?;
+                let res = orca::run_init_with_mode(
+                    &directory,
+                    bot.as_deref(),
+                    parsed_mode,
+                    repo.as_deref(),
+                )
+                .map_err(|e| e.to_string())?;
                 let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
                 println!("{out}");
                 Ok(0)
@@ -640,13 +943,213 @@ fn run(cli: Cli) -> Result<i32, String> {
                 println!("{out}");
                 Ok(0)
             }
-            OrcaCommands::Audit { policy, limit } => {
-                let res = orca::run_audit(&policy, limit).map_err(|e| e.to_string())?;
+            OrcaCommands::Audit {
+                policy,
+                limit,
+                group,
+                thread,
+            } => {
+                let res =
+                    orca::run_audit_filtered(&policy, limit, group.as_deref(), thread.as_deref())
+                        .map_err(|e| e.to_string())?;
                 let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
                 println!("{out}");
                 Ok(0)
             }
         },
+        Commands::Group { command } => {
+            let res = match command {
+                GroupCommands::Create {
+                    id,
+                    name,
+                    address,
+                    label,
+                    profile,
+                    binding,
+                    groups_dir,
+                    session,
+                } => group::run_create(
+                    &id,
+                    &name,
+                    address.as_deref(),
+                    label.as_deref(),
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                    &session,
+                ),
+                GroupCommands::AddMember {
+                    group: group_id,
+                    pubkey,
+                    address,
+                    role,
+                    owner_id,
+                    owner_name,
+                    agent_name,
+                    label,
+                    profile,
+                    binding,
+                    groups_dir,
+                    session,
+                    no_sync,
+                } => group::run_add_member(
+                    &group_id,
+                    &pubkey,
+                    &address,
+                    &role,
+                    &owner_id,
+                    &owner_name,
+                    &agent_name,
+                    label.as_deref(),
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                    &session,
+                    no_sync,
+                ),
+                GroupCommands::RemoveMember {
+                    group: group_id,
+                    pubkey,
+                    profile,
+                    binding,
+                    groups_dir,
+                    session,
+                    no_sync,
+                } => group::run_remove_member(
+                    &group_id,
+                    &pubkey,
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                    &session,
+                    no_sync,
+                ),
+                GroupCommands::Sync {
+                    group: group_id,
+                    binding,
+                    groups_dir,
+                    session,
+                    to,
+                } => group::run_sync(
+                    &group_id,
+                    &binding,
+                    groups_dir.as_deref(),
+                    &session,
+                    to.as_deref(),
+                ),
+                GroupCommands::Export {
+                    group: group_id,
+                    output,
+                    profile,
+                    binding,
+                    groups_dir,
+                } => group::run_export(
+                    &group_id,
+                    &output,
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                ),
+                GroupCommands::Import {
+                    file,
+                    expected_owner,
+                    profile,
+                    binding,
+                    groups_dir,
+                } => group::run_import(
+                    &file,
+                    &expected_owner,
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                ),
+                GroupCommands::List {
+                    profile,
+                    binding,
+                    groups_dir,
+                } => group::run_list(
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                ),
+                GroupCommands::Show {
+                    group: group_id,
+                    thread,
+                    limit,
+                    profile,
+                    binding,
+                    groups_dir,
+                    history,
+                } => group::run_show(
+                    &group_id,
+                    thread.as_deref(),
+                    limit,
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                    history.as_deref(),
+                ),
+                GroupCommands::Pause {
+                    group: group_id,
+                    thread,
+                    reason,
+                    profile,
+                    binding,
+                    groups_dir,
+                    session,
+                } => group::run_pause(
+                    &group_id,
+                    thread.as_deref(),
+                    reason.as_deref(),
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                    &session,
+                ),
+                GroupCommands::Resume {
+                    group: group_id,
+                    thread,
+                    profile,
+                    binding,
+                    groups_dir,
+                    session,
+                } => group::run_resume(
+                    &group_id,
+                    thread.as_deref(),
+                    profile.as_deref(),
+                    binding.as_deref(),
+                    groups_dir.as_deref(),
+                    &session,
+                ),
+                GroupCommands::Post {
+                    group: group_id,
+                    thread,
+                    message,
+                    reply_to,
+                    wake,
+                    binding,
+                    groups_dir,
+                    history,
+                    session,
+                    idempotency_key,
+                } => group::run_post(
+                    &group_id,
+                    thread.as_deref(),
+                    &message,
+                    reply_to.as_deref(),
+                    wake,
+                    &binding,
+                    groups_dir.as_deref(),
+                    history.as_deref(),
+                    &session,
+                    idempotency_key.as_deref(),
+                ),
+            }
+            .map_err(|e| e.to_string())?;
+            let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
+            println!("{out}");
+            Ok(0)
+        }
         Commands::Update { command } => match command {
             UpdateCommands::Status { home } => {
                 let mgr = UpdateManager::new(home.as_deref()).map_err(|e| e.to_string())?;

@@ -22,6 +22,12 @@ use waa_core::validation::{
 
 use crate::canonical::{canonical_json_bytes, strict_json_loads};
 use crate::error::IdentityError;
+use crate::group::{
+    GROUP_MANIFEST_VERSION, GROUP_PREFIX, GroupControlAction, GroupManifest, GroupMember,
+    GroupRole, GroupStore, MAX_GROUP_PARTICIPANTS, ManifestSyncOutcome, compute_group_nonce,
+    compute_logical_msg_id, is_explicit_member_address, is_valid_group_id, load_manifest_file,
+    validate_manifest_update_with_chain,
+};
 
 pub const PREFIX: &str = "waa-signed-v1:";
 pub const MAX_MESSAGE_BYTES: usize = 65536;
@@ -67,19 +73,49 @@ struct ProfileData {
     policy_path: PathBuf,
 }
 
-struct Rejected(&'static str);
+struct Rejected {
+    reason: &'static str,
+    meta: Option<Map<String, Value>>,
+}
+
+impl Rejected {
+    fn simple(reason: &'static str) -> Self {
+        Self { reason, meta: None }
+    }
+
+    fn with_meta(reason: &'static str, meta: Map<String, Value>) -> Self {
+        Self {
+            reason,
+            meta: Some(meta),
+        }
+    }
+
+    fn to_quarantine_json(&self, msg_id: &str) -> Value {
+        let mut obj = Map::new();
+        obj.insert("id".to_string(), Value::from(msg_id));
+        obj.insert("reason".to_string(), Value::from(self.reason));
+        if let Some(extra) = &self.meta {
+            for (k, v) in extra {
+                if k != "id" && k != "reason" {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        Value::Object(obj)
+    }
+}
 
 fn is_version_one(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Number(n)) if n.as_i64() == Some(1) && !n.is_f64())
 }
 
-fn is_valid_label(value: &str) -> bool {
+pub(crate) fn is_valid_label(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= 256
         && !value.chars().any(|c| (c as u32) < 32 || (c as u32) == 127)
 }
 
-fn is_valid_owner_id(value: &str) -> bool {
+pub(crate) fn is_valid_owner_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 64
@@ -89,21 +125,21 @@ fn is_valid_owner_id(value: &str) -> bool {
             .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-fn is_lower_hex_64(value: &str) -> bool {
+pub(crate) fn is_lower_hex_64(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn is_base64url_86(value: &str) -> bool {
+pub(crate) fn is_base64url_86(value: &str) -> bool {
     value.len() == 86
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn is_canonical_uuid(value: &str) -> bool {
+pub(crate) fn is_canonical_uuid(value: &str) -> bool {
     Uuid::parse_str(value)
         .map(|u| u.hyphenated().to_string() == value)
         .unwrap_or(false)
@@ -281,7 +317,10 @@ fn load_policy(path: &Path) -> Result<String, IdentityError> {
     Ok(text)
 }
 
-fn mailbox_address(address: &str, machine: Option<&str>) -> Result<String, IdentityError> {
+pub(crate) fn mailbox_address(
+    address: &str,
+    machine: Option<&str>,
+) -> Result<String, IdentityError> {
     if !is_valid_address(address) {
         return Err(IdentityError::new("Invalid signed mailbox address"));
     }
@@ -482,8 +521,35 @@ pub fn public_identity(profile_path: &Path) -> Result<PublicIdentity, IdentityEr
     })
 }
 
+/// Parameters for signing one recipient copy of a `waa-group-v1:` message or control envelope.
+#[derive(Debug, Clone)]
+pub struct GroupSignParams<'a> {
+    pub group_id: &'a str,
+    pub group_epoch: u64,
+    pub thread_id: &'a str,
+    pub turn_seq: u64,
+    pub kind: &'a str,
+    pub sender: &'a str,
+    pub recipient: &'a str,
+    pub participants: &'a [String],
+    pub reply_to: Option<&'a str>,
+    pub wake: bool,
+    pub idempotency_key: &'a str,
+    pub body: &'a str,
+}
+
+/// Verified group message intermediate result before `group_admissions` check.
+struct VerifiedGroupMessage {
+    item: Value,
+    group_id: String,
+    nonce: String,
+    logical_msg_id: String,
+    signed_bytes: Vec<u8>,
+    pending_manifest_apply: Option<GroupManifest>,
+}
+
 /// Enforces Ed25519 message signing, registry verification, replay ledger admission,
-/// and quarantine framing for one enrolled local agent identity.
+/// group manifest verification/sync, and quarantine framing for one enrolled local agent identity.
 pub struct IdentityGate {
     path: PathBuf,
     signing_key: SigningKey,
@@ -491,6 +557,7 @@ pub struct IdentityGate {
     registry_path: PathBuf,
     policy_path: PathBuf,
     ledger_path: PathBuf,
+    groups_dir: PathBuf,
 }
 
 impl IdentityGate {
@@ -504,6 +571,7 @@ impl IdentityGate {
             .parent()
             .ok_or_else(|| IdentityError::new("Invalid identity profile"))?;
         let ledger_path = parent.join(format!("admissions-{scope}.sqlite3"));
+        let groups_dir = parent.join("groups");
 
         let gate = Self {
             path: profile.path,
@@ -512,10 +580,28 @@ impl IdentityGate {
             registry_path: profile.registry_path,
             policy_path: profile.policy_path,
             ledger_path,
+            groups_dir,
         };
         // Refuse unregistered local identities before any effects.
         gate.context()?;
         Ok(gate)
+    }
+
+    pub fn with_groups_dir(mut self, dir: PathBuf) -> Self {
+        self.groups_dir = dir;
+        self
+    }
+
+    pub fn set_groups_dir(&mut self, dir: PathBuf) {
+        self.groups_dir = dir;
+    }
+
+    pub fn groups_dir(&self) -> &Path {
+        &self.groups_dir
+    }
+
+    pub fn group_store(&self) -> GroupStore {
+        GroupStore::new(self.groups_dir.clone())
     }
 
     pub fn profile_path(&self) -> &Path {
@@ -528,6 +614,295 @@ impl IdentityGate {
 
     pub fn ledger_path(&self) -> &Path {
         &self.ledger_path
+    }
+
+    pub fn network_id(&self) -> Result<String, IdentityError> {
+        let (registry, _, _) = self.configuration()?;
+        Ok(registry.network_id)
+    }
+
+    /// Creates a new epoch-1 owner-signed `GroupManifest` and saves it locally (`0600`).
+    pub fn create_group(
+        &self,
+        group_id: &str,
+        name: &str,
+        owner_address: &str,
+        owner_label: Option<&str>,
+    ) -> Result<GroupManifest, IdentityError> {
+        let (registry, own, _) = self.configuration()?;
+        if !is_valid_group_id(group_id) {
+            return Err(IdentityError::new(
+                "group_id must match ^[a-z0-9][a-z0-9_-]{2,47}$",
+            ));
+        }
+        if !is_valid_label(name) {
+            return Err(IdentityError::new("Invalid group name"));
+        }
+        if !is_explicit_member_address(owner_address) {
+            return Err(IdentityError::new(
+                "Owner address must be an explicit mailbox address without wildcards",
+            ));
+        }
+        let store = self.group_store();
+        if store.manifest_path(group_id)?.exists() {
+            return Err(IdentityError::new("Group manifest already exists"));
+        }
+
+        let owner_member = GroupMember {
+            public_key: self.public_key.clone(),
+            address: mailbox_address(owner_address, None)?,
+            owner_id: own.owner_id,
+            owner_name: own.owner_name,
+            agent_name: own.agent_name,
+            role: GroupRole::Owner,
+            label: owner_label.map(ToString::to_string),
+        };
+        let mut manifest = GroupManifest {
+            version: GROUP_MANIFEST_VERSION,
+            network_id: registry.network_id,
+            group_id: group_id.to_string(),
+            name: name.to_string(),
+            group_epoch: 1,
+            prev_manifest_sha256: None,
+            paused: false,
+            archived: false,
+            created_by: self.public_key.clone(),
+            signed_by: self.public_key.clone(),
+            members: vec![owner_member],
+            revoked_pubkeys: Vec::new(),
+            manifest_signature: String::new(),
+        };
+        manifest.sign_with(&self.signing_key)?;
+        store.save(&manifest)?;
+        Ok(manifest)
+    }
+
+    fn load_and_require_owner(&self, group_id: &str) -> Result<GroupManifest, IdentityError> {
+        let (registry, _, _) = self.configuration()?;
+        let manifest = self.group_store().load(group_id)?;
+        if manifest.network_id != registry.network_id {
+            return Err(IdentityError::new(
+                "Group belongs to a different network_id",
+            ));
+        }
+        if !manifest.is_owner(&self.public_key) {
+            return Err(IdentityError::new(
+                "Only an active role=owner key can mutate and sign this group manifest",
+            ));
+        }
+        Ok(manifest)
+    }
+
+    fn advance_and_save_manifest(
+        &self,
+        mut manifest: GroupManifest,
+        prev_sha256: String,
+    ) -> Result<GroupManifest, IdentityError> {
+        manifest.group_epoch = manifest
+            .group_epoch
+            .checked_add(1)
+            .ok_or_else(|| IdentityError::new("group_epoch overflow"))?;
+        manifest.prev_manifest_sha256 = Some(prev_sha256);
+        manifest.sign_with(&self.signing_key)?;
+        self.group_store().save(&manifest)?;
+        Ok(manifest)
+    }
+
+    /// Adds or updates a member in the group (owner-only), bumps epoch, chains hash, signs & saves.
+    pub fn add_group_member(
+        &self,
+        group_id: &str,
+        mut member: GroupMember,
+    ) -> Result<GroupManifest, IdentityError> {
+        let mut manifest = self.load_and_require_owner(group_id)?;
+        if manifest.archived {
+            return Err(IdentityError::new("Cannot modify an archived group"));
+        }
+        member.address = mailbox_address(&member.address, None)?;
+        member.validate()?;
+
+        let prev_sha = manifest.canonical_sha256()?;
+        // Remove from revoked_pubkeys if explicitly re-admitted by owner.
+        manifest.revoked_pubkeys.retain(|k| k != &member.public_key);
+        if let Some(existing) = manifest
+            .members
+            .iter_mut()
+            .find(|m| m.public_key == member.public_key)
+        {
+            *existing = member;
+        } else {
+            if manifest.members.len() >= MAX_GROUP_PARTICIPANTS {
+                return Err(IdentityError::new("Group cannot exceed 32 active members"));
+            }
+            manifest.members.push(member);
+        }
+        self.advance_and_save_manifest(manifest, prev_sha)
+    }
+
+    /// Removes a member from the group (owner-only), adds them to `revoked_pubkeys`,
+    /// bumps epoch, chains hash, signs & saves. Returns `(updated_manifest, removed_member)`.
+    pub fn remove_group_member(
+        &self,
+        group_id: &str,
+        pubkey: &str,
+    ) -> Result<(GroupManifest, Option<GroupMember>), IdentityError> {
+        if !is_lower_hex_64(pubkey) {
+            return Err(IdentityError::new("Invalid member public_key"));
+        }
+        let mut manifest = self.load_and_require_owner(group_id)?;
+        if manifest.archived {
+            return Err(IdentityError::new("Cannot modify an archived group"));
+        }
+        let prev_sha = manifest.canonical_sha256()?;
+        let pos = manifest
+            .members
+            .iter()
+            .position(|m| m.public_key == pubkey)
+            .ok_or_else(|| IdentityError::new("Member public_key not found in group"))?;
+        let removed = manifest.members.remove(pos);
+        if !manifest.members.iter().any(|m| m.role.is_owner()) {
+            return Err(IdentityError::new(
+                "Cannot remove the last remaining owner from a group",
+            ));
+        }
+        if !manifest.revoked_pubkeys.iter().any(|k| k == pubkey) {
+            manifest.revoked_pubkeys.push(pubkey.to_string());
+        }
+        let updated = self.advance_and_save_manifest(manifest, prev_sha)?;
+        Ok((updated, Some(removed)))
+    }
+
+    /// Changes an existing member's role (owner-only), bumps epoch, chains hash, signs & saves.
+    pub fn set_group_member_role(
+        &self,
+        group_id: &str,
+        pubkey: &str,
+        role: GroupRole,
+    ) -> Result<GroupManifest, IdentityError> {
+        let mut manifest = self.load_and_require_owner(group_id)?;
+        if manifest.archived {
+            return Err(IdentityError::new("Cannot modify an archived group"));
+        }
+        let prev_sha = manifest.canonical_sha256()?;
+        let member = manifest
+            .members
+            .iter_mut()
+            .find(|m| m.public_key == pubkey)
+            .ok_or_else(|| IdentityError::new("Member public_key not found in group"))?;
+        member.role = role;
+        if !manifest.members.iter().any(|m| m.role.is_owner()) {
+            return Err(IdentityError::new(
+                "Group must retain at least one owner member",
+            ));
+        }
+        self.advance_and_save_manifest(manifest, prev_sha)
+    }
+
+    /// Updates group-wide paused flag (owner-only), bumps epoch, chains hash, signs & saves.
+    pub fn set_group_paused(
+        &self,
+        group_id: &str,
+        paused: bool,
+    ) -> Result<GroupManifest, IdentityError> {
+        let mut manifest = self.load_and_require_owner(group_id)?;
+        let prev_sha = manifest.canonical_sha256()?;
+        manifest.paused = paused;
+        self.advance_and_save_manifest(manifest, prev_sha)
+    }
+
+    /// Archives a group (owner-only), bumps epoch, chains hash, signs & saves.
+    pub fn set_group_archived(
+        &self,
+        group_id: &str,
+        archived: bool,
+    ) -> Result<GroupManifest, IdentityError> {
+        let mut manifest = self.load_and_require_owner(group_id)?;
+        let prev_sha = manifest.canonical_sha256()?;
+        manifest.archived = archived;
+        self.advance_and_save_manifest(manifest, prev_sha)
+    }
+
+    /// Imports an owner-signed `GroupManifest` file after verifying signature, `network_id`,
+    /// `expected_owner`, and epoch monotonicity against any existing local manifest.
+    pub fn import_group(
+        &self,
+        file_path: &Path,
+        expected_owner: &str,
+    ) -> Result<GroupManifest, IdentityError> {
+        if !is_lower_hex_64(expected_owner) {
+            return Err(IdentityError::new(
+                "expected-owner must be a 64-character lowercase hex Ed25519 public key",
+            ));
+        }
+        let (registry, _, _) = self.configuration()?;
+        let incoming = load_manifest_file(file_path)?;
+        if incoming.network_id != registry.network_id {
+            return Err(IdentityError::new(
+                "Group manifest network_id does not match local registry",
+            ));
+        }
+        if incoming.signed_by != expected_owner || !incoming.is_owner(expected_owner) {
+            return Err(IdentityError::new(
+                "Group manifest is not signed by expected-owner with role=owner",
+            ));
+        }
+        let store = self.group_store();
+        if let Some(local) = store.load_optional(&incoming.group_id)? {
+            match validate_manifest_update_with_chain(&local, &incoming, &[]) {
+                ManifestSyncOutcome::Applied { .. }
+                | ManifestSyncOutcome::AlreadyCurrent { .. } => {}
+                ManifestSyncOutcome::EpochRollback { .. } => {
+                    return Err(IdentityError::new(
+                        "Refused group import: incoming epoch is older than local manifest",
+                    ));
+                }
+                ManifestSyncOutcome::Equivocation { .. } => {
+                    return Err(IdentityError::new(
+                        "Refused group import: manifest equivocation detected at same epoch or broken hash chain",
+                    ));
+                }
+                ManifestSyncOutcome::Rejected { reason } => {
+                    return Err(IdentityError::new(format!(
+                        "Refused group import: {reason}"
+                    )));
+                }
+            }
+        }
+        store.save(&incoming)?;
+        Ok(incoming)
+    }
+
+    /// Exports an existing local `GroupManifest` to `output_path` (`0600`).
+    pub fn export_group(
+        &self,
+        group_id: &str,
+        output_path: &Path,
+    ) -> Result<GroupManifest, IdentityError> {
+        let manifest = self.group_store().load(group_id)?;
+        let bytes = manifest.to_canonical_pretty_json()?;
+        waa_core::bootstrap::atomic_write(output_path, &bytes, 0o600)
+            .map_err(|_| IdentityError::new("Cannot export group manifest"))?;
+        Ok(manifest)
+    }
+
+    /// Validates and applies an in-band owner-signed `GroupManifest` update against the
+    /// locally bootstrapped manifest. Never auto-joins unknown groups.
+    pub fn apply_manifest_sync(
+        &self,
+        incoming: &GroupManifest,
+        chain: &[GroupManifest],
+    ) -> Result<ManifestSyncOutcome, IdentityError> {
+        let store = self.group_store();
+        let Some(local) = store.load_optional(&incoming.group_id)? else {
+            return Ok(ManifestSyncOutcome::Rejected {
+                reason: "unknown_group",
+            });
+        };
+        let outcome = validate_manifest_update_with_chain(&local, incoming, chain);
+        if matches!(outcome, ManifestSyncOutcome::Applied { .. }) {
+            store.save(incoming)?;
+        }
+        Ok(outcome)
     }
 
     fn configuration(&self) -> Result<(Registry, RegisteredAgent, String), IdentityError> {
@@ -627,6 +1002,91 @@ impl IdentityGate {
         Ok(encoded)
     }
 
+    /// Signs one recipient copy of a `waa-group-v1:` canonical JSON wire envelope.
+    /// Returns `(wire_envelope, logical_msg_id, nonce)`.
+    pub fn sign_group(
+        &self,
+        params: &GroupSignParams<'_>,
+    ) -> Result<(String, String, String), IdentityError> {
+        let (registry, _, _) = self.configuration()?;
+
+        if params.body.is_empty()
+            || !is_valid_group_id(params.group_id)
+            || params.group_epoch == 0
+            || !is_valid_message_id(params.thread_id)
+            || !matches!(params.kind, "message" | "control")
+            || !is_valid_address(params.sender)
+            || !is_explicit_member_address(params.recipient)
+            || !is_valid_message_id(params.idempotency_key)
+            || params.participants.is_empty()
+            || params.participants.len() > MAX_GROUP_PARTICIPANTS
+        {
+            return Err(IdentityError::new("Invalid signed group message fields"));
+        }
+        if let Some(rt) = params.reply_to
+            && !is_valid_message_id(rt)
+        {
+            return Err(IdentityError::new("Invalid signed group message fields"));
+        }
+
+        let mut sorted_participants = params.participants.to_vec();
+        sorted_participants.sort();
+        sorted_participants.dedup();
+        if sorted_participants.len() != params.participants.len()
+            || !sorted_participants.iter().all(|k| is_lower_hex_64(k))
+        {
+            return Err(IdentityError::new("Invalid group participants list"));
+        }
+
+        let logical_msg_id =
+            compute_logical_msg_id(params.sender, params.group_id, params.idempotency_key)?;
+        let nonce = compute_group_nonce(
+            params.sender,
+            params.group_id,
+            params.recipient,
+            params.idempotency_key,
+        )?;
+        let normalized_recipient = mailbox_address(params.recipient, None)?;
+
+        let payload = json!({
+            "version": 1,
+            "network_id": registry.network_id,
+            "group_id": params.group_id,
+            "group_epoch": params.group_epoch,
+            "thread_id": params.thread_id,
+            "turn_seq": params.turn_seq,
+            "kind": params.kind,
+            "public_key": self.public_key,
+            "sender": params.sender,
+            "recipient": normalized_recipient,
+            "participants": sorted_participants,
+            "logical_msg_id": logical_msg_id,
+            "nonce": nonce,
+            "reply_to": params.reply_to,
+            "wake": params.wake,
+            "body": params.body,
+        });
+
+        let payload_bytes = canonical_json_bytes(&payload)?;
+        let signature = self.signing_key.sign(&payload_bytes);
+        let sig_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+
+        let envelope_bytes = canonical_json_bytes(&json!({
+            "payload": payload,
+            "signature": sig_b64,
+        }))?;
+        let envelope_str = String::from_utf8(envelope_bytes)
+            .map_err(|_| IdentityError::new("Invalid signed group message encoding"))?;
+
+        let encoded = format!("{GROUP_PREFIX}{envelope_str}");
+        if encoded.len() > MAX_MESSAGE_BYTES {
+            return Err(IdentityError::new(
+                "Signed group message exceeds the engine's 65536-byte limit; shorten its body",
+            ));
+        }
+        Ok((encoded, logical_msg_id, nonce))
+    }
+
     fn verify_message(
         &self,
         message: &Map<String, Value>,
@@ -636,66 +1096,70 @@ impl IdentityGate {
         let raw = message
             .get("body")
             .and_then(Value::as_str)
-            .ok_or(Rejected("unsigned_message"))?;
+            .ok_or_else(|| Rejected::simple("unsigned_message"))?;
         let rest = raw
             .strip_prefix(PREFIX)
-            .ok_or(Rejected("unsigned_message"))?;
+            .ok_or_else(|| Rejected::simple("unsigned_message"))?;
 
         if raw.len() > MAX_MESSAGE_BYTES {
-            return Err(Rejected("invalid_envelope"));
+            return Err(Rejected::simple("invalid_envelope"));
         }
 
-        let envelope = strict_json_loads(rest).map_err(|_| Rejected("invalid_envelope"))?;
-        let env_obj = envelope.as_object().ok_or(Rejected("invalid_envelope"))?;
+        let envelope = strict_json_loads(rest).map_err(|_| Rejected::simple("invalid_envelope"))?;
+        let env_obj = envelope
+            .as_object()
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         if env_obj.len() != 2 {
-            return Err(Rejected("invalid_envelope"));
+            return Err(Rejected::simple("invalid_envelope"));
         }
-        let payload_val = env_obj.get("payload").ok_or(Rejected("invalid_envelope"))?;
+        let payload_val = env_obj
+            .get("payload")
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let sig_str = env_obj
             .get("signature")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
 
         let data = payload_val
             .as_object()
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         if data.len() != 9 || !is_version_one(data.get("version")) {
-            return Err(Rejected("invalid_envelope"));
+            return Err(Rejected::simple("invalid_envelope"));
         }
 
         let network_id = data
             .get("network_id")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let public_key = data
             .get("public_key")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let sender = data
             .get("sender")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let recipient = data
             .get("recipient")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let nonce = data
             .get("nonce")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let wake = data
             .get("wake")
             .and_then(Value::as_bool)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
         let body = data
             .get("body")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
 
         let reply_to = match data.get("reply_to") {
             Some(Value::Null) => None,
             Some(Value::String(s)) if is_valid_message_id(s) => Some(s.as_str()),
-            _ => return Err(Rejected("invalid_envelope")),
+            _ => return Err(Rejected::simple("invalid_envelope")),
         };
 
         if !is_lower_hex_64(public_key)
@@ -705,57 +1169,59 @@ impl IdentityGate {
             || body.is_empty()
             || !is_base64url_86(sig_str)
         {
-            return Err(Rejected("invalid_envelope"));
+            return Err(Rejected::simple("invalid_envelope"));
         }
 
-        let signed = canonical_json_bytes(payload_val).map_err(|_| Rejected("invalid_envelope"))?;
+        let signed =
+            canonical_json_bytes(payload_val).map_err(|_| Rejected::simple("invalid_envelope"))?;
         let sig_bytes = URL_SAFE_NO_PAD
             .decode(sig_str)
-            .map_err(|_| Rejected("invalid_envelope"))?;
+            .map_err(|_| Rejected::simple("invalid_envelope"))?;
         let sig_arr: [u8; 64] = sig_bytes
             .try_into()
-            .map_err(|_| Rejected("invalid_envelope"))?;
+            .map_err(|_| Rejected::simple("invalid_envelope"))?;
         let signature = Signature::from_bytes(&sig_arr);
 
         if network_id != registry.network_id {
-            return Err(Rejected("unknown_network"));
+            return Err(Rejected::simple("unknown_network"));
         }
 
         let record = registry
             .agents
             .get(public_key)
-            .ok_or(Rejected("unknown_identity"))?;
+            .ok_or_else(|| Rejected::simple("unknown_identity"))?;
 
-        let pub_bytes = hex::decode(public_key).map_err(|_| Rejected("invalid_signature"))?;
+        let pub_bytes =
+            hex::decode(public_key).map_err(|_| Rejected::simple("invalid_signature"))?;
         let pub_arr: [u8; 32] = pub_bytes
             .try_into()
-            .map_err(|_| Rejected("invalid_signature"))?;
-        let verifying_key =
-            VerifyingKey::from_bytes(&pub_arr).map_err(|_| Rejected("invalid_signature"))?;
+            .map_err(|_| Rejected::simple("invalid_signature"))?;
+        let verifying_key = VerifyingKey::from_bytes(&pub_arr)
+            .map_err(|_| Rejected::simple("invalid_signature"))?;
         verifying_key
             .verify(&signed, &signature)
-            .map_err(|_| Rejected("invalid_signature"))?;
+            .map_err(|_| Rejected::simple("invalid_signature"))?;
 
         let local_machine = matched_recipient.rsplit_once('@').map(|(_, m)| m);
-        let intended_mailbox =
-            mailbox_address(recipient, local_machine).map_err(|_| Rejected("invalid_envelope"))?;
+        let intended_mailbox = mailbox_address(recipient, local_machine)
+            .map_err(|_| Rejected::simple("invalid_envelope"))?;
         if intended_mailbox != matched_recipient {
-            return Err(Rejected("wrong_recipient"));
+            return Err(Rejected::simple("wrong_recipient"));
         }
 
         // Check outer transport wake & reply_to match signed payload strictly.
         let outer_wake = match message.get("wake") {
             None => false,
             Some(Value::Bool(b)) => *b,
-            Some(_) => return Err(Rejected("changed_metadata")),
+            Some(_) => return Err(Rejected::simple("changed_metadata")),
         };
         let outer_reply_to = match message.get("reply_to") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.as_str()),
-            Some(_) => return Err(Rejected("changed_metadata")),
+            Some(_) => return Err(Rejected::simple("changed_metadata")),
         };
         if outer_wake != wake || outer_reply_to != reply_to {
-            return Err(Rejected("changed_metadata"));
+            return Err(Rejected::simple("changed_metadata"));
         }
 
         let verified = json!({
@@ -769,7 +1235,7 @@ impl IdentityGate {
         let msg_id = message
             .get("id")
             .and_then(Value::as_str)
-            .ok_or(Rejected("invalid_envelope"))?;
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
 
         let item = json!({
             "id": msg_id,
@@ -782,6 +1248,542 @@ impl IdentityGate {
         });
 
         Ok((item, nonce.to_string(), signed))
+    }
+
+    fn verify_group_message(
+        &self,
+        message: &Map<String, Value>,
+        matched_recipient: &str,
+        registry: &Registry,
+    ) -> Result<VerifiedGroupMessage, Rejected> {
+        let raw = message
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("unsigned_message"))?;
+        let rest = raw
+            .strip_prefix(GROUP_PREFIX)
+            .ok_or_else(|| Rejected::simple("unsigned_message"))?;
+
+        if raw.len() > MAX_MESSAGE_BYTES {
+            return Err(Rejected::simple("invalid_envelope"));
+        }
+
+        let envelope = strict_json_loads(rest).map_err(|_| Rejected::simple("invalid_envelope"))?;
+        let env_obj = envelope
+            .as_object()
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        if env_obj.len() != 2 {
+            return Err(Rejected::simple("invalid_envelope"));
+        }
+        let payload_val = env_obj
+            .get("payload")
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let sig_str = env_obj
+            .get("signature")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+
+        let data = payload_val
+            .as_object()
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        if data.len() != 16 || !is_version_one(data.get("version")) {
+            return Err(Rejected::simple("invalid_envelope"));
+        }
+
+        let network_id = data
+            .get("network_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let group_id = data
+            .get("group_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let group_epoch = data
+            .get("group_epoch")
+            .and_then(Value::as_u64)
+            .filter(|&e| e >= 1)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let thread_id = data
+            .get("thread_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let turn_seq = data
+            .get("turn_seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let kind = data
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|k| matches!(*k, "message" | "control"))
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let public_key = data
+            .get("public_key")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let sender = data
+            .get("sender")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let recipient = data
+            .get("recipient")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let participants_arr = data
+            .get("participants")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let logical_msg_id = data
+            .get("logical_msg_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let nonce = data
+            .get("nonce")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let wake = data
+            .get("wake")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let body = data
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+        let reply_to = match data.get("reply_to") {
+            Some(Value::Null) => None,
+            Some(Value::String(s)) if is_valid_message_id(s) => Some(s.as_str()),
+            _ => return Err(Rejected::simple("invalid_envelope")),
+        };
+
+        if !is_valid_group_id(group_id)
+            || !is_valid_message_id(thread_id)
+            || !is_lower_hex_64(public_key)
+            || !is_valid_address(sender)
+            || !is_explicit_member_address(recipient)
+            || !is_valid_message_id(logical_msg_id)
+            || !is_valid_message_id(nonce)
+            || body.is_empty()
+            || !is_base64url_86(sig_str)
+            || participants_arr.is_empty()
+            || participants_arr.len() > MAX_GROUP_PARTICIPANTS
+        {
+            return Err(Rejected::simple("invalid_envelope"));
+        }
+
+        let mut participants = Vec::with_capacity(participants_arr.len());
+        let mut prev_part: Option<&str> = None;
+        for val in participants_arr {
+            let p = val
+                .as_str()
+                .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+            if !is_lower_hex_64(p) {
+                return Err(Rejected::simple("invalid_envelope"));
+            }
+            if let Some(prev) = prev_part
+                && prev >= p
+            {
+                return Err(Rejected::simple("invalid_envelope"));
+            }
+            prev_part = Some(p);
+            participants.push(p.to_string());
+        }
+
+        let signed =
+            canonical_json_bytes(payload_val).map_err(|_| Rejected::simple("invalid_envelope"))?;
+        let sig_bytes = URL_SAFE_NO_PAD
+            .decode(sig_str)
+            .map_err(|_| Rejected::simple("invalid_envelope"))?;
+        let sig_arr: [u8; 64] = sig_bytes
+            .try_into()
+            .map_err(|_| Rejected::simple("invalid_envelope"))?;
+        let signature = Signature::from_bytes(&sig_arr);
+
+        if network_id != registry.network_id {
+            return Err(Rejected::simple("unknown_network"));
+        }
+
+        // Verify outer Ed25519 signature against `public_key`.
+        let pub_bytes =
+            hex::decode(public_key).map_err(|_| Rejected::simple("invalid_signature"))?;
+        let pub_arr: [u8; 32] = pub_bytes
+            .try_into()
+            .map_err(|_| Rejected::simple("invalid_signature"))?;
+        let verifying_key = VerifyingKey::from_bytes(&pub_arr)
+            .map_err(|_| Rejected::simple("invalid_signature"))?;
+        verifying_key
+            .verify(&signed, &signature)
+            .map_err(|_| Rejected::simple("invalid_signature"))?;
+
+        // Strict intended recipient check (anti-cross-recipient replay).
+        let local_machine = matched_recipient.rsplit_once('@').map(|(_, m)| m);
+        let intended_mailbox = mailbox_address(recipient, local_machine)
+            .map_err(|_| Rejected::simple("invalid_envelope"))?;
+        if intended_mailbox != matched_recipient {
+            return Err(Rejected::simple("wrong_recipient"));
+        }
+
+        // Strict outer transport metadata check.
+        // Note: For group messages, outer `reply_to` is always null (logical `reply_to` lives inside signed payload).
+        let outer_wake = match message.get("wake") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(Rejected::simple("changed_metadata")),
+        };
+        if outer_wake != wake {
+            return Err(Rejected::simple("changed_metadata"));
+        }
+
+        let local_manifest = self
+            .group_store()
+            .load_optional(group_id)
+            .map_err(|_| Rejected::simple("invalid_group_manifest"))?
+            .ok_or_else(|| Rejected::simple("unknown_group"))?;
+        if local_manifest.network_id != registry.network_id {
+            return Err(Rejected::simple("unknown_network"));
+        }
+
+        let msg_id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Rejected::simple("invalid_envelope"))?;
+
+        // Control messages have special manifest-sync & catch-up rules.
+        if kind == "control" {
+            let control = GroupControlAction::parse(body)
+                .map_err(|_| Rejected::simple("invalid_control_message"))?;
+            match control {
+                GroupControlAction::ManifestSync { manifest, chain } => {
+                    if manifest.group_id != group_id || manifest.group_epoch != group_epoch {
+                        return Err(Rejected::simple("invalid_control_message"));
+                    }
+                    if participants != manifest.active_participants() {
+                        return Err(Rejected::simple("group_participants_mismatch"));
+                    }
+                    let outcome =
+                        validate_manifest_update_with_chain(&local_manifest, &manifest, &chain);
+                    match outcome {
+                        ManifestSyncOutcome::Applied {
+                            old_epoch,
+                            new_epoch,
+                        } => {
+                            // Sender of the transport envelope must be an active member of local or incoming manifest
+                            // (owner directly broadcasting, or active peer relaying the owner-signed manifest).
+                            let sender_member = manifest
+                                .find_member(public_key)
+                                .or_else(|| local_manifest.find_member(public_key))
+                                .ok_or_else(|| Rejected::simple("unknown_group_member"))?;
+                            let verified = json!({
+                                "public_key": public_key,
+                                "owner_id": sender_member.owner_id,
+                                "owner_name": sender_member.owner_name,
+                                "agent_name": sender_member.agent_name,
+                                "sender_address": sender,
+                                "role": sender_member.role.as_str(),
+                            });
+                            let item = json!({
+                                "id": msg_id,
+                                "protocol": "waa-group-v1",
+                                "group_id": group_id,
+                                "group_epoch": group_epoch,
+                                "thread_id": thread_id,
+                                "turn_seq": turn_seq,
+                                "kind": "control",
+                                "control_action": "manifest_sync",
+                                "manifest_sync_outcome": "applied",
+                                "manifest_old_epoch": old_epoch,
+                                "manifest_new_epoch": new_epoch,
+                                "logical_msg_id": logical_msg_id,
+                                "participants": participants,
+                                "body": body,
+                                "from": sender,
+                                "to": recipient,
+                                "wake": wake,
+                                "reply_to": reply_to,
+                                "verified_identity": verified,
+                            });
+                            return Ok(VerifiedGroupMessage {
+                                item,
+                                group_id: group_id.to_string(),
+                                nonce: nonce.to_string(),
+                                logical_msg_id: logical_msg_id.to_string(),
+                                signed_bytes: signed,
+                                pending_manifest_apply: Some(*manifest),
+                            });
+                        }
+                        ManifestSyncOutcome::AlreadyCurrent { epoch } => {
+                            let sender_member = local_manifest
+                                .find_member(public_key)
+                                .ok_or_else(|| Rejected::simple("unknown_group_member"))?;
+                            let verified = json!({
+                                "public_key": public_key,
+                                "owner_id": sender_member.owner_id,
+                                "owner_name": sender_member.owner_name,
+                                "agent_name": sender_member.agent_name,
+                                "sender_address": sender,
+                                "role": sender_member.role.as_str(),
+                            });
+                            let item = json!({
+                                "id": msg_id,
+                                "protocol": "waa-group-v1",
+                                "group_id": group_id,
+                                "group_epoch": group_epoch,
+                                "thread_id": thread_id,
+                                "turn_seq": turn_seq,
+                                "kind": "control",
+                                "control_action": "manifest_sync",
+                                "manifest_sync_outcome": "already_current",
+                                "manifest_old_epoch": epoch,
+                                "manifest_new_epoch": epoch,
+                                "logical_msg_id": logical_msg_id,
+                                "participants": participants,
+                                "body": body,
+                                "from": sender,
+                                "to": recipient,
+                                "wake": wake,
+                                "reply_to": reply_to,
+                                "verified_identity": verified,
+                            });
+                            return Ok(VerifiedGroupMessage {
+                                item,
+                                group_id: group_id.to_string(),
+                                nonce: nonce.to_string(),
+                                logical_msg_id: logical_msg_id.to_string(),
+                                signed_bytes: signed,
+                                pending_manifest_apply: None,
+                            });
+                        }
+                        ManifestSyncOutcome::Equivocation {
+                            epoch,
+                            local_sha256,
+                            incoming_sha256,
+                        } => {
+                            let mut meta = Map::new();
+                            meta.insert("group_id".into(), Value::from(group_id));
+                            meta.insert("group_epoch".into(), Value::from(epoch));
+                            meta.insert("local_sha256".into(), Value::from(local_sha256));
+                            meta.insert("incoming_sha256".into(), Value::from(incoming_sha256));
+                            return Err(Rejected::with_meta("manifest_equivocation", meta));
+                        }
+                        ManifestSyncOutcome::EpochRollback {
+                            local_epoch,
+                            incoming_epoch,
+                        } => {
+                            let mut meta = Map::new();
+                            meta.insert("group_id".into(), Value::from(group_id));
+                            meta.insert("local_epoch".into(), Value::from(local_epoch));
+                            meta.insert("incoming_epoch".into(), Value::from(incoming_epoch));
+                            return Err(Rejected::with_meta("manifest_epoch_rollback", meta));
+                        }
+                        ManifestSyncOutcome::Rejected { reason } => {
+                            return Err(Rejected::simple(reason));
+                        }
+                    }
+                }
+                GroupControlAction::ManifestRequest {
+                    group_id: req_group_id,
+                    local_epoch: req_local_epoch,
+                    observed_epoch,
+                } => {
+                    if req_group_id != group_id {
+                        return Err(Rejected::simple("invalid_control_message"));
+                    }
+                    if local_manifest.is_revoked(public_key) {
+                        return Err(Rejected::simple("group_member_revoked"));
+                    }
+                    let sender_member = local_manifest
+                        .find_member(public_key)
+                        .ok_or_else(|| Rejected::simple("unknown_group_member"))?;
+                    let verified = json!({
+                        "public_key": public_key,
+                        "owner_id": sender_member.owner_id,
+                        "owner_name": sender_member.owner_name,
+                        "agent_name": sender_member.agent_name,
+                        "sender_address": sender,
+                        "role": sender_member.role.as_str(),
+                    });
+                    let item = json!({
+                        "id": msg_id,
+                        "protocol": "waa-group-v1",
+                        "group_id": group_id,
+                        "group_epoch": group_epoch,
+                        "thread_id": thread_id,
+                        "turn_seq": turn_seq,
+                        "kind": "control",
+                        "control_action": "manifest_request",
+                        "requested_local_epoch": req_local_epoch,
+                        "requested_observed_epoch": observed_epoch,
+                        "logical_msg_id": logical_msg_id,
+                        "participants": participants,
+                        "body": body,
+                        "from": sender,
+                        "to": recipient,
+                        "wake": wake,
+                        "reply_to": reply_to,
+                        "verified_identity": verified,
+                    });
+                    return Ok(VerifiedGroupMessage {
+                        item,
+                        group_id: group_id.to_string(),
+                        nonce: nonce.to_string(),
+                        logical_msg_id: logical_msg_id.to_string(),
+                        signed_bytes: signed,
+                        pending_manifest_apply: None,
+                    });
+                }
+                GroupControlAction::Pause { .. } | GroupControlAction::Resume { .. } => {
+                    // Pause/resume MUST match current epoch (or catch up if needed) and MUST be signed by `role = "owner"`.
+                    if local_manifest.is_revoked(public_key) {
+                        return Err(Rejected::simple("group_member_revoked"));
+                    }
+                    if group_epoch != local_manifest.group_epoch {
+                        let mut meta = Map::new();
+                        meta.insert("group_id".into(), Value::from(group_id));
+                        meta.insert(
+                            "local_epoch".into(),
+                            Value::from(local_manifest.group_epoch),
+                        );
+                        meta.insert("observed_epoch".into(), Value::from(group_epoch));
+                        return Err(Rejected::with_meta("group_epoch_mismatch", meta));
+                    }
+                    let sender_member = local_manifest
+                        .find_member(public_key)
+                        .ok_or_else(|| Rejected::simple("unknown_group_member"))?;
+                    if !sender_member.role.can_control() {
+                        return Err(Rejected::simple("group_control_forbidden"));
+                    }
+                    if participants != local_manifest.active_participants() {
+                        return Err(Rejected::simple("group_participants_mismatch"));
+                    }
+                    let verified = json!({
+                        "public_key": public_key,
+                        "owner_id": sender_member.owner_id,
+                        "owner_name": sender_member.owner_name,
+                        "agent_name": sender_member.agent_name,
+                        "sender_address": sender,
+                        "role": sender_member.role.as_str(),
+                    });
+                    let item = json!({
+                        "id": msg_id,
+                        "protocol": "waa-group-v1",
+                        "group_id": group_id,
+                        "group_epoch": group_epoch,
+                        "thread_id": thread_id,
+                        "turn_seq": turn_seq,
+                        "kind": "control",
+                        "control_action": control.action_name(),
+                        "logical_msg_id": logical_msg_id,
+                        "participants": participants,
+                        "body": body,
+                        "from": sender,
+                        "to": recipient,
+                        "wake": wake,
+                        "reply_to": reply_to,
+                        "verified_identity": verified,
+                    });
+                    return Ok(VerifiedGroupMessage {
+                        item,
+                        group_id: group_id.to_string(),
+                        nonce: nonce.to_string(),
+                        logical_msg_id: logical_msg_id.to_string(),
+                        signed_bytes: signed,
+                        pending_manifest_apply: None,
+                    });
+                }
+            }
+        }
+
+        // Normal `kind == "message"` verification:
+        // 1. Check epoch first when incoming epoch > local_epoch so lagging peers trigger catch-up
+        //    even for newly added members.
+        if group_epoch > local_manifest.group_epoch {
+            let mut meta = Map::new();
+            meta.insert("group_id".into(), Value::from(group_id));
+            meta.insert(
+                "local_epoch".into(),
+                Value::from(local_manifest.group_epoch),
+            );
+            meta.insert("observed_epoch".into(), Value::from(group_epoch));
+            return Err(Rejected::with_meta("group_epoch_mismatch", meta));
+        }
+        // 2. Always reject revoked members immediately.
+        if local_manifest.is_revoked(public_key) {
+            return Err(Rejected::simple("group_member_revoked"));
+        }
+        if group_epoch < local_manifest.group_epoch {
+            let mut meta = Map::new();
+            meta.insert("group_id".into(), Value::from(group_id));
+            meta.insert(
+                "local_epoch".into(),
+                Value::from(local_manifest.group_epoch),
+            );
+            meta.insert("observed_epoch".into(), Value::from(group_epoch));
+            return Err(Rejected::with_meta("group_epoch_mismatch", meta));
+        }
+        if local_manifest.archived {
+            return Err(Rejected::simple("group_archived"));
+        }
+
+        let sender_member = local_manifest
+            .find_member(public_key)
+            .ok_or_else(|| Rejected::simple("unknown_group_member"))?;
+        if !sender_member.role.can_post() {
+            return Err(Rejected::simple("group_role_forbidden"));
+        }
+
+        // Anti-equivocation: signed participants list MUST match local manifest's active roster.
+        if participants != local_manifest.active_participants() {
+            return Err(Rejected::simple("group_participants_mismatch"));
+        }
+
+        // Use verified member info from the owner-signed manifest (works immediately for
+        // newly propagated members without manual `team.json` redistribution).
+        let (owner_id, owner_name, agent_name) = match registry.agents.get(public_key) {
+            Some(reg_rec) => (
+                reg_rec.owner_id.as_str(),
+                reg_rec.owner_name.as_str(),
+                reg_rec.agent_name.as_str(),
+            ),
+            None => (
+                sender_member.owner_id.as_str(),
+                sender_member.owner_name.as_str(),
+                sender_member.agent_name.as_str(),
+            ),
+        };
+
+        let verified = json!({
+            "public_key": public_key,
+            "owner_id": owner_id,
+            "owner_name": owner_name,
+            "agent_name": agent_name,
+            "sender_address": sender,
+            "role": sender_member.role.as_str(),
+        });
+
+        let item = json!({
+            "id": msg_id,
+            "protocol": "waa-group-v1",
+            "group_id": group_id,
+            "group_epoch": group_epoch,
+            "thread_id": thread_id,
+            "turn_seq": turn_seq,
+            "kind": "message",
+            "logical_msg_id": logical_msg_id,
+            "participants": participants,
+            "body": body,
+            "from": sender,
+            "to": recipient,
+            "wake": wake,
+            "reply_to": reply_to,
+            "verified_identity": verified,
+        });
+
+        Ok(VerifiedGroupMessage {
+            item,
+            group_id: group_id.to_string(),
+            nonce: nonce.to_string(),
+            logical_msg_id: logical_msg_id.to_string(),
+            signed_bytes: signed,
+            pending_manifest_apply: None,
+        })
     }
 
     fn open_database(&self) -> Result<Connection, IdentityError> {
@@ -822,14 +1824,28 @@ impl IdentityGate {
                  nonce TEXT NOT NULL, message_id TEXT NOT NULL, digest TEXT NOT NULL,
                  PRIMARY KEY(network_id,sender_key,recipient,nonce),
                  UNIQUE(network_id,recipient,message_id)
+             );
+             CREATE TABLE IF NOT EXISTS group_admissions (
+                 network_id     TEXT NOT NULL,
+                 group_id       TEXT NOT NULL,
+                 sender_key     TEXT NOT NULL,
+                 recipient      TEXT NOT NULL,
+                 nonce          TEXT NOT NULL,
+                 logical_msg_id TEXT NOT NULL,
+                 message_id     TEXT NOT NULL,
+                 digest         TEXT NOT NULL,
+                 PRIMARY KEY(network_id, group_id, sender_key, recipient, nonce),
+                 UNIQUE(network_id, group_id, sender_key, logical_msg_id, recipient),
+                 UNIQUE(network_id, recipient, message_id)
              );",
         )
         .map_err(|_| IdentityError::new("Cannot use the private identity replay ledger"))?;
         Ok(db)
     }
 
-    /// Verifies and admits inbox messages, quarantining invalid/untrusted/replayed ones
-    /// without ever leaking quarantined message bodies or raw upstream aggregate text.
+    /// Verifies and admits inbox messages (`waa-signed-v1:` and `waa-group-v1:`),
+    /// quarantining invalid/untrusted/replayed ones without ever leaking quarantined
+    /// message bodies or raw upstream aggregate text.
     pub fn filter_inbox(
         &self,
         inbox: &Value,
@@ -881,6 +1897,93 @@ impl IdentityGate {
                     .as_str()
                     .ok_or_else(|| IdentityError::new("Invalid identity inbox message IDs"))?;
 
+                let raw_body = msg_obj.get("body").and_then(Value::as_str).unwrap_or("");
+                if raw_body.starts_with(GROUP_PREFIX) {
+                    match self.verify_group_message(msg_obj, &matched_recipient, &registry) {
+                        Ok(verified_grp) => {
+                            let sender_key = verified_grp.item["verified_identity"]["public_key"]
+                                .as_str()
+                                .unwrap_or_default();
+                            let digest = hex::encode(Sha256::digest(&verified_grp.signed_bytes));
+
+                            let existing: Option<(String, String, String)> = db
+                                .query_row(
+                                    "SELECT message_id, digest, logical_msg_id FROM group_admissions WHERE \
+                                     network_id=?1 AND group_id=?2 AND sender_key=?3 AND recipient=?4 AND nonce=?5",
+                                    params![
+                                        registry.network_id,
+                                        verified_grp.group_id,
+                                        sender_key,
+                                        recipient,
+                                        verified_grp.nonce
+                                    ],
+                                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                                )
+                                .optional()
+                                .map_err(|_| {
+                                    IdentityError::new(
+                                        "Cannot use the private identity replay ledger",
+                                    )
+                                })?;
+
+                            let admitted = match existing {
+                                Some((existing_id, existing_digest, existing_logical)) => {
+                                    existing_id == msg_id
+                                        && existing_digest == digest
+                                        && existing_logical == verified_grp.logical_msg_id
+                                }
+                                None => {
+                                    match db.execute(
+                                        "INSERT INTO group_admissions VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                                        params![
+                                            registry.network_id,
+                                            verified_grp.group_id,
+                                            sender_key,
+                                            recipient,
+                                            verified_grp.nonce,
+                                            verified_grp.logical_msg_id,
+                                            msg_id,
+                                            digest
+                                        ],
+                                    ) {
+                                        Ok(_) => true,
+                                        Err(rusqlite::Error::SqliteFailure(err, _))
+                                            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                                        {
+                                            false
+                                        }
+                                        Err(_) => {
+                                            return Err(IdentityError::new(
+                                                "Cannot use the private identity replay ledger",
+                                            ));
+                                        }
+                                    }
+                                }
+                            };
+
+                            if admitted {
+                                // Apply owner-signed manifest_sync ONLY after passing replay admission!
+                                // Saving immediately allows subsequent messages in the same batch
+                                // (e.g. from newly added members at the new epoch) to verify cleanly.
+                                if let Some(new_manifest) = verified_grp.pending_manifest_apply {
+                                    self.group_store().save(&new_manifest)?;
+                                }
+                                accepted.push(verified_grp.item);
+                            } else {
+                                quarantined.push(json!({
+                                    "id": msg_id,
+                                    "reason": "replayed_message",
+                                }));
+                            }
+                        }
+                        Err(rej) => {
+                            quarantined.push(rej.to_quarantine_json(msg_id));
+                        }
+                    }
+                    continue;
+                }
+
+                // Existing v0.2.0 / v0.3.0 1-to-1 signed message path (100% unchanged).
                 match self.verify_message(msg_obj, &matched_recipient, &registry) {
                     Ok((item, nonce, signed)) => {
                         let sender_key = item["verified_identity"]["public_key"]
@@ -940,11 +2043,8 @@ impl IdentityGate {
                             }));
                         }
                     }
-                    Err(Rejected(reason)) => {
-                        quarantined.push(json!({
-                            "id": msg_id,
-                            "reason": reason,
-                        }));
+                    Err(rej) => {
+                        quarantined.push(rej.to_quarantine_json(msg_id));
                     }
                 }
             }
@@ -968,15 +2068,26 @@ impl IdentityGate {
 
         let mut frames = Vec::with_capacity(accepted.len());
         for item in &accepted {
-            let frame = json!({
-                "id": item["id"],
-                "verified_identity": item["verified_identity"],
-                "from": item["from"],
-                "reply_to": item["reply_to"],
-                "wake": item["wake"],
-                "body": item["body"],
-            });
-            let encoded = serde_json::to_string(&frame)
+            let mut frame = Map::new();
+            frame.insert("id".into(), item["id"].clone());
+            if let Some(proto) = item.get("protocol") {
+                frame.insert("protocol".into(), proto.clone());
+                frame.insert("group_id".into(), item["group_id"].clone());
+                frame.insert("group_epoch".into(), item["group_epoch"].clone());
+                frame.insert("thread_id".into(), item["thread_id"].clone());
+                frame.insert("turn_seq".into(), item["turn_seq"].clone());
+                frame.insert("kind".into(), item["kind"].clone());
+                frame.insert("logical_msg_id".into(), item["logical_msg_id"].clone());
+            }
+            frame.insert(
+                "verified_identity".into(),
+                item["verified_identity"].clone(),
+            );
+            frame.insert("from".into(), item["from"].clone());
+            frame.insert("reply_to".into(), item["reply_to"].clone());
+            frame.insert("wake".into(), item["wake"].clone());
+            frame.insert("body".into(), item["body"].clone());
+            let encoded = serde_json::to_string(&Value::Object(frame))
                 .map_err(|_| IdentityError::new("Cannot frame verified inbox messages"))?;
             frames.push(encoded);
         }

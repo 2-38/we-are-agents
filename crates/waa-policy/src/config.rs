@@ -21,6 +21,192 @@ pub const MAX_POLICY_FILE_BYTES: usize = 512 * 1024;
 pub const MAX_SECRET_FILE_BYTES: usize = 16384;
 pub const KNOWN_CLI_DRIVERS: &[&str] = &["claude", "codex", "antigravity"];
 
+/// Actions that are ALWAYS hard-blocked in `project_collab` mode regardless of LLM output
+/// or accidental user misconfiguration in `allowed_actions`.
+pub const UNBREAKABLE_HARD_DENY_ACTIONS: &[&str] = &[
+    "merge_to_main",
+    "push_main",
+    "deploy_production",
+    "touch_jetson_device",
+    "destructive_db_or_infra",
+    "access_outside_allowed_repos",
+    "disclose_never_share",
+    "read_secrets_or_credentials",
+    "edit_personal_config",
+];
+
+/// Operating mode of an Orca Bot policy (`personal_projection` default preserves v0.3.0 behavior).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyMode {
+    #[default]
+    PersonalProjection,
+    ProjectCollab,
+}
+
+impl PolicyMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PersonalProjection => "personal_projection",
+            Self::ProjectCollab => "project_collab",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, PolicyError> {
+        match raw {
+            "personal_projection" | "personal-projection" => Ok(Self::PersonalProjection),
+            "project_collab" | "project-collab" => Ok(Self::ProjectCollab),
+            _ => Err(PolicyError::validation(
+                "Mode must be \"personal_projection\" or \"project_collab\"",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerDispatchMode {
+    #[default]
+    OrcaBotWebhook,
+    LocalWorktreeCli,
+}
+
+impl WorkerDispatchMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OrcaBotWebhook => "orca_bot_webhook",
+            Self::LocalWorktreeCli => "local_worktree_cli",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectCollabConfig {
+    pub bot_name: String,
+    pub allowed_repos: Vec<String>,
+    #[serde(default)]
+    pub worktree_root: Option<String>,
+    #[serde(default = "default_branch_prefix")]
+    pub branch_prefix: String,
+    #[serde(default = "default_base_branch")]
+    pub default_base_branch: String,
+    #[serde(default = "default_project_allowed_actions")]
+    pub allowed_actions: Vec<String>,
+    #[serde(default = "default_project_hard_deny_actions")]
+    pub hard_deny_actions: Vec<String>,
+    #[serde(default)]
+    pub worker_dispatch_mode: WorkerDispatchMode,
+    #[serde(default)]
+    pub worker_webhook_url_file: Option<String>,
+    #[serde(default = "default_worker_timeout_secs")]
+    pub worker_timeout_secs: u64,
+    #[serde(default = "default_max_concurrent_workers")]
+    pub max_concurrent_workers: u32,
+    #[serde(default = "default_max_workers_per_hour")]
+    pub max_workers_per_hour: u32,
+    #[serde(default = "default_max_draft_prs_per_thread")]
+    pub max_draft_prs_per_thread: u32,
+}
+
+fn default_branch_prefix() -> String {
+    "waa-collab/".to_string()
+}
+
+fn default_base_branch() -> String {
+    "main".to_string()
+}
+
+fn default_project_allowed_actions() -> Vec<String> {
+    vec![
+        "hear_requirements".to_string(),
+        "spec_clarify".to_string(),
+        "code_investigate".to_string(),
+        "create_branch".to_string(),
+        "edit_and_test".to_string(),
+        "create_draft_pr".to_string(),
+        "share_summary_and_pr_link".to_string(),
+    ]
+}
+
+fn default_project_hard_deny_actions() -> Vec<String> {
+    UNBREAKABLE_HARD_DENY_ACTIONS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+fn default_worker_timeout_secs() -> u64 {
+    600
+}
+
+fn default_max_concurrent_workers() -> u32 {
+    1
+}
+
+fn default_max_workers_per_hour() -> u32 {
+    6
+}
+
+fn default_max_draft_prs_per_thread() -> u32 {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupPolicyConfig {
+    #[serde(default)]
+    pub manifest_file: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_autonomy")]
+    pub autonomy: AutonomyMode,
+    #[serde(default)]
+    pub allow_auto_worker: bool,
+    #[serde(default = "default_max_auto_rounds")]
+    pub max_auto_rounds_per_thread: u32,
+    #[serde(default = "default_group_messages_per_hour")]
+    pub max_messages_per_hour: u32,
+    #[serde(default = "default_min_auto_reply_interval_secs")]
+    pub min_auto_reply_interval_secs: u64,
+    #[serde(default = "default_loop_window_secs")]
+    pub loop_window_secs: u64,
+    #[serde(default = "default_loop_similarity_threshold")]
+    pub loop_similarity_threshold: f64,
+    #[serde(default = "default_owner_cooldown_secs")]
+    pub owner_cooldown_secs: u64,
+    #[serde(default = "default_manifest_request_cooldown_secs")]
+    pub manifest_request_cooldown_secs: u64,
+}
+
+fn default_max_auto_rounds() -> u32 {
+    5
+}
+
+fn default_group_messages_per_hour() -> u32 {
+    30
+}
+
+fn default_min_auto_reply_interval_secs() -> u64 {
+    15
+}
+
+fn default_loop_window_secs() -> u64 {
+    600
+}
+
+fn default_loop_similarity_threshold() -> f64 {
+    0.85
+}
+
+fn default_owner_cooldown_secs() -> u64 {
+    5
+}
+
+fn default_manifest_request_cooldown_secs() -> u64 {
+    30
+}
+
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretString(String);
 
@@ -267,6 +453,8 @@ pub struct PeerConfig {
 struct RawPolicyConfig {
     schema: u32,
     #[serde(default)]
+    mode: PolicyMode,
+    #[serde(default)]
     llm: LlmConfig,
     #[serde(default = "default_tier")]
     default_tier: TierName,
@@ -286,6 +474,10 @@ struct RawPolicyConfig {
     escalation: EscalationConfig,
     #[serde(default)]
     never_share: Vec<String>,
+    #[serde(default)]
+    project_collab: Option<ProjectCollabConfig>,
+    #[serde(default)]
+    groups: BTreeMap<String, GroupPolicyConfig>,
     #[serde(default)]
     tiers: BTreeMap<String, TierConfig>,
     #[serde(default)]
@@ -331,6 +523,7 @@ pub struct PolicyConfig {
     pub base_dir: PathBuf,
     pub state_dir: PathBuf,
     pub schema: u32,
+    pub mode: PolicyMode,
     pub llm: LlmConfig,
     pub default_tier: TierName,
     pub default_autonomy: AutonomyMode,
@@ -340,6 +533,8 @@ pub struct PolicyConfig {
     pub dlp: DlpConfig,
     pub escalation: EscalationConfig,
     pub never_share: Vec<String>,
+    pub project_collab: Option<ProjectCollabConfig>,
+    pub groups: BTreeMap<String, GroupPolicyConfig>,
     pub tiers: BTreeMap<TierName, TierConfig>,
     pub peers: BTreeMap<String, PeerConfig>,
 }
@@ -409,6 +604,32 @@ fn is_lower_hex_64(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_valid_group_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (3..=48).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+fn is_valid_repo_slug(value: &str) -> bool {
+    let Some((owner, repo)) = value.split_once('/') else {
+        return false;
+    };
+    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+        return false;
+    }
+    let valid_part = |s: &str| {
+        s.len() <= 100
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    valid_part(owner) && valid_part(repo)
 }
 
 pub fn validate_http_endpoint_url(raw: &str, label: &str) -> Result<String, PolicyError> {
@@ -495,6 +716,7 @@ impl PolicyConfig {
             base_dir,
             state_dir,
             schema: raw.schema,
+            mode: raw.mode,
             llm: raw.llm,
             default_tier: raw.default_tier,
             default_autonomy: raw.default_autonomy,
@@ -504,6 +726,8 @@ impl PolicyConfig {
             dlp: raw.dlp,
             escalation: raw.escalation,
             never_share: raw.never_share,
+            project_collab: raw.project_collab,
+            groups: raw.groups,
             tiers,
             peers: raw.peers,
         };
@@ -643,6 +867,107 @@ impl PolicyConfig {
             }
         }
 
+        // Validate mode = "project_collab" fail-closed requirements.
+        match self.mode {
+            PolicyMode::ProjectCollab => {
+                let Some(pc) = &self.project_collab else {
+                    return Err(PolicyError::config(
+                        "mode = \"project_collab\" requires a [project_collab] section",
+                    ));
+                };
+                if pc.bot_name.trim().is_empty() || pc.bot_name.len() > 128 {
+                    return Err(PolicyError::config(
+                        "project_collab.bot_name must be 1 to 128 characters",
+                    ));
+                }
+                if pc.allowed_repos.is_empty() {
+                    return Err(PolicyError::config(
+                        "mode = \"project_collab\" requires at least one explicit repo in project_collab.allowed_repos",
+                    ));
+                }
+                for repo in &pc.allowed_repos {
+                    if !is_valid_repo_slug(repo) {
+                        return Err(PolicyError::config(format!(
+                            "Invalid project_collab.allowed_repos entry '{repo}'; expected owner/repo"
+                        )));
+                    }
+                }
+                let prefix = pc.branch_prefix.trim();
+                if prefix.is_empty()
+                    || prefix == "main"
+                    || prefix == "master"
+                    || prefix.contains("..")
+                    || prefix.chars().any(char::is_whitespace)
+                {
+                    return Err(PolicyError::config(
+                        "project_collab.branch_prefix must be a non-empty feature branch prefix (never main/master)",
+                    ));
+                }
+                for action in &pc.allowed_actions {
+                    if UNBREAKABLE_HARD_DENY_ACTIONS.contains(&action.as_str())
+                        || pc.hard_deny_actions.iter().any(|d| d == action)
+                    {
+                        return Err(PolicyError::config(format!(
+                            "project_collab.allowed_actions cannot include hard-denied action '{action}'"
+                        )));
+                    }
+                }
+                if pc.worker_timeout_secs == 0 || pc.worker_timeout_secs > 3600 {
+                    return Err(PolicyError::config(
+                        "project_collab.worker_timeout_secs must be between 1 and 3600",
+                    ));
+                }
+                if pc.max_concurrent_workers == 0
+                    || pc.max_workers_per_hour == 0
+                    || pc.max_draft_prs_per_thread == 0
+                {
+                    return Err(PolicyError::config(
+                        "project_collab worker/PR caps must be at least 1",
+                    ));
+                }
+                if let Some(rel) = &pc.worker_webhook_url_file {
+                    let p = join_without_deref_leaf(&self.base_dir, rel)?;
+                    if p.symlink_metadata().is_ok() {
+                        let url = read_owner_file(
+                            &p,
+                            true,
+                            MAX_SECRET_FILE_BYTES,
+                            "project_collab.worker_webhook_url_file",
+                        )?;
+                        validate_http_endpoint_url(&url, "project worker webhook")?;
+                    }
+                }
+            }
+            PolicyMode::PersonalProjection => {
+                // Hard invariant: personal_projection mode NEVER launches autonomous workers.
+                for (gid, grp) in &self.groups {
+                    if grp.allow_auto_worker {
+                        return Err(PolicyError::config(format!(
+                            "groups.{gid}.allow_auto_worker cannot be true when mode = \"personal_projection\""
+                        )));
+                    }
+                }
+            }
+        }
+
+        for (gid, grp) in &self.groups {
+            if !is_valid_group_id(gid) {
+                return Err(PolicyError::config(format!(
+                    "Invalid group_id '{gid}' in [groups.{gid}]"
+                )));
+            }
+            if grp.max_auto_rounds_per_thread == 0 || grp.max_messages_per_hour == 0 {
+                return Err(PolicyError::config(format!(
+                    "groups.{gid} round and hourly message limits must be at least 1"
+                )));
+            }
+            if !(0.0..=1.0).contains(&grp.loop_similarity_threshold) {
+                return Err(PolicyError::config(format!(
+                    "groups.{gid}.loop_similarity_threshold must be between 0.0 and 1.0"
+                )));
+            }
+        }
+
         Ok(())
     }
 
@@ -727,6 +1052,30 @@ impl PolicyConfig {
         Ok(Some(SecretString::new(validated)))
     }
 
+    pub fn load_worker_webhook_url(&self) -> Result<Option<SecretString>, PolicyError> {
+        let Some(pc) = &self.project_collab else {
+            return Ok(None);
+        };
+        if pc.worker_dispatch_mode != WorkerDispatchMode::OrcaBotWebhook {
+            return Ok(None);
+        }
+        let Some(rel) = &pc.worker_webhook_url_file else {
+            return Ok(None);
+        };
+        let path = join_without_deref_leaf(&self.base_dir, rel)?;
+        if path.symlink_metadata().is_err() {
+            return Ok(None);
+        }
+        let raw = read_owner_file(
+            &path,
+            true,
+            MAX_SECRET_FILE_BYTES,
+            "project_collab.worker_webhook_url_file",
+        )?;
+        let validated = validate_http_endpoint_url(&raw, "project worker webhook")?;
+        Ok(Some(SecretString::new(validated)))
+    }
+
     pub fn audit_log_path(&self) -> PathBuf {
         self.state_dir.join("audit.jsonl")
     }
@@ -737,6 +1086,35 @@ impl PolicyConfig {
 
     pub fn rate_limit_db_path(&self) -> PathBuf {
         self.state_dir.join("rate-limits.sqlite3")
+    }
+
+    pub fn group_guard_db_path(&self) -> PathBuf {
+        self.state_dir.join("group-guard.sqlite3")
+    }
+
+    pub fn group_history_db_path(&self) -> PathBuf {
+        self.state_dir.join("group-history.sqlite3")
+    }
+
+    pub fn jobs_dir(&self) -> PathBuf {
+        self.state_dir.join("jobs")
+    }
+
+    pub fn groups_dir(&self) -> PathBuf {
+        self.base_dir.join("groups")
+    }
+
+    pub fn group_manifest_path(&self, group_id: &str) -> Result<PathBuf, PolicyError> {
+        if !is_valid_group_id(group_id) {
+            return Err(PolicyError::validation("Invalid group_id"));
+        }
+        if let Some(cfg) = self.groups.get(group_id)
+            && let Some(rel) = &cfg.manifest_file
+        {
+            return resolve_local_path(&self.base_dir, rel)
+                .map_err(|_| PolicyError::config("Invalid group manifest_file path"));
+        }
+        Ok(self.groups_dir().join(format!("{group_id}.json")))
     }
 }
 
@@ -861,6 +1239,149 @@ burst = 10
 #   "公開仕様と進捗サマリーのみ回答可。",
 #   "日程確約や本番作業の依頼は必ず NEEDS_OWNER にしてオーナーへ確認すること。",
 # ]
+"#
+    )
+}
+
+/// Generates a starter owner-only `policy.toml` for `mode = "project_collab"` (Option A:
+/// Draft PR autonomous + 5-round checkpoint + hard-blocking main merges, production/Jetson
+/// deployments, secret reads, and personal-config edits).
+pub fn default_project_collab_policy_toml(
+    detected_drivers: &[String],
+    bot_name: Option<&str>,
+    allowed_repo: Option<&str>,
+) -> String {
+    let priority: Vec<&str> = if detected_drivers.is_empty() {
+        vec!["claude", "codex", "antigravity"]
+    } else {
+        let mut ordered: Vec<&str> = Vec::new();
+        for d in detected_drivers {
+            if KNOWN_CLI_DRIVERS.contains(&d.as_str()) && !ordered.contains(&d.as_str()) {
+                ordered.push(d.as_str());
+            }
+        }
+        for fallback in KNOWN_CLI_DRIVERS {
+            if !ordered.contains(fallback) {
+                ordered.push(fallback);
+            }
+        }
+        ordered
+    };
+    let priority_toml = priority
+        .iter()
+        .map(|d| format!("\"{d}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let bot_display = bot_name.unwrap_or("Project Collab Master");
+    let repo_display = allowed_repo.unwrap_or("ORG/PROJECT-REPO");
+
+    format!(
+        r#"# Owner-only WAA Orca Project-Collab policy file (mode 0600/0400, never writable by agents)
+# Target scoped project Orca Bot: {bot_display}
+schema = 1
+mode = "project_collab"
+
+# === 1. Layer 1 deterministic hard boundaries ===
+default_tier = "deny"
+default_autonomy = "always_ask"
+max_inbound_bytes = 16384
+max_outbound_bytes = 8192
+global_wake_limit_per_hour = 40
+
+# === 2. Global never-share list (absolute priority across all tiers and groups) ===
+never_share = [
+  "認証情報・パスワード・APIキー・トークン・秘密鍵・招待リンク",
+  "他案件・他クライアント名・他社リポジトリに関する一切の情報",
+  "見積金額・単価・請求・契約条件・社内原価などの商務機密",
+  "本番サーバーおよび工場実機 Jetson の IP・SSH情報・パスワード・運用資格情報",
+  "オーナー個人の私生活・家族・健康・資産・個人カレンダー予定",
+]
+
+# === 3. Tool-Zero Triage & Independent Outbound Judge LLM ===
+[llm]
+mode = "orca_auto"
+driver_priority = [{priority_toml}]
+timeout_secs = 25
+
+[llm.models]
+claude = "haiku"
+codex = "gpt-6.2-sol"
+antigravity = "gemini-4-hydrogen"
+
+[dlp]
+block_private_keys = true
+block_common_tokens = true
+forbidden_substrings_file = "dlp-deny.txt"
+
+[escalation]
+mode = "orca_needs_you"
+# Save your Orca Needs-You Automation Webhook URL into a 0600 file and uncomment:
+# webhook_url_file = "escalate-webhook-url"
+
+# === 4. Project-Collab Mode (Option A: Draft PR autonomous, 5-round stop, hard-blocked merges/prod/Jetson) ===
+[project_collab]
+bot_name = "{bot_display}"
+allowed_repos = ["{repo_display}"]
+branch_prefix = "waa-collab/"
+default_base_branch = "main"
+allowed_actions = [
+  "hear_requirements",
+  "spec_clarify",
+  "code_investigate",
+  "create_branch",
+  "edit_and_test",
+  "create_draft_pr",
+  "share_summary_and_pr_link",
+]
+hard_deny_actions = [
+  "merge_to_main",
+  "push_main",
+  "deploy_production",
+  "touch_jetson_device",
+  "destructive_db_or_infra",
+  "access_outside_allowed_repos",
+  "disclose_never_share",
+  "read_secrets_or_credentials",
+  "edit_personal_config",
+]
+worker_dispatch_mode = "orca_bot_webhook"
+# Save your scoped project bot Webhook URL into a 0600 file and uncomment:
+# worker_webhook_url_file = "project-worker-webhook-url"
+worker_timeout_secs = 600
+max_concurrent_workers = 1
+max_workers_per_hour = 6
+max_draft_prs_per_thread = 2
+
+# === 5. Group policies (add one block per bootstrapped group manifest in groups/<group_id>.json) ===
+# [groups.grp_project_collab]
+# manifest_file = "groups/grp_project_collab.json"
+# enabled = true
+# autonomy = "auto_in_scope"
+# allow_auto_worker = true
+# max_auto_rounds_per_thread = 5
+# max_messages_per_hour = 30
+# min_auto_reply_interval_secs = 15
+# loop_window_secs = 600
+# loop_similarity_threshold = 0.85
+# owner_cooldown_secs = 5
+
+# === 6. Tier definitions (for 1-to-1 DMs and per-peer rules) ===
+[tiers.stranger]
+description = "初対面：受付のみ。案件情報や個人情報は一切開示しない。"
+projection_file = "projections/stranger.json"
+allow_auto_reply = false
+allowed_reply_only = true
+rate_limit_per_hour = 5
+burst = 2
+
+[tiers.colleague]
+description = "案件パートナー：許可リポジトリの仕様相談・不具合調査・Draft PR 共有のみ可。"
+projection_file = "projections/colleague.json"
+allow_auto_reply = true
+allowed_reply_only = true
+rate_limit_per_hour = 30
+burst = 5
 "#
     )
 }

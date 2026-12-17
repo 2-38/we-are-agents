@@ -584,3 +584,241 @@ fn cli_waa_orca_init_check_pending_audit_and_non_tty_approve_refusal() {
         "expected TTY refusal in stderr, got: {stderr}"
     );
 }
+
+#[test]
+fn cli_waa_group_and_project_collab_commands() {
+    let bin = Path::new(env!("CARGO_BIN_EXE_waa"));
+    let temp = tempfile::Builder::new()
+        .prefix("waa-grp-cli-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+
+    // 1. Initialize project_collab Orca config via CLI.
+    let cfg_dir = root.join("orca-project");
+    let init = Command::new(bin)
+        .args([
+            "orca",
+            "init",
+            "--directory",
+            cfg_dir.to_str().unwrap(),
+            "--bot",
+            "koujo-koujo Master",
+            "--mode",
+            "project_collab",
+            "--repo",
+            "TSUQREA/koujo-koujo",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let init_json: Value = serde_json::from_slice(&init.stdout).unwrap();
+    assert_eq!(init_json["mode"], "project_collab");
+
+    let check = Command::new(bin)
+        .args([
+            "orca",
+            "policy",
+            "check",
+            "--policy",
+            cfg_dir.join("policy.toml").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let check_json: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check_json["ok"], true);
+    assert_eq!(check_json["mode"], "project_collab");
+
+    // 2. Initialize owner & partner identities and run `waa group` lifecycle via CLI.
+    let owner_dir = root.join("owner");
+    let partner_dir = root.join("partner");
+    let owner_info = initialize_identity(&owner_dir, "kan", "Kan", "Owner CLI", None).unwrap();
+    let reg_path = owner_dir.join("team.json");
+    let partner_info = initialize_identity(
+        &partner_dir,
+        "furuta",
+        "Furuta",
+        "Furuta Bot",
+        Some(&reg_path),
+    )
+    .unwrap();
+    let mut reg: Value = serde_json::from_str(&fs::read_to_string(&reg_path).unwrap()).unwrap();
+    reg["agents"][&partner_info.public_key] = json!({
+        "owner_id": partner_info.owner_id,
+        "owner_name": partner_info.owner_name,
+        "agent_name": partner_info.agent_name,
+    });
+    fs::write(&reg_path, serde_json::to_string(&reg).unwrap()).unwrap();
+
+    let groups_dir = root.join("owner-groups");
+    let create = Command::new(bin)
+        .args([
+            "group",
+            "create",
+            "--id",
+            "grp_koujo",
+            "--name",
+            "工場向上グループ",
+            "--address",
+            "kan/owner@mbp",
+            "--profile",
+            owner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            groups_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+
+    let add = Command::new(bin)
+        .args([
+            "group",
+            "add-member",
+            "--group",
+            "grp_koujo",
+            "--pubkey",
+            &partner_info.public_key,
+            "--address",
+            "furuta/orca@mac",
+            "--role",
+            "partner_bot",
+            "--owner-id",
+            "furuta",
+            "--owner-name",
+            "Furuta",
+            "--agent-name",
+            "Furuta Bot",
+            "--profile",
+            owner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            groups_dir.to_str().unwrap(),
+            "--no-sync",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let add_json: Value = serde_json::from_slice(&add.stdout).unwrap();
+    assert_eq!(add_json["group_epoch"], 2);
+
+    let export_path = root.join("grp_koujo.json");
+    let export = Command::new(bin)
+        .args([
+            "group",
+            "export",
+            "--group",
+            "grp_koujo",
+            "--output",
+            export_path.to_str().unwrap(),
+            "--profile",
+            owner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            groups_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(export.status.success());
+
+    let partner_groups_dir = root.join("partner-groups");
+    let import = Command::new(bin)
+        .args([
+            "group",
+            "import",
+            "--file",
+            export_path.to_str().unwrap(),
+            "--expected-owner",
+            &owner_info.public_key,
+            "--profile",
+            partner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            partner_groups_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        import.status.success(),
+        "{}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+
+    let list = Command::new(bin)
+        .args([
+            "group",
+            "list",
+            "--profile",
+            partner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            partner_groups_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let list_json: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list_json["groups"][0]["group_id"], "grp_koujo");
+    assert_eq!(list_json["groups"][0]["group_epoch"], 2);
+
+    let show = Command::new(bin)
+        .args([
+            "group",
+            "show",
+            "--group",
+            "grp_koujo",
+            "--profile",
+            partner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            partner_groups_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+
+    let remove = Command::new(bin)
+        .args([
+            "group",
+            "remove-member",
+            "--group",
+            "grp_koujo",
+            "--pubkey",
+            &partner_info.public_key,
+            "--profile",
+            owner_dir.join("profile.json").to_str().unwrap(),
+            "--groups-dir",
+            groups_dir.to_str().unwrap(),
+            "--no-sync",
+        ])
+        .output()
+        .unwrap();
+    assert!(remove.status.success());
+    let remove_json: Value = serde_json::from_slice(&remove.stdout).unwrap();
+    assert_eq!(remove_json["group_epoch"], 3);
+
+    // 3. `waa orca audit --group` works cleanly.
+    let audit = Command::new(bin)
+        .args([
+            "orca",
+            "audit",
+            "--policy",
+            cfg_dir.join("policy.toml").to_str().unwrap(),
+            "--group",
+            "grp_koujo",
+        ])
+        .output()
+        .unwrap();
+    assert!(audit.status.success());
+}
