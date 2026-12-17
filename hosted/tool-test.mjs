@@ -480,8 +480,8 @@ test(
         return r.continue();
       });
     }
-    const question = "お礼の文を考えてください。",
-      reply = "先日はありがとうございました。";
+    const question = "資料をお送りします。",
+      reply = "資料ありがとうございます！";
     const advance = async (ms) => {
       const shifted = once(server, "message");
       server.send(ms);
@@ -492,7 +492,7 @@ test(
     await owner.waitForSelector("#question");
     await owner.click("#sample");
     const sample = await owner.inputValue("#question");
-    assert.ok(sample.length > 0);
+    assert.equal(sample, "昨日の打ち合わせの資料を送ります。");
     await owner.click("#clearFirst");
     await owner.fill("#question", "/#synthetic");
     await owner.click("#previewFirst");
@@ -506,6 +506,7 @@ test(
       "freeze-owner",
       "freeze-guest",
       "resume",
+      "typed",
       "success",
     ]) {
       await agent.goto(origin + "/agent");
@@ -515,7 +516,8 @@ test(
       if (mode === "resume") {
         await advance(31000); // No inactivity cutoff before the number has been claimed.
         await owner.click("#sample");
-      } else await owner.fill("#question", question);
+      } else if (mode === "success") await owner.click("#sample");
+      else await owner.fill("#question", question);
       await owner.click("#previewFirst");
       await owner.fill("#lookup", number);
       await owner.click("#connectFirst");
@@ -564,11 +566,16 @@ test(
         await confirm(agent);
         const share = owner.getByRole("button", { name: "この1件だけを共有" });
         await share.waitFor();
+        const color = (button) =>
+          button.evaluate((el) => getComputedStyle(el).backgroundColor);
+        const cancel = owner.getByRole("button", { name: "参加を取り消す" });
+        assert.ok(await cancel.isEnabled());
+        assert.notEqual(await color(share), await color(cancel));
         assert.equal(await owner.getByText("不一致のため中止").count(), 0);
         assert.equal(await agent.locator("blockquote").count(), 0);
         await share.click();
         await agent
-          .getByText(mode === "resume" ? sample : question, { exact: true })
+          .getByText(mode === "typed" ? question : sample, { exact: true })
           .waitFor();
         await agent.getByRole("textbox", { name: "返信案" }).fill(reply);
         await agent.getByRole("button", { name: "本人に下書きを返す" }).click();
@@ -600,7 +607,7 @@ test(
     );
     assert.equal(
       calls.filter((c) => c.body && JSON.parse(c.body).op === "put").length,
-      4,
+      6,
     );
     for (const page of [owner, agent])
       assert.ok(

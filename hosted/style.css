@@ -338,3 +338,7 @@ article .handoff, article .handoff div {max-height:none;overflow:visible}
   overflow-wrap: anywhere;
   margin: 12px 0;
 }
+#first > a {
+  display: block;
+  margin-top: 1rem;
+}
