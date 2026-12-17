@@ -10,8 +10,7 @@ ExecStart=/usr/local/bin/waa telemetry serve \
   --bind <PRIVATE_VPN_IP>:19420 \
   --db /var/lib/we-are-agents-telemetry/telemetry.sqlite3 \
   --token-file /etc/we-are-agents-telemetry/token \
-  --max-age-days 90 \
-  --max-rows 100000
+  --max-age-days 180
 Restart=on-failure
 RestartSec=5s
 UMask=0077

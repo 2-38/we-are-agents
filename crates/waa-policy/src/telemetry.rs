@@ -28,7 +28,7 @@ pub const MAX_TELEMETRY_HTTP_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_CLOUDFLARED_METRICS_BYTES: usize = 256 * 1024;
 pub const MAX_DURATION_MS: u64 = 3_600_000;
 pub const MIN_TOKEN_LEN: usize = 24;
-pub const DEFAULT_RETENTION_MAX_AGE_DAYS: u64 = 90;
+pub const DEFAULT_RETENTION_MAX_AGE_DAYS: u64 = 180;
 pub const DEFAULT_RETENTION_MAX_ROWS: usize = 100_000;
 pub const DEFAULT_SPOOL_MAX_EVENTS: usize = 2_000;
 pub const DEFAULT_CLIENT_TIMEOUT_SECS: u64 = 3;
@@ -860,37 +860,35 @@ pub async fn scrape_loopback_cloudflared_metrics(
     parse_cloudflared_prometheus_metrics(text)
 }
 
-/// Local SQLite spool (`0600`) for non-blocking client delivery with bounded capacity.
+/// Local SQLite spool (`0600`) for non-blocking client delivery until successful delivery. Legacy size settings never evict pending records.
 pub struct TelemetrySpool {
     db: Connection,
-    max_events: usize,
 }
 
 impl TelemetrySpool {
-    pub fn open(path: &Path, max_events: usize) -> Result<Self, PolicyError> {
+    pub fn open(path: &Path, _max_events: usize) -> Result<Self, PolicyError> {
         ensure_sqlite_file_0600(path, "telemetry spool")?;
         let db = Connection::open(path)
             .map_err(|_| PolicyError::storage("Cannot open telemetry spool database"))?;
         db.busy_timeout(Duration::from_secs(5))
             .map_err(|_| PolicyError::storage("Cannot configure telemetry spool database"))?;
         db.execute_batch(
-            "PRAGMA synchronous=NORMAL;
+            "PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;
              CREATE TABLE IF NOT EXISTS spool_events (
                  event_id TEXT PRIMARY KEY,
                  ts_epoch_secs INTEGER NOT NULL,
                  payload_json TEXT NOT NULL
              );
+             CREATE INDEX IF NOT EXISTS spool_event_order ON spool_events(ts_epoch_secs,event_id);
              CREATE TABLE IF NOT EXISTS spool_cloudflared (
                  sample_id TEXT PRIMARY KEY,
                  ts_epoch_secs INTEGER NOT NULL,
                  payload_json TEXT NOT NULL
-             );",
+             );
+             CREATE INDEX IF NOT EXISTS spool_sample_order ON spool_cloudflared(ts_epoch_secs,sample_id);",
         )
         .map_err(|_| PolicyError::storage("Cannot initialize telemetry spool schema"))?;
-        Ok(Self {
-            db,
-            max_events: max_events.max(10),
-        })
+        Ok(Self { db })
     }
 
     pub fn enqueue_event(&mut self, event: &TelemetryEvent) -> Result<(), PolicyError> {
@@ -904,7 +902,6 @@ impl TelemetrySpool {
                 params![event.event_id, event.ts_epoch_secs, payload],
             )
             .map_err(|_| PolicyError::storage("Cannot insert spool event"))?;
-        self.enforce_cap("spool_events", "event_id")?;
         Ok(())
     }
 
@@ -919,21 +916,6 @@ impl TelemetrySpool {
                 params![sample.sample_id, sample.ts_epoch_secs, payload],
             )
             .map_err(|_| PolicyError::storage("Cannot insert spool cloudflared sample"))?;
-        self.enforce_cap("spool_cloudflared", "sample_id")?;
-        Ok(())
-    }
-
-    fn enforce_cap(&mut self, table: &str, pk: &str) -> Result<(), PolicyError> {
-        let sql = format!(
-            "DELETE FROM {table} WHERE {pk} IN (
-                SELECT {pk} FROM {table}
-                ORDER BY ts_epoch_secs DESC, {pk} DESC
-                LIMIT -1 OFFSET ?1
-            )"
-        );
-        self.db
-            .execute(&sql, params![self.max_events as i64])
-            .map_err(|_| PolicyError::storage("Cannot prune telemetry spool"))?;
         Ok(())
     }
 
@@ -1044,7 +1026,7 @@ impl TelemetryStore {
         db.busy_timeout(Duration::from_secs(15))
             .map_err(|_| PolicyError::storage("Cannot configure telemetry collector database"))?;
         db.execute_batch(
-            "PRAGMA synchronous=FULL;
+            "PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;
              CREATE TABLE IF NOT EXISTS telemetry_events (
                  event_id          TEXT PRIMARY KEY,
                  ts_epoch_secs     INTEGER NOT NULL,
@@ -1190,52 +1172,34 @@ impl TelemetryStore {
     pub fn prune(
         &mut self,
         max_age_days: u64,
-        max_rows: usize,
+        _max_rows: usize,
     ) -> Result<PruneResult, PolicyError> {
-        let cutoff = now_epoch_secs().saturating_sub((max_age_days.max(1) * 86_400) as i64);
-        let cap = max_rows.max(100) as i64;
-
-        let ev_age = self
+        // Old service files specify 90 days and a row cap. Neither may silently
+        // evict in-window data. Keep support for explicitly longer windows.
+        let days = max_age_days.max(DEFAULT_RETENTION_MAX_AGE_DAYS);
+        let age = i64::try_from(days.saturating_mul(86_400)).unwrap_or(i64::MAX);
+        let cutoff = now_epoch_secs().saturating_sub(age);
+        let tx = self
             .db
+            .transaction()
+            .map_err(|_| PolicyError::storage("Cannot begin telemetry pruning"))?;
+        let events_deleted = tx
             .execute(
                 "DELETE FROM telemetry_events WHERE ts_epoch_secs < ?1",
-                params![cutoff],
+                [cutoff],
             )
             .map_err(|_| PolicyError::storage("Cannot age-prune telemetry events"))?;
-        let ev_cap = self
-            .db
-            .execute(
-                "DELETE FROM telemetry_events WHERE event_id IN (
-                    SELECT event_id FROM telemetry_events
-                    ORDER BY ts_epoch_secs DESC, event_id DESC
-                    LIMIT -1 OFFSET ?1
-                 )",
-                params![cap],
-            )
-            .map_err(|_| PolicyError::storage("Cannot cap-prune telemetry events"))?;
-
-        let cf_age = self
-            .db
+        let cloudflared_deleted = tx
             .execute(
                 "DELETE FROM cloudflared_samples WHERE ts_epoch_secs < ?1",
-                params![cutoff],
+                [cutoff],
             )
             .map_err(|_| PolicyError::storage("Cannot age-prune cloudflared samples"))?;
-        let cf_cap = self
-            .db
-            .execute(
-                "DELETE FROM cloudflared_samples WHERE sample_id IN (
-                    SELECT sample_id FROM cloudflared_samples
-                    ORDER BY ts_epoch_secs DESC, sample_id DESC
-                    LIMIT -1 OFFSET ?1
-                 )",
-                params![cap],
-            )
-            .map_err(|_| PolicyError::storage("Cannot cap-prune cloudflared samples"))?;
-
+        tx.commit()
+            .map_err(|_| PolicyError::storage("Cannot commit telemetry pruning"))?;
         Ok(PruneResult {
-            events_deleted: ev_age + ev_cap,
-            cloudflared_deleted: cf_age + cf_cap,
+            events_deleted,
+            cloudflared_deleted,
         })
     }
 

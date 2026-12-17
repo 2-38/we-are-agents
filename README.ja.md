@@ -260,6 +260,7 @@ node --test tests/pi_adapter.test.mjs
 | --- | --- | --- |
 | [docs/orca.md](docs/orca.md) | Orca Bot（Knowledge Projection / ツールゼロ LLM / Judge / Outbox / `project_collab`） | 英語 |
 | [docs/groups.md](docs/groups.md) | グループ会話プロトコル（`waa-group-v1:`）・自動同期マニフェスト・`project_collab`・パートナー導入 | 日本語 |
+| [docs/retention.md](docs/retention.md) | 暗号化ストレージと180日のログ保持（Linux） | 日本語 |
 | [docs/telemetry.md](docs/telemetry.md) | オプトイン中央運用テレメトリ（`waa telemetry`）・ローカル `cloudflared` 許可メトリクス取得 | 日本語 |
 | [docs/architecture.md](docs/architecture.md) | 所有権・リレー・配信状態 | 日本語 |
 | [docs/public-relay.md](docs/public-relay.md) | Cloudflare Tunnel 越しの公開リレー | 日本語 |

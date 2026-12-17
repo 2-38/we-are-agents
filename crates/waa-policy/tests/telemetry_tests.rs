@@ -233,7 +233,7 @@ fn collector_auth_strict_schema_dedup_nonblocking_spool_and_retention_pruning() 
     );
     old_ev.quarantine_reason = QuarantineReasonCode::ManifestEpochRollback;
     old_ev.ts_epoch_secs -= 200 * 86_400; // 200 days old
-    // Insert via ingest with 365-day window first, then prune with 90 days.
+    // Insert via ingest with 365-day window first, then prune with legacy settings.
     let ins = store.ingest_events(&[old_ev], 365, 10_000).unwrap();
     assert_eq!(ins.accepted, 1);
 
@@ -255,7 +255,7 @@ fn collector_auth_strict_schema_dedup_nonblocking_spool_and_retention_pruning() 
     assert!(text.contains("Endpoint Events: 2"));
     assert!(text.contains("Cloudflared Tunnel Counters"));
 
-    // Verify spool cap drops oldest rows when exceeded.
+    // Legacy caps must never drop pending rows.
     let mut capped_spool = TelemetrySpool::open(&root.join("cap-spool.sqlite3"), 10).unwrap();
     for i in 0..15 {
         let mut e = TelemetryEvent::new(
@@ -266,7 +266,7 @@ fn collector_auth_strict_schema_dedup_nonblocking_spool_and_retention_pruning() 
         e.ts_epoch_secs += i;
         capped_spool.enqueue_event(&e).unwrap();
     }
-    assert_eq!(capped_spool.event_count().unwrap(), 10);
+    assert_eq!(capped_spool.event_count().unwrap(), 15);
 
     let _ = tx.send(true);
     let _ = rt.block_on(server_handle);
@@ -404,4 +404,32 @@ go_goroutines 42\n\
     assert_eq!(cf["latest_ha_connections"], 2);
     assert_eq!(cf["min_ha_connections"], 2);
     assert_eq!(cf["max_concurrent_requests"], 5);
+}
+
+#[test]
+fn legacy_collector_limits_keep_six_months_even_at_high_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("collector");
+    let mut store = TelemetryStore::open(&path).unwrap();
+    for _ in 0..2 {
+        let batch: Vec<_> = (0..80)
+            .map(|_| {
+                let mut event = TelemetryEvent::new(
+                    TelemetryComponent::GroupCli,
+                    TelemetryEventKind::GroupPost,
+                    TelemetryOutcome::Ok,
+                );
+                event.ts_epoch_secs -= 179 * 86_400;
+                event
+            })
+            .collect();
+        assert_eq!(store.ingest_events(&batch, 90, 100).unwrap().accepted, 80);
+    }
+    drop(store);
+    let mut store = TelemetryStore::open(&path).unwrap();
+    store.prune(u64::MAX, 1).unwrap();
+    assert_eq!(
+        store.summarize("all", None).unwrap()["endpoint_operations"]["total_events"],
+        160
+    );
 }

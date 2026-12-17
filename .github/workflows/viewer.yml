@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - 'integrations/viewer/**'
+      - 'integrations/storage/**'
       - 'crates/waa-mailbox/**'
       - '.github/workflows/viewer.yml'
   push:
     branches: [main]
     paths:
       - 'integrations/viewer/**'
+      - 'integrations/storage/**'
       - 'crates/waa-mailbox/**'
       - '.github/workflows/viewer.yml'
 
@@ -26,3 +28,4 @@ jobs:
         run: |
           node --check integrations/viewer/app.js
           /usr/bin/python3 -m unittest discover -s integrations/viewer
+          /usr/bin/python3 -m unittest discover -s integrations/storage
