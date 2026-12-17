@@ -1085,6 +1085,21 @@ export const profiles = {
     "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
     "manual",
   ],
+  "copilot-cli": [
+    "GitHub Copilot CLI",
+    "専用の一時ファイルに JSON を保存し、copilot --additional-mcp-config=@waa.json で今回だけ追加します。VS Code の設定とは異なります。",
+    "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference",
+  ],
+  "qwen-code": [
+    "Qwen Code",
+    "専用環境の settings.json で mcpServers を使います。trust による自動承認は使いません。",
+    "https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/",
+  ],
+  zed: [
+    "Zed",
+    "隔離した環境の設定で context_servers を使います。既存の設定は上書きしません。",
+    "https://zed.dev/docs/reference/all-settings#context-servers",
+  ],
   "gemini-web": [
     "Gemini アプリ",
     "Gemini CLI とは別です。カスタム接続には米国・18歳以上・個人アカウント等の条件があります。ここでは専用 OAuth を提供していません。",
@@ -1100,7 +1115,7 @@ export const profiles = {
     "manual",
   ],
 };
-export function clientConfig(profile, command, args) {
+export function clientConfig(profile, command, args, write = false) {
   if (!Object.hasOwn(profiles, profile) || profiles[profile][3]) throw Error();
   if (profile === "codex")
     return (
@@ -1111,6 +1126,17 @@ export function clientConfig(profile, command, args) {
       "}"
     );
   const waa = { command, args };
+  if (profile === "zed") return JSON.stringify({ context_servers: { waa } });
+  if (profile === "copilot-cli")
+    return JSON.stringify({
+      mcpServers: {
+        waa: {
+          ...waa,
+          type: "local",
+          tools: write ? ["session_read", "session_send"] : ["session_read"],
+        },
+      },
+    });
   if (profile === "vscode")
     return JSON.stringify({ servers: { waa: { type: "stdio", ...waa } } });
   if (profile === "opencode")
@@ -1367,4 +1393,52 @@ if (typeof document !== "undefined") {
       }
     };
   }
+}
+
+export const modernVersion = "2026-07-28";
+export const oldVersions = [
+  "2025-11-25",
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+];
+export function versionRequest(req) {
+  const meta = req.params?._meta,
+    requested = meta?.["io.modelcontextprotocol/protocolVersion"],
+    caps = meta?.["io.modelcontextprotocol/clientCapabilities"];
+  if (
+    requested === undefined &&
+    caps === undefined &&
+    req.method !== "server/discover"
+  )
+    return { modern: false };
+  if (typeof requested === "string" && requested !== modernVersion)
+    return {
+      error: {
+        code: -32022,
+        message: "Unsupported protocol version",
+        data: { supported: [modernVersion, ...oldVersions], requested },
+      },
+    };
+  if (
+    !requested ||
+    !caps ||
+    typeof caps !== "object" ||
+    Array.isArray(caps) ||
+    req.method === "initialize"
+  )
+    return { error: { code: -32602, message: "Invalid request metadata" } };
+  return { modern: true };
+}
+export function complete(method, result, serverInfo) {
+  const cache =
+    method === "server/discover" || method === "tools/list"
+      ? { ttlMs: 0, cacheScope: "private" }
+      : {};
+  return {
+    ...result,
+    resultType: "complete",
+    ...cache,
+    _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
+  };
 }

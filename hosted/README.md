@@ -244,3 +244,19 @@ host は1人用です。表示設定は空の専用環境で一度だけ使い�
 相手のアプリが引用を保存する可能性があります。OS の共有先や実アプリの動作は保証しません。
 Poppy 1.0 は website-only で /.well-known/poppy.json に公開します。アカウント連携は無効です。
 開始ページはトップとガイドからリンクします。Muse による認定や実サービスでの確認はありません。
+
+#### MCP compatibility
+
+WAA_TOOL profiles allow one local client at a time. A discovery or tools/list probe may exit
+and reconnect within the original three minutes. Beginning a LINK prompt consumes the socket,
+including on denial. Legacy clients use initialize. For 2026-07-28 send protocolVersion and
+clientCapabilities under the io.modelcontextprotocol/ prefix in params._meta on each request.
+Discovery and tool lists are private and immediately stale. The tools are synchronous. No
+subscriptions, tasks, sampling, automatic retry of writes or global installation are needed.
+An interrupted request may have reached the recipient. Check with them before resending.
+
+For independent testing in an empty temporary profile use MCP Inspector CLI v2 with
+`--cli --protocol-era legacy` or `--cli --protocol-era modern`, the generated stdio command
+and arguments, and `--method tools/list`. Verify only the selected tools appear. Repeat
+with `--method tools/call --tool-name session_read` and approve LINK at the owner terminal.
+Use only synthetic text. Start a fresh session for each consuming call test.
