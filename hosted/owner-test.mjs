@@ -335,7 +335,7 @@ test(
     await reject(anon, "create", data);
     await reject(anon, "device", { role: "create" });
     await reject(anon, "agent", { op: "start", pub: data.pub });
-    const host = await allow(a, "create", data);
+    const host = await allow(a, "create", { ...data, max: 2 });
     const join = {
       room: host.room,
       name: "参加",
@@ -345,12 +345,49 @@ test(
     await reject(anon, "join", join);
     const peer = await allow(b, "join", join);
     const auth = { room: host.room, ...peer };
+    const message = { n: 1, box: data.ticket };
+    await reject(b, "send", { ...auth, ...message });
     await allow(a, "accept", { ...host, id: peer.id, write: true });
     for (const p of [a, anon])
       for (const op of ["poll", "send", "leave"])
         await reject(p, op, { ...auth, n: 1, box: data.ticket });
     for (const op of ["poll", "close", "revoke"]) await reject(b, op, host);
+    const before = await allow(a, "poll", host);
+    assert.equal(before.left, 1);
+    await allow(a, "revoke", host);
+    await reject(b, "join", join);
+    const after = await allow(a, "poll", host);
+    assert.equal(after.left, 0);
+    assert.ok(after.revision > before.revision);
+    // Revoking the invitation leaves the accepted peer and both queues live.
+    await allow(b, "send", { ...auth, ...message });
+    assert.equal((await allow(a, "poll", host)).peers[0].messages.length, 1);
+    await allow(a, "send", { ...host, id: peer.id, ...message });
+    const delivered = await allow(b, "poll", auth);
+    assert.equal(delivered.messages.length, 1);
+    const seen = { [peer.id]: 1 };
+    assert.equal(
+      (await allow(a, "poll", { ...host, seen })).peers[0].messages.length,
+      0,
+    );
+    assert.equal(
+      (await allow(b, "poll", { ...auth, seen })).messages.length,
+      0,
+    );
+    // The retry response proves one poll is already asleep before logout.
+    const poll = () =>
+      post(b, "poll", {
+        ...auth,
+        seen,
+        wait: true,
+        revision: delivered.revision,
+      });
+    const polls = [poll(), poll()];
+    const busy = await Promise.race(polls);
+    assert.equal((await busy.json()).retry, true);
     await allow(b, "logout", {});
+    const responses = await Promise.all(polls);
+    assert.equal(responses.find((r) => r !== busy).status(), 400);
     await reject(b, "poll", auth);
     assert.equal((await allow(a, "poll", host)).peers.length, 0);
     const { handle, code: device } = await allow(a, "device", {

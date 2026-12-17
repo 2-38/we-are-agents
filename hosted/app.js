@@ -66,7 +66,8 @@ function button(parent, label, fn) {
   return b;
 }
 import { participant, mountMedia } from "./channel.js";
-import { newCode, vault, expire } from "./vault.js";
+import { newCode, vault, expire, retention } from "./vault.js";
+const historyWindow = 300000;
 let scope,
   opened,
   epoch = 0,
@@ -138,6 +139,54 @@ function expireTransfer(op) {
     Math.max(0, op.end - Date.now()),
   );
 }
+function showTransferProgress(importing) {
+  $("locked").hidden = true;
+  $("transfer").hidden = false;
+  $("transferTitle").textContent = importing
+    ? "この端末への取り込み"
+    : "暗号化ファイルの書き出し";
+  $("transferPreview").textContent = "この端末で履歴を確認中です。";
+  $("commitTransfer").textContent = importing
+    ? "この端末に取り込む"
+    : "ファイルを保存";
+  $("transferHint").textContent = importing
+    ? "元の端末の履歴とファイルは残ります。"
+    : "ファイルと保存キーは別の安全な経路で移してください。";
+  $("cancelTransfer").textContent = "中止";
+  $("commitTransfer").hidden = false;
+  $("cancelTransfer").focus();
+}
+function showTransferPreview({ importing, plan }) {
+  const until = Number.isFinite(plan.expires)
+    ? " 最初の保存期限は" +
+      new Date(plan.expires).toLocaleString("ja-JP") +
+      "です。"
+    : "";
+  const skipped = [
+    plan.duplicates && "保存済み " + plan.duplicates + "件",
+    plan.expired && "期限切れ " + plan.expired + "件",
+  ]
+    .filter(Boolean)
+    .join("、");
+  if (!plan.count) {
+    $("transferPreview").textContent = !plan.expired
+      ? "すべてこの端末に保存済みです。"
+      : "保存期限内の新しい履歴はありません。" + skipped + "。";
+    $("commitTransfer").hidden = true;
+    $("cancelTransfer").textContent = "閉じる";
+    return;
+  }
+  $("transferPreview").textContent =
+    (importing
+      ? "追加 " +
+        plan.count +
+        "件。" +
+        (skipped ? skipped + "は除きます。" : "")
+      : "書き出し " + plan.count + "件。保存キーは含みません。") +
+    until +
+    " 期限は延長されません。";
+  $("commitTransfer").disabled = false;
+}
 async function prepareTransfer(importing) {
   const file = $("historyFile").files[0],
     code = $("unlockCode").value;
@@ -154,24 +203,10 @@ async function prepareTransfer(importing) {
     login,
     scope,
     importing,
-    end: Date.now() + 300000,
+    end: Date.now() + historyWindow,
   });
   expireTransfer(op);
-  $("locked").hidden = true;
-  $("transfer").hidden = false;
-  $("transferTitle").textContent = importing
-    ? "この端末への取り込み"
-    : "暗号化ファイルの書き出し";
-  $("transferPreview").textContent = "この端末で履歴を確認中です。";
-  $("commitTransfer").textContent = importing
-    ? "この端末に取り込む"
-    : "ファイルを保存";
-  $("transferHint").textContent = importing
-    ? "元の端末の履歴とファイルは残ります。"
-    : "ファイルと保存キーは別の安全な経路で移してください。";
-  $("cancelTransfer").textContent = "中止";
-  $("commitTransfer").hidden = false;
-  $("cancelTransfer").focus();
+  showTransferProgress(importing);
   try {
     await authorizeTransfer(op);
     const archive = await vault(code, op.scope);
@@ -183,35 +218,7 @@ async function prepareTransfer(importing) {
     if (!validTransfer(op)) throw Error();
     expireTransfer(op);
     op.plan = plan;
-    const until = Number.isFinite(plan.expires)
-      ? " 最初の保存期限は" +
-        new Date(plan.expires).toLocaleString("ja-JP") +
-        "です。"
-      : "";
-    const skipped = [
-      plan.duplicates && "保存済み " + plan.duplicates + "件",
-      plan.expired && "期限切れ " + plan.expired + "件",
-    ]
-      .filter(Boolean)
-      .join("、");
-    if (!plan.count) {
-      $("transferPreview").textContent = !plan.expired
-        ? "すべてこの端末に保存済みです。"
-        : "保存期限内の新しい履歴はありません。" + skipped + "。";
-      $("commitTransfer").hidden = true;
-      $("cancelTransfer").textContent = "閉じる";
-      return;
-    }
-    $("transferPreview").textContent =
-      (importing
-        ? "追加 " +
-          plan.count +
-          "件。" +
-          (skipped ? skipped + "は除きます。" : "")
-        : "書き出し " + plan.count + "件。保存キーは含みません。") +
-      until +
-      " 期限は延長されません。";
-    $("commitTransfer").disabled = false;
+    showTransferPreview(op);
   } catch {
     if (transfer === op)
       stopTransfer(
@@ -280,9 +287,7 @@ document.addEventListener("visibilitychange", () => {
     deviceGeneration++;
     // The user may switch to a terminal before entering the check digits.
     $("deviceCode").textContent = "";
-    prior = "";
-    reading = undefined;
-    $("filter").value = "";
+    resetWatchSearch();
     needsRedraw = true;
   } else {
     prune();
@@ -332,7 +337,7 @@ function showResults(limit = 60) {
   let count = 0;
   for (const item of current.messages) {
     if (
-      item.at <= Date.now() - 180 * 86400000 ||
+      item.at <= Date.now() - retention ||
       ![item.name, item.text].some((x) => x.toLocaleLowerCase().includes(query))
     )
       continue;
@@ -392,17 +397,20 @@ $("unlock").onclick = run(async () => {
   lockTimer = setTimeout(
     lockHistory,
     Math.min(
-      300000,
-      ...messages.map((m) => m.at + 180 * 86400000 - Date.now()),
+      historyWindow,
+      ...messages.map((m) => m.at + retention - Date.now()),
     ),
   );
 });
+function appendLiveItem(items, item) {
+  items.push(item);
+  if (items.length > 500) items.shift();
+}
 function record(s, p, text, sent) {
   const row = s.peers.get(p.id),
     name = p.name;
   if (s !== session || !row) return;
-  row.items.push({ name, text, sent, at: Date.now() });
-  if (row.items.length > 500) row.items.shift();
+  appendLiveItem(row.items, { name, text, sent, at: Date.now() });
   drawWatch();
   if (!s.archive) return;
   s.archive.save({ name, text, sent }).catch(() => {
@@ -416,11 +424,9 @@ function clearDevices() {
   monitor = 0;
   for (const d of mirrors.values()) clearTimeout(d.timer);
   mirrors.clear();
-  prior = "";
-  reading = undefined;
   mobileOpen = false;
   clearCode();
-  $("filter").value = "";
+  resetWatchSearch();
   selected = undefined;
   drawWatch();
 }
@@ -837,7 +843,6 @@ let joining = !!fragment && !panels.includes(fragment);
 let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
   login,
   expiration,
-  selected,
   codeTimer;
 const mirrors = new Map();
 const initialIntro = $("intro").textContent,
@@ -881,9 +886,12 @@ document.addEventListener("click", (e) => {
   scrollTo(0, 0);
 });
 let mobileOpen = false,
-  limitRows = 60,
-  prior = "",
-  reading;
+  selected,
+  watchPage;
+function resetWatchSearch() {
+  watchPage = undefined;
+  $("filter").value = "";
+}
 function showList() {
   mobileOpen = false;
   $("watch").classList.remove("reading");
@@ -902,6 +910,77 @@ const clockFormat = new Intl.DateTimeFormat("ja-JP", {
   minute: "2-digit",
   hour12: false,
 });
+function watchThreads(peers, mirrors, messages, q) {
+  const threads = [];
+  for (const [id, row] of peers)
+    if (row.log)
+      threads.push({
+        id,
+        name: row.name,
+        items: row.items,
+        source: "一時接続",
+      });
+  for (const [id, d] of mirrors)
+    if (d.items.length)
+      threads.push({
+        id,
+        name: d.items[0].name,
+        items: d.items,
+        source: d.local ? "新規 DM" : "端末連携",
+      });
+  if (messages) {
+    const groups = new Map();
+    for (const m of messages) {
+      const id = "saved:" + m.name;
+      if (!groups.has(id))
+        groups.set(id, { id, name: m.name, items: [], source: "端末の履歴" });
+      groups.get(id).items.push(m);
+    }
+    for (const t of groups.values()) {
+      t.items.reverse();
+      threads.push(t);
+    }
+  }
+  const visible = threads
+    .map((t) => ({
+      ...t,
+      items:
+        !q || t.name.toLocaleLowerCase().includes(q)
+          ? t.items
+          : t.items.filter((x) => x.text.toLocaleLowerCase().includes(q)),
+    }))
+    .filter((t) => !q || t.items.length);
+  return { populated: !!threads.length, visible };
+}
+function drawThreadList(list, visible, populated, current) {
+  const focused = list.contains(document.activeElement)
+    ? [...list.children].indexOf(document.activeElement)
+    : -1;
+  list.replaceChildren();
+  $("threadCount").textContent = visible.length;
+  $("watch").classList.toggle("populated", populated);
+  $("empty").hidden = populated;
+  $("roomBar").hidden = !current;
+  for (const t of visible) {
+    const b = button(list, "", () => {
+      selected = t.id;
+      mobileOpen = true;
+      drawWatch();
+      $("roomName").focus();
+    });
+    const last = t.items.at(-1);
+    element(b, "time", last ? clockFormat.format(last.at) : "");
+    element(b, "b", t.name);
+    element(
+      b,
+      "span",
+      last ? (last.sent ? "自分" : t.name) + "　" + last.text : t.source,
+    );
+    if (current === t) b.setAttribute("aria-current", "true");
+  }
+  if (focused >= 0) list.children[focused]?.focus({ preventScroll: true });
+  $("watch").classList.toggle("reading", !!current && mobileOpen);
+}
 function drawWatch() {
   const list = $("threads"),
     feed = $("feed");
@@ -926,86 +1005,24 @@ function drawWatch() {
     clear();
     return;
   }
-  const threads = [];
-  for (const [id, row] of session?.peers ?? [])
-    if (row.log)
-      threads.push({
-        id,
-        name: row.name,
-        items: row.items,
-        source: "一時接続",
-      });
-  for (const [id, d] of mirrors)
-    if (d.items.length)
-      threads.push({
-        id,
-        name: d.items[0].name,
-        items: d.items,
-        source: d.local ? "新規 DM" : "端末連携",
-      });
-  if (opened) {
-    const groups = new Map();
-    for (const m of opened.messages) {
-      const id = "saved:" + m.name;
-      if (!groups.has(id))
-        groups.set(id, { id, name: m.name, items: [], source: "端末の履歴" });
-      groups.get(id).items.push(m);
-    }
-    for (const t of groups.values()) {
-      t.items.reverse();
-      threads.push(t);
-    }
-  }
   const q = $("filter").value.trim().toLocaleLowerCase();
-  const visible = threads
-    .map((t) => ({
-      ...t,
-      items:
-        !q || t.name.toLocaleLowerCase().includes(q)
-          ? t.items
-          : t.items.filter((x) => x.text.toLocaleLowerCase().includes(q)),
-    }))
-    .filter((t) => !q || t.items.length);
+  const { visible, populated } = watchThreads(
+    session?.peers ?? [],
+    mirrors,
+    opened?.messages,
+    q,
+  );
   const current = visible.find((t) => t.id === selected) ?? visible[0];
-  const focused = list.contains(document.activeElement)
-    ? [...list.children].indexOf(document.activeElement)
-    : -1;
-  list.replaceChildren();
-  $("threadCount").textContent = visible.length;
-  $("watch").classList.toggle("populated", !!threads.length);
-  $("empty").hidden = !!threads.length;
-  $("roomBar").hidden = !current;
-  for (const t of visible) {
-    const b = button(list, "", () => {
-      selected = t.id;
-      mobileOpen = true;
-      drawWatch();
-      $("roomName").focus();
-    });
-    const last = t.items.at(-1);
-    element(b, "time", last ? clockFormat.format(last.at) : "");
-    element(b, "b", t.name);
-    element(
-      b,
-      "span",
-      last ? (last.sent ? "自分" : t.name) + "　" + last.text : t.source,
-    );
-    if (current === t) b.setAttribute("aria-current", "true");
-  }
-  if (focused >= 0) list.children[focused]?.focus({ preventScroll: true });
-  $("watch").classList.toggle("reading", !!current && mobileOpen);
+  drawThreadList(list, visible, populated, current);
   feed.replaceChildren();
   $("threadActions").replaceChildren();
   if (!current) {
     $("roomName").textContent = $("participants").textContent = "";
-    if (threads.length) element(list, "p", "該当する会話はありません。");
+    if (populated) element(list, "p", "該当する会話はありません。");
     return;
   }
-  if (reading !== current.id || prior !== q) {
-    limitRows = 60;
-    reading = current.id;
-    prior = q;
-  }
+  if (!watchPage || watchPage.id !== current.id || watchPage.query !== q)
+    watchPage = { id: current.id, query: q, limit: 60 };
   $("roomName").textContent = current.name;
   $("participants").textContent =
     current.source + " · 自分と相手 · " + current.items.length + " 件";
@@ -1017,14 +1034,17 @@ function drawWatch() {
       removeMirror(current.id);
     });
   }
-  if (current.items.length > limitRows)
+  drawMessages(feed, current.items, watchPage.limit);
+}
+function drawMessages(feed, items, limit) {
+  if (items.length > limit)
     button(feed, "前の発言を表示", () => {
-      limitRows += 60;
+      watchPage.limit += 60;
       drawWatch();
       feed.scrollTop = 0;
     });
   let date;
-  for (const m of current.items.slice(-limitRows)) {
+  for (const m of items.slice(-limit)) {
     const day = new Date(m.at).toLocaleDateString("ja-JP");
     if (day !== date) {
       date = day;
@@ -1088,9 +1108,8 @@ function resumeWatch() {
           for (const packet of x.packets) {
             const item = await d.cipher.open(packet);
             if (!mirrors.has(handle)) break;
-            d.items.push(item);
+            appendLiveItem(d.items, item);
             d.seen = packet.n;
-            if (d.items.length > 500) d.items.shift();
             changed = true;
           }
         } catch {
@@ -1648,169 +1667,167 @@ function handoff(s, p, row, text) {
             ["ChatGPT", "https://chatgpt.com/oauth/client.json"],
             ["Claude", "https://claude.ai/oauth/mcp-oauth-client-metadata"],
           ]) {
-            button(actions, name + " と連携を始める", async () => {
-              const value = exportText.value;
-              if (!allowed(value) || !text.includes(value)) {
-                info.textContent = "共有できる抜粋を確認してください。";
-                return;
-              }
-              close?.();
-              actions.replaceChildren();
-              stage("active");
-              remotePanel.hidden = false;
-              let stopped = false,
-                timer,
-                control;
-              const active = () =>
-                live() &&
-                exportText.isConnected &&
-                exportText.value === value &&
-                !stopped;
-              const stop = async (reason = "cancel") => {
-                if (stopped) return;
-                stopped = true;
-                clearTimeout(timer);
-                window.removeEventListener("pagehide", cancel);
-                actions.replaceChildren();
-                if (reason === "draft") {
-                  remotePanel.hidden = true;
-                  return;
-                }
-                info.textContent = "取消を確認中です。";
-                if (reason !== "denied") {
-                  try {
-                    if (!control) throw Error();
-                    await api("remote", { op: "cancel", control });
-                  } catch {
-                    info.textContent =
-                      "取消を確認できません。再試行するか会話の接続を終了してください。既に共有した情報は回収できません。";
-                    if (control)
-                      button(actions, "取消を再試行", () => {
-                        stopped = false;
-                        return stop();
-                      });
-                    else {
-                      stage("idle");
-                      menu();
-                    }
-                    return;
-                  }
-                }
-                stage("idle");
-                menu();
-                info.textContent = "連携終了。再開には新しい認可が必要です。";
-              };
-              const cancel = () => stop();
-              close = cancel;
-              window.addEventListener("pagehide", cancel);
-              button(actions, "連携を取り消す", cancel);
-              const state = element(actions, "p");
-              async function poll() {
-                if (!active()) return cancel();
-                const x = await api("remote", { op: "status", control });
-                if (!active()) return cancel();
-                if (x.denied) return stop("denied");
-                if (
-                  x.tag &&
-                  !x.confirmed &&
-                  !actions.querySelector(".confirmRequest")
-                ) {
-                  state.textContent =
-                    name +
-                    " の連携の照合番号です。自分で始めた認可画面と見比べてください。他人から届いた認可 URL は使わないでください。外部アカウントの本人性は確認できません。";
-                  const match = element(actions, "div");
-                  match.className = "confirmRequest";
-                  element(match, "strong", x.tag).className = "requestTag";
-                  const confirm = button(
-                    match,
-                    "認可画面との一致を確認",
-                    async () => {
-                      if (!active()) return cancel();
-                      confirm.disabled = true;
-                      try {
-                        await current();
-                        if (!active()) return cancel();
-                        await api("remote", {
-                          op: "confirm",
-                          control,
-                          tag: x.tag,
-                        });
-                        match.remove();
-                        state.textContent =
-                          "自分で開いた認可画面で許可して戻ってください。";
-                      } catch {
-                        cancel();
-                      }
-                    },
-                  );
-                }
-                if (x.draft) {
-                  stop("draft");
-                  reply.value = x.draft;
-                  reply.oninput();
-                  stage("draft");
-                  info.textContent =
-                    "返信案が届きました。本人が宛先と内容を確認してください。";
-                  return;
-                }
-                if (
-                  x.connected &&
-                  !actions.querySelector(".share") &&
-                  !x.read
-                ) {
-                  state.textContent =
-                    name +
-                    " の認可済み。宛先 " +
-                    p.name +
-                    " からの抜粋を確認してください。";
-                  const send = button(
-                    actions,
-                    "平文で扱うことに同意してこの抜粋だけを共有",
-                    async () => {
-                      if (!active()) return cancel();
-                      send.disabled = true;
-                      try {
-                        await current();
-                        if (!active()) return cancel();
-                        await api("remote", { op: "share", control, value });
-                        state.textContent = "外部 AI の読み取り待ち";
-                      } catch {
-                        cancel();
-                      }
-                    },
-                  );
-                  send.classList.add("share");
-                }
-                if (x.read) state.textContent = "返信案待ちです。";
-                timer = setTimeout(() => poll().catch(cancel), 1500);
-              }
-              try {
-                ({ control } = await api("remote", {
-                  op: "begin",
-                  client,
-                  ...s.auth,
-                  id: p.id,
-                }));
-                if (!active()) {
-                  stopped = false;
-                  return cancel();
-                }
-                state.textContent =
-                  "同じブラウザの " +
-                  name +
-                  " で接続先 " +
-                  location.origin +
-                  "/mcp を追加してください。自分で開始した認可画面だけで許可し、ここに戻ります。まだ本文は共有されていません。";
-                await poll();
-              } catch {
-                cancel();
-              }
-            });
+            button(actions, name + " と連携を始める", () =>
+              startRemote(name, client, actions, menu),
+            );
           }
         };
         menu();
       })
       .catch(() => {});
+    async function startRemote(name, client, actions, menu) {
+      const value = exportText.value;
+      if (!allowed(value) || !text.includes(value)) {
+        info.textContent = "共有できる抜粋を確認してください。";
+        return;
+      }
+      close?.();
+      actions.replaceChildren();
+      stage("active");
+      remotePanel.hidden = false;
+      let stopped = false,
+        timer,
+        control;
+      const active = () =>
+        live() &&
+        exportText.isConnected &&
+        exportText.value === value &&
+        !stopped;
+      const stop = async (reason = "cancel") => {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(timer);
+        window.removeEventListener("pagehide", cancel);
+        actions.replaceChildren();
+        if (reason === "draft") {
+          remotePanel.hidden = true;
+          return;
+        }
+        info.textContent = "取消を確認中です。";
+        if (reason !== "denied") {
+          try {
+            if (!control) throw Error();
+            await api("remote", { op: "cancel", control });
+          } catch {
+            info.textContent =
+              "取消を確認できません。再試行するか会話の接続を終了してください。既に共有した情報は回収できません。";
+            if (control)
+              button(actions, "取消を再試行", () => {
+                stopped = false;
+                return stop();
+              });
+            else {
+              stage("idle");
+              menu();
+            }
+            return;
+          }
+        }
+        stage("idle");
+        menu();
+        info.textContent = "連携終了。再開には新しい認可が必要です。";
+      };
+      const cancel = () => stop();
+      close = cancel;
+      window.addEventListener("pagehide", cancel);
+      button(actions, "連携を取り消す", cancel);
+      const state = element(actions, "p");
+
+      // Both user decisions require the original excerpt and a fresh peer check.
+      function remoteDecision(parent, label, op, fields, done) {
+        const action = button(parent, label, async () => {
+          if (!active()) return cancel();
+          action.disabled = true;
+          try {
+            await current();
+            if (!active()) return cancel();
+            await api("remote", { op, control, ...fields });
+            done();
+          } catch {
+            cancel();
+          }
+        });
+        return action;
+      }
+      async function poll() {
+        if (!active()) return cancel();
+        const x = await api("remote", { op: "status", control });
+        if (!active()) return cancel();
+        if (x.denied) return stop("denied");
+        if (
+          x.tag &&
+          !x.confirmed &&
+          !actions.querySelector(".confirmRequest")
+        ) {
+          state.textContent =
+            name +
+            " の連携の照合番号です。自分で始めた認可画面と見比べてください。他人から届いた認可 URL は使わないでください。外部アカウントの本人性は確認できません。";
+          const match = element(actions, "div");
+          match.className = "confirmRequest";
+          element(match, "strong", x.tag).className = "requestTag";
+          remoteDecision(
+            match,
+            "認可画面との一致を確認",
+            "confirm",
+            { tag: x.tag },
+            () => {
+              match.remove();
+              state.textContent =
+                "自分で開いた認可画面で許可して戻ってください。";
+            },
+          );
+        }
+        if (x.draft) {
+          stop("draft");
+          reply.value = x.draft;
+          reply.oninput();
+          stage("draft");
+          info.textContent =
+            "返信案が届きました。本人が宛先と内容を確認してください。";
+          return;
+        }
+        if (x.connected && !actions.querySelector(".share") && !x.read) {
+          state.textContent =
+            name +
+            " の認可済み。宛先 " +
+            p.name +
+            " からの抜粋を確認してください。";
+          const send = remoteDecision(
+            actions,
+            "平文で扱うことに同意してこの抜粋だけを共有",
+            "share",
+            { value },
+            () => {
+              state.textContent = "外部 AI の読み取り待ち";
+            },
+          );
+          send.classList.add("share");
+        }
+        if (x.read) state.textContent = "返信案待ちです。";
+        timer = setTimeout(() => poll().catch(cancel), 1500);
+      }
+      try {
+        ({ control } = await api("remote", {
+          op: "begin",
+          client,
+          ...s.auth,
+          id: p.id,
+        }));
+        if (!active()) {
+          stopped = false;
+          return cancel();
+        }
+        state.textContent =
+          "同じブラウザの " +
+          name +
+          " で接続先 " +
+          location.origin +
+          "/mcp を追加してください。自分で開始した認可画面だけで許可し、ここに戻ります。まだ本文は共有されていません。";
+        await poll();
+      } catch {
+        cancel();
+      }
+    }
     let sending = false;
     panel.append(reply.parentElement, review);
     const preview = button(panel, "返信を確認", async () => {
