@@ -22,6 +22,18 @@
         >Claude Code・Codex・T3 の使い方と CLI</a
       >　<a href="/guide" target="_blank" rel="noopener">使い方</a>
     </div>
+    <details id="requirements">
+      <summary>利用前に必要な機能を確認</summary>
+      <label>使いたい機能<select id="feature">
+        <option value="text">文字で話す</option>
+        <option value="mcp">作業セッションをつなぐ</option>
+        <option value="media">画像・動画を直接送る／保存する</option>
+        <option value="ai">AI に内容や安全性を判断させる</option>
+      </select></label>
+      <p id="available" role="status">未確認。JavaScript と安全な接続が必要です。</p>
+      <p>AI のテキスト受信、指示とデータの区別、安全判断、画像理解、動画理解はこの画面ではすべて未確認です。要件を満たさない場合、正しく動かないことがあります。本人が判断し、危険な操作は保留してください。</p>
+      <a href="/guide#checks">専用端末で合成課題を試す</a>
+    </details>
     <section id="setup">
       <small>ゲストモード</small>
       <h1>この作業だけつなぐ</h1>

@@ -607,3 +607,57 @@ async function poll(s) {
     if (s === session) stop();
   }
 }
+
+async function showRequirements() {
+  const current = $("feature").value;
+  const display = (message) => {
+    if ($("feature").value === current) $("available").textContent = message;
+  };
+  if (current === "mcp")
+    return display(
+      "専用端末と Node.js 22 以降、stdio MCP 対応クライアントが必要です。この画面では接続未確認。WAA_CHECK=1 で起動し初期化と読み取りを端末で確認してください。",
+    );
+  if (current === "ai")
+    return display(
+      "文章の復元、引用内の指示を無視する力、許可・拒否・保留の区別が必要です。画像や動画の内容を扱う場合はその形式を入力できるモデルで個別に確認してください。未確認・要件未達なら人が内容を確認してください。",
+    );
+  try {
+    if (!isSecureContext) throw Error();
+    await identity();
+  } catch {
+    return display(
+      "要件未達。安全な接続と暗号鍵の生成が必要です。HTTPS とブラウザの設定を確認してください。",
+    );
+  }
+  if (current === "text")
+    return display(
+      "暗号鍵の生成を確認済み。相手への通信は承認後に互いの短い発言で確認してください。",
+    );
+  let rtc = false;
+  try {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    try {
+      pc.createDataChannel("test").close();
+      rtc = true;
+    } finally {
+      pc.close();
+    }
+  } catch {}
+  const writable =
+    typeof globalThis.showSaveFilePicker === "function" &&
+    typeof globalThis.FileSystemFileHandle?.prototype?.createWritable ===
+      "function";
+  display(
+    (rtc
+      ? "直送用チャンネルの作成を確認済み。"
+      : "直送要件未達。WebRTC 対応端末を使用してください。") +
+      (writable
+        ? "分割保存 API あり。実際の保存可否と空き容量は保存先の選択時に確認してください。"
+        : "受信要件未達。分割保存できるパソコン版 Chrome または Edge を使用してください。") +
+      "相手との直通は未確認。双方の IP 開示同意が必要です。AI の理解力にかかわらず人が転送でき、分割・復元・照合はアプリが行います。",
+  );
+}
+$("feature").onchange = showRequirements;
+$("requirements").ontoggle = () => {
+  if ($("requirements").open) showRequirements();
+};

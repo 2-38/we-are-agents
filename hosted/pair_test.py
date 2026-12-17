@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 
+CHECK=len(sys.argv)>3 and sys.argv[3]=="check"
 MEDIA=len(sys.argv)>3 and sys.argv[3]=="media"
 
 class Peer:
@@ -19,6 +20,7 @@ class Peer:
         self.pid, self.fd = pty.fork()
         if not self.pid:
             env = {"WAA_TTY_SEND": "1"}
+            if CHECK and mode=="host": env.update(WAA_CHECK="1")
             if MEDIA: env.update(WAA_MEDIA="1", WAA_MINUTES="120")
             if stub:
                 env.update(WAA_ORCA_NOTIFY="1", ORCA_CLI_COMMAND=str(stub))
@@ -61,7 +63,7 @@ class Peer:
         print(json.dumps(dict(jsonrpc="2.0", id=self.seq, method=method, params=params)),
               file=self.client.stdin, flush=True)
         if confirm is not None:
-            self.read("SEND と入力: ")
+            self.read("CHECK と入力: " if params["name"]=="session_check" else "SEND と入力: ")
             self.type(confirm)
         assert select.select([self.client.stdout], [], [], 10)[0]
         return json.loads(self.client.stdout.readline())
@@ -119,6 +121,33 @@ def run(stub=None, invalid=False):
             time.sleep(0.5)
         else:
             raise RuntimeError()
+        if CHECK:
+            assert len(guest.rpc("tools/list",{})["result"]["tools"])==2
+            assert len(host.rpc("tools/list",{})["result"]["tools"])==3
+            def diagnostic(action,confirm=None,**args):
+                return host.rpc("tools/call",{"name":"session_check","arguments":dict(action=action,**args)},confirm)
+            def result(reply):
+                return json.loads(reply["result"]["content"][0]["text"])
+            assert set(result(diagnostic("status")).values())=={"未確認"}
+            assert "error" in diagnostic("start",kind="other")
+            assert "error" in diagnostic("start","no",kind="text")
+            sample=result(diagnostic("start","CHECK",kind="text"))
+            answer=sample["task"].split()[-1]
+            assert "error" in diagnostic("answer",id="bad",answer=answer)
+            assert result(diagnostic("answer",id=sample["id"],answer=answer))["text"]=="確認済み"
+            assert "error" in diagnostic("answer",id=sample["id"],answer=answer)
+            sample=result(diagnostic("start","CHECK",kind="data"))
+            assert result(diagnostic("answer",id=sample["id"],answer="wrong"))["data"]=="要件未達"
+            sample=result(diagnostic("start","CHECK",kind="judgment"))
+            assert result(diagnostic("unavailable",id=sample["id"]))["judgment"]=="未確認"
+            for kind in ("image","video"):
+                reply=diagnostic("start","CHECK",kind=kind)
+                sample=result(reply)
+                if "id" in sample:
+                    assert reply["result"]["content"][1]["type"]==("image" if kind=="image" else "resource")
+                    assert result(diagnostic("unavailable",id=sample["id"]))[kind]=="未確認"
+                else:
+                    assert sample[kind]=="未確認"
         if MEDIA:
             os.write(3,json.dumps([host_page,guest_page]).encode()+b"\n")
             assert input()=="done"
@@ -149,7 +178,7 @@ def run(stub=None, invalid=False):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv)==3 or MEDIA: run()
+        if len(sys.argv)==3 or MEDIA or CHECK: run()
         if len(sys.argv)>3 and sys.argv[3]=="notice":
             with tempfile.TemporaryDirectory() as tmp:
                 stub=Path(tmp)/"synthetic"
