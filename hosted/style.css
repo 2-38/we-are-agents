@@ -490,3 +490,20 @@ body:has(#watch.reading:not([hidden]))>header,#watch.populated.reading aside,#wa
 #watch.populated aside:has(#threads:empty){display:flex}
 #watch.populated aside:has(#threads:empty) #threads{display:block}
 #roomName:focus-visible{outline:0;text-decoration:underline 2px var(--own);text-underline-offset:4px}
+
+#keys > div {
+  border-top: 1px solid #e4e4e7;
+  padding: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+#keys button {
+  display: block;
+}
+#account button:disabled,
+#peers button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+#peers p[role="status"]:empty {
+  display: none;
+}

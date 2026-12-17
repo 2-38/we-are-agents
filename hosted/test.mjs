@@ -112,10 +112,27 @@ test("isolated hosted service", async (t) => {
   await page.click("#login");
   await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
+  await page.focus("#add");
+  await page.keyboard.press("Enter");
+  await page.getByText("追加を取り消す").click();
+  assert.equal(await page.locator("#keys div").count(), 1);
+  await page.click("#add");
+  await page.waitForSelector("#backup button");
   await cdp.send("WebAuthn.removeVirtualAuthenticator", first);
   await auth();
-  await page.click("#add");
+  await page.getByText("予備のパスキーを作成").click();
   await page.waitForSelector("#keys button");
+  await page.setViewportSize({ width: 320, height: 760 });
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  assert.equal(
+    await page.locator("#keys div").filter({ hasText: "今回使用" }).count(),
+    1,
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.click('nav a[href="#account"]');
   await page.click("#logout");
   await page.click("#login");
@@ -188,9 +205,30 @@ test("isolated hosted service", async (t) => {
   await guest.fill("textarea", "こんにちは");
   await guest.getByText("送信", { exact: true }).click();
   await page.getByText("こんにちは").waitFor();
+  const send = page.getByRole("button", { name: "送信", exact: true });
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  let sent = 0;
+  await page.route("**/api/send", async (route) => {
+    sent++;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
   await page.fill("textarea", "受信しました");
-  await page.getByText("送信", { exact: true }).click();
+  await send.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
   await guest.getByText("受信しました").waitFor();
+  assert.ok(await send.isDisabled());
+  await page.fill("textarea", "次の下書き");
+  release();
+  await page.getByText(/相手の受信は未確認/).waitFor();
+  assert.equal(await page.inputValue("textarea"), "次の下書き");
+  assert.equal(sent, 1);
+  await page.unroute("**/api/send");
   await guest.click('nav a[href="#watch"]');
   assert.equal(await guest.locator("#feed strong").count(), 2);
   await guest.locator("#threads button").first().click();
@@ -199,7 +237,51 @@ test("isolated hosted service", async (t) => {
   assert.equal(await guest.locator("#feed strong").count(), 1);
   await guest.click("#activeLink");
   assert.equal(await page.inputValue("#link"), "");
+  // Relay accepts once. Lose the entire response, including on a duplicate click.
+  const attempts = [];
+  await page.route("**/api/send", async (route) => {
+    attempts.push(
+      (await route.fetch()).status(),
+      (await route.fetch()).status(),
+    );
+    await route.abort();
+  });
+  await send.click();
+  await page.getByText(/送信結果が不明/).waitFor();
+  assert.ok(await send.isDisabled());
+  assert.equal(await page.inputValue("textarea"), "次の下書き");
+  assert.deepEqual(attempts, [200, 400]);
+  await guest.locator('[role="log"]').getByText("次の下書き").waitFor();
+  assert.equal(
+    await page.locator('[role="log"]').getByText("次の下書き").count(),
+    0,
+  );
+  await page.getByText("相手に確認したので送信を再開").click();
+  assert.ok(await send.isEnabled());
+  assert.equal(attempts.length, 2);
+  await page.unroute("**/api/send");
+  // A late relay acknowledgement cannot become a sent item after termination.
+  let finish;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  await page.route("**/api/send", async (route) => {
+    const response = await route.fetch();
+    await pending;
+    await route.fulfill({ response });
+  });
+  await page.fill("textarea", "終了前の発言");
+  await send.click();
+  await guest.locator('[role="log"]').getByText("終了前の発言").waitFor();
   await page.click("#end");
+  await page
+    .locator("#waiting")
+    .filter({ hasText: "送信結果が不明" })
+    .waitFor();
+  const ack = page.waitForResponse("**/api/send");
+  finish();
+  await ack;
+  await page.unroute("**/api/send");
   await guest.getByText("最初に戻る").waitFor();
   await verifyVault(page, guest, code);
   await guest.click('nav a[href="#account"]');

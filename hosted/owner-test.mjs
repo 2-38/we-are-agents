@@ -16,7 +16,7 @@ test(
   { timeout: 60000 },
   async (t) => {
     const clock =
-      "let offset=0;const real=Date.now;Date.now=()=>real()+offset;process.on('message',ms=>{offset+=ms;process.send(true)})";
+      "let offset=0,frozen;const real=Date.now;Date.now=()=>(frozen??real())+offset;process.on('message',ms=>{if(ms==='freeze') frozen=real();else offset+=ms;process.send(true)})";
     const server = spawn(
       process.execPath,
       [
@@ -377,5 +377,146 @@ test(
     await advance(8 * 3600000);
     await reject(a, "poll", last);
     await reject(a, "create", data);
+    await advance("freeze");
+    await keyRaces(browser, allow, reject, anon, data, advance);
   },
 );
+
+// Same cookie, independent virtual authenticators. A second login also holds a device.
+async function keyRaces(browser, allow, reject, anon, data, advance) {
+  const context = await browser.newContext();
+  const tab = async () => {
+    const p = await context.newPage();
+    p.setDefaultTimeout(6000);
+    await p.goto(origin);
+    return p;
+  };
+  const a = await tab(),
+    key = await register(a),
+    b = await tab(),
+    c = await tab();
+  await authenticator(b);
+  await authenticator(c);
+  const {
+    login,
+    keys: [first],
+  } = await allow(a, "me", {});
+  const begin = (page, mode, ref) => allow(page, "begin", { login, mode, ref });
+  const sign = async (page, { id, options }, create = false) => {
+    await page.bringToFront();
+    options.timeout = 4000;
+    return {
+      login,
+      id,
+      response: await page.evaluate(
+        ({ options, create }) =>
+          SimpleWebAuthnBrowser[
+            create ? "startRegistration" : "startAuthentication"
+          ]({ optionsJSON: options }),
+        { options, create },
+      ),
+    };
+  };
+  await reject(a, "begin", { login, mode: "add" });
+  await reject(a, "begin", { login, mode: "remove", ref: first.id });
+  await reject(a, "begin", { login: "stale", mode: "backup" });
+  const backup = async () =>
+    allow(a, "finish", await sign(a, await begin(a, "backup")));
+  const cancelled = await backup();
+  await allow(a, "cancelbackup", { login, id: cancelled.id });
+  await reject(a, "finish", { login, id: cancelled.id });
+  const addition = await backup();
+  assert.ok(addition.options.excludeCredentials.some((k) => k.id === first.id));
+  const packet = await sign(b, addition, true);
+  await allow(b, "finish", packet);
+  await reject(b, "finish", packet);
+  const { keys } = await allow(a, "me", {});
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0].created, keys[1].created);
+  assert.equal(new Set(keys.map((k) => k.mark)).size, 2);
+  const other = keys.find((k) => !k.current);
+  await reject(a, "remove", { login, id: other.id });
+  await reject(a, "begin", { login, mode: "remove", ref: "unknown" });
+  const wrongTarget = await begin(a, "remove", first.id);
+  // A client cannot override the server's list by requesting the lost key.
+  wrongTarget.options.allowCredentials = [{ type: "public-key", id: first.id }];
+  await reject(a, "finish", await sign(a, wrongTarget));
+  const delayed = await sign(c, await backup(), true);
+  const second = await browser.newPage();
+  second.setDefaultTimeout(6000);
+  await second.goto(origin);
+  const copy = await authenticator(second);
+  const { credentials } = await key.cdp.send("WebAuthn.getCredentials", {
+    authenticatorId: key.authenticatorId,
+  });
+  await copy.cdp.send("WebAuthn.addCredential", {
+    authenticatorId: copy.authenticatorId,
+    credential: credentials[0],
+  });
+  await second.click("#login");
+  await second.waitForSelector("#watch");
+  const device = await issue(second, "create", true);
+  const connection = await allow(anon, "create", { ...data, device });
+  // Advance the original counter past the copy's successful login.
+  await sign(a, await begin(a, "backup"));
+  const remove = async (page, target) => {
+    const challenge = await begin(page, "remove", target.id);
+    assert.ok(
+      challenge.options.allowCredentials.length === 1 &&
+        challenge.options.allowCredentials[0].id !== target.id,
+    );
+    return sign(page, challenge);
+  };
+  const left = await remove(a, other),
+    right = await remove(b, first);
+  const results = await Promise.all(
+    [
+      [a, left],
+      [b, right],
+    ].map(async ([page, data]) =>
+      (
+        await page.request.post(origin + "/api/finish", {
+          headers: { Origin: origin },
+          data,
+        })
+      ).status(),
+    ),
+  );
+  assert.deepEqual(results.slice().sort(), [200, 400]);
+  await reject(c, "finish", delayed);
+  await reject(second, "permissions", {});
+  await reject(anon, "poll", { ...connection, device });
+  const survivor = results[0] === 200 ? a : b;
+  const removed = survivor === a ? b : a;
+  const stale = await sign(
+    removed,
+    await allow(removed, "begin", { mode: "login" }),
+  );
+  delete stale.login;
+  await reject(removed, "finish", stale);
+  const valid = await sign(
+    survivor,
+    await allow(survivor, "begin", { mode: "login" }),
+  );
+  delete valid.login;
+  await allow(survivor, "finish", valid);
+  const me = await allow(survivor, "me", {});
+  assert.ok(
+    me.keys.length === 1 &&
+      me.keys[0].current &&
+      me.keys[0].id === valid.response.id,
+  );
+  await reject(survivor, "begin", {
+    login: me.login,
+    mode: "remove",
+    ref: me.keys[0].id,
+  });
+  const expired = await sign(
+    survivor,
+    await allow(survivor, "begin", { mode: "backup", login: me.login }),
+  );
+  await advance(121000);
+  await reject(survivor, "finish", { ...expired, login: me.login });
+  await context.close();
+  await second.close();
+}

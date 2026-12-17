@@ -97,12 +97,13 @@ function logoutAll(owner) {
   for (const [key, s] of sessions) if (s.owner === owner) sessions.delete(key);
   dispatch.invalidate();
 }
-function login(res, owner) {
+function login(res, owner, credential) {
   check(sessions.size < 5000);
   const secret = token();
   sessions.set(hash(secret), {
     id: hash(secret),
     ref: token(),
+    credential,
     owner,
     end: now() + 8 * 3600000,
     auth: now(),
@@ -120,7 +121,23 @@ function fresh(s) {
   check(s && s.auth + 5 * minute > now());
 }
 const list = (owner) =>
-  sql("select id,created from keys where owner=? order by created").all(owner);
+  sql("select id,created from keys where owner=? order by created,id").all(
+    owner,
+  );
+function registrationOptions(user, display) {
+  return generateRegistrationOptions({
+    rpID,
+    rpName: "We Are Agents",
+    userID: Buffer.from(user),
+    userName: display + " · " + user.slice(0, 8),
+    userDisplayName: display,
+    authenticatorSelection: {
+      residentKey: "required",
+      userVerification: "required",
+    },
+    excludeCredentials: list(user),
+  });
+}
 async function api(action, b, req, res, ip) {
   if (
     process.env.WAA_DRAIN_FILE &&
@@ -147,7 +164,11 @@ async function api(action, b, req, res, ip) {
     return s
       ? {
           name: sql("select name from users where id=?").get(owner).name,
-          keys: list(owner),
+          keys: list(owner).map((k) => ({
+            ...k,
+            current: k.id === s.credential,
+            mark: hash("key-mark:" + owner + ":" + k.id).slice(0, 10),
+          })),
           login: s.id,
           remaining: s.end - now(),
           archiveScope: hash("archive:" + owner),
@@ -179,67 +200,73 @@ async function api(action, b, req, res, ip) {
     if (sessions.delete(sid)) dispatch.invalidate();
     return {};
   }
-  if (action === "remove") {
-    fresh(s);
+  if (action === "cancelbackup") {
+    const p = pending.get(b.id);
     check(
-      list(owner).length > 1 &&
-        sql("delete from keys where id=? and owner=?").run(b.id, owner).changes,
+      s &&
+        b.login === sid &&
+        p?.sid === sid &&
+        ["backup", "add"].includes(p.mode),
     );
-    logoutAll(owner);
-    audit(action, owner);
+    pending.delete(b.id);
     return {};
   }
   if (action === "begin") {
     limit("auth" + ip, 20);
     const mode = b.mode;
     check(
-      ["add", "register", "login", "delete", "logoutall", "lost"].includes(
-        mode,
-      ) && pending.size < 2000,
+      [
+        "backup",
+        "remove",
+        "register",
+        "login",
+        "delete",
+        "logoutall",
+        "lost",
+      ].includes(mode) && pending.size < 2000,
     );
-    if (mode === "add") fresh(s);
-    const confirming = ["delete", "logoutall", "lost"].includes(mode);
+    const managing = mode === "backup" || mode === "remove";
+    const keys = managing ? list(owner ?? "") : [];
+    if (managing) {
+      check(s && b.login === sid);
+      if (mode === "backup") check(keys.length < 8);
+      else check(keys.length > 1 && keys.some((k) => k.id === b.ref));
+    }
+    const confirming =
+      managing || ["delete", "logoutall", "lost"].includes(mode);
     const target =
-      mode === "lost"
-        ? [...sessions.values()].find(
-            (x) =>
-              x.ref === b.ref && x !== s && x.owner === owner && x.end > now(),
-          )
-        : null;
+      mode === "remove"
+        ? b.ref
+        : mode === "lost"
+          ? [...sessions.values()].find(
+              (x) =>
+                x.ref === b.ref &&
+                x !== s &&
+                x.owner === owner &&
+                x.end > now(),
+            )
+          : null;
     if (mode === "lost") check(target);
     if (confirming) check(s);
-    const user = mode === "add" || confirming ? owner : token();
-    const display =
-      mode === "login" || confirming
-        ? null
-        : mode === "add"
-          ? sql("select name from users where id=?").get(owner).name
-          : name(b.name);
+    const user = confirming ? owner : token();
+    const display = mode === "login" || confirming ? null : name(b.name);
     const options =
       mode === "login" || confirming
         ? await generateAuthenticationOptions({
             allowCredentials: confirming
-              ? list(owner).map(({ id }) => ({ id }))
+              ? list(owner)
+                  .filter((k) => mode !== "remove" || k.id !== target)
+                  .map(({ id }) => ({ id }))
               : undefined,
             rpID,
             userVerification: "required",
           })
-        : await generateRegistrationOptions({
-            rpID,
-            rpName: "We Are Agents",
-            userID: Buffer.from(user),
-            userName: display + " · " + user.slice(0, 8),
-            userDisplayName: display,
-            authenticatorSelection: {
-              residentKey: "required",
-              userVerification: "required",
-            },
-            excludeCredentials: list(user),
-          });
+        : await registrationOptions(user, display);
     const id = token();
     pending.set(id, {
       mode,
       confirming,
+      keySet: managing ? JSON.stringify(keys) : null,
       target,
       user,
       display,
@@ -253,6 +280,17 @@ async function api(action, b, req, res, ip) {
     const p = pending.get(b.id);
     pending.delete(b.id);
     check(p && p.sid === sid && p.end > now());
+    const checkKeys = () =>
+      check(
+        s &&
+          b.login === sid &&
+          sessions.get(sid) === s &&
+          s.end > now() &&
+          p.end > now() &&
+          p.user === owner &&
+          JSON.stringify(list(owner)) === p.keySet,
+      );
+    if (p.keySet) checkKeys();
     const args = {
       response: b.response,
       expectedChallenge: p.challenge,
@@ -265,6 +303,8 @@ async function api(action, b, req, res, ip) {
       const k = sql("select * from keys where id=?").get(b.response.id);
       check(
         k &&
+          (!p.confirming || k.owner === p.user) &&
+          (p.mode !== "remove" || k.id !== p.target) &&
           (b.response.response.userHandle ===
             Buffer.from(k.owner).toString("base64url") ||
             (p.confirming && !b.response.response.userHandle)),
@@ -273,6 +313,7 @@ async function api(action, b, req, res, ip) {
         ...args,
         credential: { id: k.id, publicKey: k.pub, counter: k.counter },
       });
+      if (p.keySet) checkKeys();
       check(
         v.verified &&
           sql("update keys set counter=? where id=? and counter=?").run(
@@ -290,6 +331,42 @@ async function api(action, b, req, res, ip) {
             owner === p.user &&
             owner === user,
         );
+        if (p.mode === "backup") {
+          const options = await registrationOptions(
+            owner,
+            sql("select name from users where id=?").get(owner).name,
+          );
+          checkKeys();
+          check(pending.size < 2000);
+          const id = token();
+          // Reuse the original deadline. This assertion authorizes one creation only.
+          pending.set(id, {
+            ...p,
+            mode: "add",
+            confirming: false,
+            challenge: options.challenge,
+          });
+          return { retained: true, id, options };
+        }
+        if (p.mode === "remove") {
+          check(list(owner).length > 1);
+          db.exec("begin");
+          try {
+            check(
+              sql("delete from keys where id=? and owner=?").run(
+                p.target,
+                owner,
+              ).changes === 1,
+            );
+            audit("remove", owner);
+            db.exec("commit");
+          } catch (e) {
+            db.exec("rollback");
+            throw e;
+          }
+          logoutAll(owner);
+          return {};
+        }
         if (p.mode === "logoutall") {
           logoutAll(owner);
           audit(p.mode, owner);
@@ -325,10 +402,8 @@ async function api(action, b, req, res, ip) {
       check(v.verified);
       const c = v.registrationInfo.credential;
       if (p.mode === "add") {
-        fresh(s);
-        check(
-          s.owner === user && sessions.get(sid) === s && list(user).length < 8,
-        );
+        checkKeys();
+        check(list(user).length < 8);
       } else check(sql("select count(*) n from users").get().n < 20000);
       db.exec("begin");
       try {
@@ -341,14 +416,16 @@ async function api(action, b, req, res, ip) {
           c.counter,
           now(),
         );
+        if (p.mode === "add") audit("add", user);
         db.exec("commit");
       } catch (e) {
         db.exec("rollback");
         throw e;
       }
     }
+    if (p.mode === "add") return { retained: true };
     if (sessions.delete(sid)) dispatch.invalidate();
-    login(res, user);
+    login(res, user, b.response.id);
     audit(p.mode, user);
     return {};
   }

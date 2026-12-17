@@ -22,6 +22,7 @@ async function api(action, body = {}) {
     signal: [
       "me",
       "watch",
+      "send",
       "permissions",
       "terminate",
       "unwatch",
@@ -37,7 +38,7 @@ async function api(action, body = {}) {
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
   const value = await r.json();
-  if (["finish", "remove", "logout"].includes(action) && !value.retained) {
+  if (["finish", "logout"].includes(action) && !value.retained) {
     accountChanges?.postMessage("changed");
     clearAccount();
   } else if (started !== generation) throw Error();
@@ -250,6 +251,7 @@ function clearDevices() {
   drawWatch();
 }
 function clearAccount() {
+  resetKeys();
   generation++;
   awaitingLogin = false;
   needsRedraw = false;
@@ -349,24 +351,114 @@ async function refresh() {
     await showBots();
     await showContacts();
   }
-  for (const k of me.keys || []) {
-    const row = document.createElement("div");
-    row.textContent =
-      new Date(k.created).toLocaleString("ja-JP", { hour12: false }) +
-      " · " +
-      k.id.slice(0, 8) +
-      " ";
-    if (me.keys.length > 1)
-      button(row, "失効", async () => {
-        if (confirm("このパスキーを失効しますか？")) {
-          await api("remove", { id: k.id });
-          await refresh();
-        }
-      });
-    $("keys").append(row);
+  if (login && me.login === login) drawKeys(me.keys);
+}
+let keyOperation;
+function resetKeys() {
+  const prior = keyOperation;
+  keyOperation = null;
+  $("backup").replaceChildren();
+  $("keyStatus").textContent = "";
+  $("add").disabled = $("keys").childElementCount >= 8;
+  if (prior?.id && prior.login === login)
+    api("cancelbackup", { id: prior.id }).catch(() => {});
+}
+function drawKeys(keys) {
+  $("keys").replaceChildren();
+  $("add").disabled = !!keyOperation || keys.length >= 8;
+  for (const k of keys) {
+    const label =
+      "パスキー " +
+      k.mark +
+      (k.current ? "（今回使用）" : "") +
+      " · 登録 " +
+      new Date(k.created).toLocaleString("ja-JP", { hour12: false });
+    const row = element($("keys"), "div", label + " ");
+    if (keys.length > 1)
+      button(row, "本人確認して失効", () => manageKey(k.id, label));
+  }
+  if (keys.length === 8) element($("keys"), "p", "登録上限の8本です。");
+}
+async function manageKey(ref, label) {
+  if (keyOperation || !login || panel !== "account") return;
+  if (
+    ref &&
+    !confirm(
+      label +
+        " を失効しますか？ 残すパスキーで本人確認すると全端末のログインと接続が終了します。",
+    )
+  )
+    return;
+  const op = (keyOperation = { login });
+  const active = () =>
+    keyOperation === op && op.login === login && panel === "account";
+  $("add").disabled = true;
+  const status = $("keyStatus");
+  status.textContent = ref
+    ? "残すパスキーを選んでください。"
+    : "今のパスキーを選んでください。";
+  const failed = () => {
+    if (!active()) return;
+    resetKeys();
+    status.textContent =
+      "操作の完了を確認できません。画面を再読み込みして登録状況を確認してください。";
+  };
+  try {
+    const { id, options } = await api("begin", {
+      mode: ref ? "remove" : "backup",
+      ref,
+    });
+    if (!active()) return;
+    const response = await SimpleWebAuthnBrowser.startAuthentication({
+      optionsJSON: options,
+    });
+    if (!active()) return;
+    const next = await api("finish", { id, response });
+    if (ref) {
+      await refresh();
+      if (!login)
+        $("notice").textContent =
+          "パスキーを失効し、全端末からログアウトしました。残したキーでログインしてください。";
+      return;
+    }
+    if (!active()) return;
+    op.id = next.id;
+    status.textContent =
+      "本人確認の開始から2分以内に、今のキーとは別の保存先を選んでください。";
+    button($("backup"), "予備のパスキーを作成", async () => {
+      if (!active() || op.busy) return;
+      op.busy = true;
+      $("backup").replaceChildren();
+      try {
+        const response = await SimpleWebAuthnBrowser.startRegistration({
+          optionsJSON: next.options,
+        });
+        if (!active()) return;
+        await api("finish", { id: next.id, response });
+        op.id = null;
+        const me = await api("me");
+        if (!active() || me.login !== login) return;
+        resetKeys();
+        drawKeys(me.keys);
+        status.textContent =
+          "予備を追加しました。別の端末でログインを試してください。";
+        $("add").focus();
+      } catch {
+        failed();
+      }
+    }).focus();
+    button($("backup"), "追加を取り消す", () => {
+      if (!active() || op.busy) return;
+      resetKeys();
+      status.textContent = "追加を取り消しました。";
+      $("add").focus();
+    });
+  } catch {
+    failed();
   }
 }
-for (const mode of ["register", "login", "add", "delete"])
+$("add").onclick = run(() => manageKey());
+for (const mode of ["register", "login", "delete"])
   $(mode).onclick = run(async () => {
     if (
       mode === "delete" &&
@@ -385,10 +477,10 @@ for (const mode of ["register", "login", "add", "delete"])
         : SimpleWebAuthnBrowser.startRegistration;
     const response = await start({ optionsJSON: options });
     await api("finish", { id, response });
-    if (mode === "add") panel = "account";
     await refresh();
   });
 $("logout").onclick = run(async () => {
+  if (session) stop();
   await api("logout");
   await refresh();
 });
@@ -503,7 +595,10 @@ function navigate(target) {
   if (panel !== "watch") $("pasteInvite").value = "";
   if (panel !== "devices") clearCode();
   else if (login) run(permissions)();
-  if (panel !== "account") $("code").textContent = "";
+  if (panel !== "account") {
+    resetKeys();
+    $("code").textContent = "";
+  }
   drawWatch();
 }
 document.addEventListener("click", (e) => {
@@ -982,6 +1077,9 @@ function hideInvite() {
   $("qr").removeAttribute("src");
 }
 function stop() {
+  const unresolved = Array.from(session?.peers.values() ?? []).some(
+    (row) => row.unresolved,
+  );
   for (const row of session?.peers.values() ?? []) row.media?.close();
   session = null;
   $("activeLink").hidden = true;
@@ -992,7 +1090,10 @@ function stop() {
   hideInvite();
   $("until").textContent = "接続終了";
   $("waiting").textContent =
-    "接続が終了しました。再接続には新しい招待が必要です。";
+    "接続が終了しました。再接続には新しい招待が必要です。" +
+    (unresolved
+      ? " 送信結果が不明な発言があります。再送する前に相手に確認してください。"
+      : "");
   $("end").textContent = "最初に戻る";
   $("preview").textContent = "";
   if (panel !== "session") navigate("watch");
@@ -1100,8 +1201,9 @@ $("revoke").onclick = run(async () => {
 });
 $("end").onclick = run(async () => {
   if (!session) return location.reload();
-  await call(joining ? "leave" : "close");
+  const closing = call(joining ? "leave" : "close");
   stop();
+  await closing;
 });
 addEventListener("pagehide", () => {
   if (session) {
@@ -1188,7 +1290,9 @@ function handoff(s, p, row, text) {
     const reply = field("返答の下書き");
     reply.maxLength = 1024;
     const review = element(panel, "div");
+    let edits = 0;
     reply.oninput = () => {
+      edits++;
       review.replaceChildren();
       preview.hidden = !reply.value.trim();
     };
@@ -1444,17 +1548,24 @@ function handoff(s, p, row, text) {
       preview.hidden = true;
       element(review, "strong", "送信先　" + p.name);
       element(review, "p", value);
-      button(review, "この内容を送信", async () => {
-        if (sending || !review.isConnected || value !== reply.value) return;
+      const version = edits;
+      const submit = button(review, "この内容を送信", async () => {
+        if (
+          sending ||
+          !submit.isConnected ||
+          version !== edits ||
+          value !== reply.value
+        )
+          return;
         sending = true;
         try {
           review.replaceChildren();
           await current();
-          if (!reply.isConnected || value !== reply.value) return;
-          await row.send(value);
-          record(s, p, value, true);
-          element(row.log, "p", value).className = "mine";
-          panel.replaceChildren();
+          const unchanged = () =>
+            reply.isConnected && version === edits && value === reply.value;
+          if (!unchanged()) return;
+          if ((await row.submit(value, unchanged)) && unchanged())
+            panel.replaceChildren();
         } finally {
           sending = false;
           preview.hidden = false;
@@ -1469,6 +1580,9 @@ function handoff(s, p, row, text) {
 
 async function render(s, p) {
   let row = s.peers.get(p.id);
+  const active = () =>
+    session === s && s.peers.get(p.id) === row && Date.now() < s.end;
+
   if (!row) {
     const link = await channel(
       s.self,
@@ -1508,14 +1622,19 @@ async function render(s, p) {
       button(card, "切断・拒否", () => call("leave", { id: p.id }));
     }
     let chain = Promise.resolve();
-    const send = (text, media = false) => {
+    const send = (text, media = false, valid = () => true) => {
       const next = chain.then(async () => {
-        if (session !== s || !s.peers.has(p.id)) throw Error();
-        return api("send", {
-          ...s.auth,
-          id: p.id,
-          ...(await link.seal(text, media)),
-        });
+        if (!active() || !valid()) {
+          if (media) throw Error();
+          return false;
+        }
+        const packet = await link.seal(text, media);
+        if (!active() || !valid()) {
+          if (media) throw Error();
+          return false;
+        }
+        await api("send", { ...s.auth, id: p.id, ...packet });
+        return active();
       });
       chain = next.catch(() => {});
       return next;
@@ -1548,27 +1667,80 @@ async function render(s, p) {
     } else {
       const input = element(row.card, "textarea");
       input.placeholder = "この相手に送る言葉だけを入力";
+      input.setAttribute("aria-label", "メッセージ");
+      input.autocomplete = "off";
       input.maxLength = 1024;
-      button(row.card, "送信", async () => {
-        if (input.disabled) return;
-        const text = input.value;
-        input.disabled = true;
-        try {
-          await row.send(text);
-          record(s, p, text, true);
-          element(row.log, "p", text).className = "mine";
+      let edits = 0,
+        busy = false,
+        uncertain = false;
+      input.oninput = () => {
+        edits++;
+      };
+      const submit = button(row.card, "送信", async () => {
+        const text = input.value,
+          version = edits;
+        if (
+          (await row.submit(text)) &&
+          version === edits &&
+          text === input.value
+        )
           input.value = "";
-          row.log.scrollTop = row.log.scrollHeight;
-        } finally {
-          input.disabled = false;
-        }
       });
+      const status = element(row.card, "p");
+      status.setAttribute("role", "status");
+      const resume = button(row.card, "相手に確認したので送信を再開", () => {
+        if (!uncertain || !active()) return;
+        row.unresolved = uncertain = false;
+        resume.hidden = true;
+        submit.disabled = false;
+        status.textContent =
+          "再送はしていません。必要な内容だけ入力して送信してください。";
+        input.focus();
+      });
+      resume.hidden = true;
+      // Both editors share one in-flight operation and one uncertainty boundary.
+      row.submit = async (text, valid) => {
+        if (!active() || busy || uncertain) return false;
+        if (!text.trim()) {
+          status.textContent = "メッセージを入力してください。";
+          return false;
+        }
+        row.unresolved = busy = submit.disabled = true;
+        status.textContent =
+          "送信中です。接続を終了しても送信は取り消せません。";
+        try {
+          const accepted = await row.send(text, false, valid);
+          row.unresolved = false;
+          if (!accepted || !active()) {
+            status.textContent = "送信を中止しました。";
+            return false;
+          }
+        } catch {
+          if (active()) {
+            uncertain = true;
+            status.textContent =
+              "送信結果が不明です。自動再送はしません。重複を避けるため、別の手段で相手に届いたか確認してください。";
+            resume.hidden = false;
+          }
+          return false;
+        } finally {
+          busy = false;
+          submit.disabled = uncertain;
+        }
+        record(s, p, text, true);
+        element(row.log, "p", text).className = "mine";
+        row.log.scrollTop = row.log.scrollHeight;
+        status.textContent =
+          "中継サーバーが受け付けました。相手の受信は未確認です。";
+        return true;
+      };
     }
   }
   for (const m of p.messages) {
     if (m.n !== (s.seen[p.id] || 0) + 1)
       element(row.log, "small", "未受信の発言があります");
     const text = await row.link.open(m);
+    if (session !== s || s.peers.get(p.id) !== row) return;
     if (m.media) {
       s.seen[p.id] = m.n;
       row.media?.receive(JSON.parse(text));
@@ -1617,6 +1789,9 @@ async function poll(s) {
     for (const [id, row] of s.peers)
       if (!peers.some((p) => p.id === id)) {
         row.media?.close();
+        if (row.unresolved)
+          $("notice").textContent =
+            "相手との接続が終了しました。送信結果が不明なため、再送する前に相手に確認してください。";
         row.card.remove();
         s.peers.delete(id);
         drawWatch();
@@ -1625,6 +1800,7 @@ async function poll(s) {
       try {
         await render(s, p);
       } catch {
+        if (session !== s) return;
         if (!joining) await call("leave", { id: p.id });
         else return stop();
       }

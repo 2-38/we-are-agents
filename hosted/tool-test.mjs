@@ -302,8 +302,22 @@ test(
     await b.getByLabel("返答の下書き").fill("approved");
     assert.equal(await b.getByText("この内容を送信").count(), 0);
     await b.getByText("返信を確認").click();
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await b.route("**/api/send", async (route) => {
+      const response = await route.fetch();
+      await gate;
+      await route.fulfill({ response });
+    });
     await b.getByText("この内容を送信").click();
     await a.getByText("approved", { exact: true }).waitFor();
+    await b.getByLabel("返答の下書き").fill("次の返信");
+    release();
+    await b.getByText(/相手の受信は未確認/).waitFor();
+    assert.equal(await b.getByLabel("返答の下書き").inputValue(), "次の返信");
+    await b.getByText("手渡しを終了").click();
     await b.getByText("この1件を別アプリへ").first().click();
     await a.click("#end");
     await b.locator(".handoff").waitFor({ state: "detached" });
