@@ -1,4 +1,5 @@
 import {
+  writeSync,
   readFileSync,
   writeFileSync,
   openSync,
@@ -53,7 +54,8 @@ let terminal;
 function tty() {
   if (!terminal) {
     const input = new ReadStream(openSync("/dev/tty", "r"));
-    const output = new WriteStream(openSync("/dev/tty", "w"));
+    const outputFD = openSync("/dev/tty", "w");
+    const output = new WriteStream(outputFD);
     const ask = async (label, hidden = false) => {
       const rl = createInterface({
         input,
@@ -75,7 +77,15 @@ function tty() {
         if (hidden) output.write("\n");
       }
     };
-    terminal = { ask, print: (text) => output.write(text + "\n") };
+    const protect = () => {
+      writeSync(outputFD, "\x1b[?1049h\x1b[2J\x1b[H");
+      process.once("exit", () => {
+        try {
+          writeSync(outputFD, "\x1b[?1049l");
+        } catch {}
+      });
+    };
+    terminal = { ask, protect, print: (text) => output.write(text + "\n") };
   }
   return terminal;
 }
@@ -95,6 +105,61 @@ async function bind() {
     closeSync(fd);
   }
 }
+// One invite, one peer, one channel. Admission lives only on the owner's TTY.
+async function host() {
+  check(!botFile);
+  const self = await identity();
+  const secret = encode(crypto.getRandomValues(new Uint8Array(32)));
+  const { room, access, end } = await api("create", {
+    name: process.env.WAA_NAME || "招待者",
+    pub: self.pub,
+    ticket: await ticketHash(secret),
+    minutes: 15,
+    max: 1,
+  });
+  const auth = { room, access };
+  const cancel = () => api("close", auth).catch(() => {});
+  const interrupt = () => cancel().finally(() => process.exit(1));
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    tty().print(
+      "1人用・15分間。リンクは相手に直接渡してください。\n" +
+        origin +
+        "/#" +
+        [room, secret, self.pub].join("."),
+    );
+    let peer;
+    while (!peer) {
+      const state = await api("poll", auth);
+      check(state.peers.length <= 1);
+      peer = state.peers[0];
+      if (!peer) {
+        check(state.left === 1);
+        await delay(1200);
+      }
+    }
+    tty().print("\x1b[2J\x1b[H");
+    check(!peer.accepted);
+    const { id, name, pub } = peer;
+    const link = await channel(self, pub, secret, room, id, true);
+    tty().print("参加申請 " + safe(name) + "\n照合コード " + link.code);
+    check(
+      (await tty().ask(
+        "別経路で一致を確認したら CONNECT と入力（90秒以内）: ",
+      )) === "CONNECT",
+    );
+    await api("accept", { ...auth, id, write: true });
+    return conversation({ room, id, access }, link, name, end, true, true);
+  } catch (error) {
+    await cancel();
+    throw error;
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", interrupt);
+  }
+}
+
 async function join(mcp) {
   const invite =
     process.argv[2] === "mcp"
@@ -158,7 +223,10 @@ async function join(mcp) {
   const { id, access, pub, end, name } = await api("join", args);
   check(pub === pinned);
   const link = await channel(self, pub, secret, room, id, false);
-  const auth = { room, id, access };
+  return conversation({ room, id, access }, link, name, end, mcp, false);
+}
+function conversation(auth, link, name, end, mcp, hosting) {
+  const { id } = auth;
   let accepted = false,
     write = false,
     seen = 0,
@@ -167,15 +235,22 @@ async function join(mcp) {
   const leave = async () => {
     if (closed) return;
     closed = true;
-    await api("leave", auth).catch(() => {});
+    await api(hosting ? "close" : "leave", auth).catch(() => {});
   };
   async function poll() {
     while (!closed) {
-      const state = await api("poll", { ...auth, seen: { [id]: seen } });
+      const result = await api("poll", { ...auth, seen: { [id]: seen } });
+      if (hosting)
+        check(
+          result.peers.length === 1 &&
+            result.peers[0].id === id &&
+            result.peers[0].accepted,
+        );
+      const state = hosting ? { ...result.peers[0], write: true } : result;
       if (!accepted && state.accepted && !mcp)
         tty().print(state.write ? "承認されました。" : "受信専用です。");
       accepted = state.accepted;
-      write = state.write;
+      write = state.write === true;
       for (const m of state.messages) {
         const message = { gap: m.n !== seen + 1, text: await link.open(m) };
         seen = m.n;
@@ -211,7 +286,6 @@ async function join(mcp) {
     name,
     end,
     read: () => ({
-      code: link.code,
       accepted,
       write,
       messages: inbox.splice(0),
@@ -396,18 +470,19 @@ async function main() {
   );
   const mode = process.argv[2];
   if (mode === "bind") return bind();
-  check(["join", "mcp", "prepare"].includes(mode));
+  check(["join", "mcp", "prepare", "host"].includes(mode));
+  if (mode === "host" || mode === "prepare") tty().protect();
   const mcp = mode !== "join";
-  const session = await join(mcp);
+  const session = mode === "host" ? await host() : await join(mcp);
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => session.leave().finally(() => process.exit()));
   setTimeout(
     () => process.exit(),
     Math.max(1, session.end - Date.now()),
   ).unref();
-  session.poll().catch(() => process.exit(1));
+  session.poll().catch(() => session.leave().finally(() => process.exit(1)));
   try {
-    if (mode === "prepare") return await prepare(session);
+    if (mode === "prepare" || mode === "host") return await prepare(session);
     if (mcp) return await serve(session);
     tty().print(
       "相手 " +

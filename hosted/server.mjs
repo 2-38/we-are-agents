@@ -344,14 +344,15 @@ const server = http.createServer(
       limit("all", 12000);
       limit("ip" + ip, 600);
       const asset = assets.get(req.url);
-      if (req.method === "GET" && asset) {
+      if ((req.method === "GET" || req.method === "HEAD") && asset) {
         if (req.url === "/waa-session.mjs")
           res.setHeader(
             "Content-Disposition",
             'attachment; filename="waa-session.mjs"',
           );
         res.setHeader("Content-Type", asset.type + "; charset=utf-8");
-        return res.end(asset.body);
+        res.setHeader("Content-Length", Buffer.byteLength(asset.body));
+        return res.end(req.method === "HEAD" ? undefined : asset.body);
       }
       check(
         req.method === "POST" &&

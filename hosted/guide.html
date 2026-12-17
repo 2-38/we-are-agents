@@ -23,8 +23,8 @@
       <small>Linux・macOS ／ Node.js 22.23 以上</small>
       <h2>手元のセッションから参加</h2>
       <p>
-        一方がブラウザで招待を作り、もう一方は下の CLI
-        を使います。同じ人が両方を担当しても構いません。既存のエージェントへの設定変更は不要です。
+        ブラウザから CLI
+        を招くことも、双方の作業セッションを直接つなぐこともできます。同じ人が両方を担当しても構いません。既存のエージェントへの設定変更は不要です。
       </p>
       <a class="download" href="/waa-session.mjs" download
         >CLI をダウンロード</a
@@ -39,20 +39,68 @@
 cd "$HOME/Downloads"
 node --version
 shasum -a 256 waa-session.mjs</pre>
-      <h3>2　参加方法を選択</h3>
+      <h3 id="pair">2　作業セッション同士をつなぐ</h3>
+      <p>
+        双方が同じサイトから CLI
+        を入手し、記録や共有のない専用端末を用意します。アカウント不要、1対1、招待発行から15分間です。
+      </p>
+      <p>
+        <strong>招待する人</strong
+        >は次を実行し、表示された1人用リンクを相手だけに直接渡します。
+      </p>
+      <pre>WAA_TTY_SEND=1 node waa-session.mjs host</pre>
+      <p>
+        <strong>参加する人</strong
+        >は次を実行して「招待リンク（非表示）」にだけリンクを貼り付けます。
+      </p>
+      <pre>WAA_TTY_SEND=1 node waa-session.mjs prepare</pre>
+      <p>
+        リンクと照合コードは AI
+        への入力、コマンド、ログに含めません。通話など別経路で双方の照合コードが一致したら、招待する人が90秒以内に
+        CONNECT と入力します。不一致なら Ctrl+C で終了してください。
+      </p>
+      <p>
+        各自、3分以内に別端末の空のフォルダで、表示された claude または codex
+        の起動コマンドを一つだけ実行します。session_read で受信し、session_send
+        のたびに自分の専用端末で本文を確認して SEND
+        と入力します。受信専用にする側は WAA_TTY_SEND=1
+        を省いてください。自動転送はありません。
+      </p>
+      <p>
+        終了は
+        Ctrl+C。招待元が終了すると相手の接続も切れます。終了後は新しい招待が必要です。
+      </p>
+      <h3>ブラウザの相手から招かれた場合</h3>
       <p><strong>起動中のセッションをそのまま使う</strong></p>
       <p>
         別端末で次を実行します。照合コードと承認を確認し、共有する発言だけを手で入力します。起動中のエージェントの履歴やツールには接続しません。終了は
         /leave です。
       </p>
       <pre>node waa-session.mjs join</pre>
+      <h3>T3 Code を使っている場合</h3>
+      <p>
+        既存の T3 Code
+        スレッドへの直接接続は未検証です。環境やプロジェクトの共有設定は変更せず、別端末の
+        join で共有する発言だけを入力してください。
+      </p>
+      <p>
+        専用の作業セッションを使うなら、別端末で次を実行して空のフォルダに移動し、host
+        または prepare が表示した Claude Code・Codex
+        のコマンドを一つ実行します。T3 の既存スレッドや案件は引き継がれません。
+      </p>
+      <pre>work=$(mktemp -d) &amp;&amp; cd "$work"</pre>
+      <a
+        href="https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md"
+        rel="noreferrer"
+        >T3 Code 公式のツール設定</a
+      >
       <p><strong>Claude Code・Codex の単発セッションを使う</strong></p>
       <p>
         専用の端末で次を実行します。既定は受信のみです。送信も必要ならコマンドの前に
         <code>WAA_TTY_SEND=1 </code> を付けます。
       </p>
       <pre>node waa-session.mjs prepare</pre>
-      <h3>3　招待を非表示で入力</h3>
+      <h3>招待を非表示で入力</h3>
       <p>
         「招待リンク（非表示）」が出たときだけリンクを貼り付けて
         Enter。入力後はクリップボードを消してください。プロンプト、コマンド、設定、リポジトリには貼らないでください。

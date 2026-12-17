@@ -14,6 +14,20 @@ export async function bridgeTest(browser, origin) {
   page.setDefaultTimeout(15000);
   let child;
   try {
+    for (const path of ["/", "/guide", "/waa-session.mjs"]) {
+      const get = await page.request.get(origin + path);
+      const head = await page.request.head(origin + path);
+      assert.equal(head.status(), 200);
+      assert.equal((await head.body()).length, 0);
+      for (const header of [
+        "content-length",
+        "content-type",
+        "content-disposition",
+        "cache-control",
+        "content-security-policy",
+      ])
+        assert.equal(head.headers()[header], get.headers()[header]);
+    }
     await page.goto(origin + "/guide");
     assert.equal(await page.locator("a[download]").count(), 1);
     const response = await page.request.get(origin + "/waa-session.mjs");
@@ -45,9 +59,16 @@ export async function bridgeTest(browser, origin) {
     await page.getByText("端末からの動作確認").waitFor();
     child.stdin.end("close\n");
     assert.equal((await result)[0], 0);
+    await page.click("#end");
+    await page.getByText("最初に戻る").waitFor();
+    child = spawn("python3", ["pair_test.py", path, process.execPath], {
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    assert.equal((await once(child, "exit"))[0], 0);
   } finally {
     child?.kill();
-    if (await page.isVisible("#end")) await page.click("#end").catch(() => {});
+    if (await page.isVisible("#peers"))
+      await page.click("#end").catch(() => {});
     await page.close();
     rmSync(dir, { recursive: true, force: true });
   }
