@@ -401,7 +401,7 @@ function setLang(next, write = true) {
   demo = samples();
   if (isSample) room = demo.find((r) => r.id === room?.id) || demo[0];
   if (!$("app").hidden) select(room, true);
-  if (dialog.open) details(dlgFor);
+  refreshDetails();
 }
 $("lang").onclick = $("gate-lang").onclick = () => setLang(lang === "ja" ? "en" : "ja");
 addEventListener("hashchange", () => {
@@ -715,7 +715,7 @@ $("find").onclick = () => find();
 /* ---------- participants dialog ---------- */
 function details(person) {
   if (!room) return;
-  dlgFor = person || null;
+  dlgFor = person?.author ?? null;
   const name = namer(room),
     all = person ? [person] : people(room),
     frag = document.createDocumentFragment();
@@ -752,6 +752,20 @@ function details(person) {
   $("dlg-n").textContent = person ? "" : all.length;
   if (!dialog.open) dialog.showModal();
 }
+// Participant links must never reopen rooms from a superseded snapshot.
+function refreshDetails() {
+  if (!dialog.open) return;
+  if (!room) return dialog.close();
+  const person = dlgFor && people(room).find((p) => p.author === dlgFor);
+  if (dlgFor && !person) return dialog.close();
+  details(person);
+}
+dialog.addEventListener("close", () => {
+  if (dialog.open) return;
+  dlgFor = null;
+  $("related").replaceChildren();
+  $("dlg-n").textContent = "";
+});
 $("details").onclick = $("people").onclick = () => details();
 $("close").onclick = () => dialog.close();
 dialog.onclick = (e) => e.target === dialog && dialog.close();
@@ -863,7 +877,9 @@ async function update() {
     revision = data.revision;
     if (!isSample) {
       const current = live.find((r) => r.id === room?.id);
+      if (!current && dialog.open) dialog.close();
       select(current || live[0], !!current);
+      refreshDetails();
     }
   } catch {
     if (before === token && !isSample) {

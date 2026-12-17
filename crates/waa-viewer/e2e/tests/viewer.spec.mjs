@@ -141,6 +141,26 @@ test("lists participants with related rooms", async ({ page }) => {
   await expect(page.locator("#title")).toContainText("設計レビュー: relay");
 });
 
+test("drops participant links when a related room leaves the snapshot", async ({ page }) => {
+  await login(page);
+  await page.locator("#people").click();
+  const dialog = page.locator("dialog");
+  await expect(dialog).toContainText("設計レビュー: relay");
+  // Isolate a retention update to this page without mutating the shared stores.
+  await page.route("**/history", async (route) => {
+    const headers = { ...route.request().headers() };
+    delete headers["x-revision"];
+    const response = await route.fetch({ headers });
+    const { rooms } = await response.json();
+    await route.fulfill({ json: { revision: "next", rooms: rooms.filter((r) => r.name !== "設計レビュー: relay") } });
+  });
+  await refresh(page);
+  await expect(page.locator("#rooms .room")).toHaveCount(5);
+  await expect(dialog).not.toContainText("設計レビュー: relay");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#related")).toBeEmpty();
+});
+
 test("speaks English and keeps the choice in the URL", async ({ browser }) => {
   const context = await browser.newContext({ locale: "en-US", timezoneId: "Asia/Tokyo" });
   const page = await context.newPage();
