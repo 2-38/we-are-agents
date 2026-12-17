@@ -1,5 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -151,6 +152,19 @@ impl AuditLog {
             .map_err(|_| PolicyError::storage("Cannot serialize audit log entry"))?;
         line.push('\n');
 
+        // Serialize against the retention tool before opening the file it
+        // atomically replaces. Lock a stable inode across renames.
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.path.with_extension("jsonl.lock"))
+            .map_err(|_| PolicyError::storage("Cannot open audit lock"))?;
+        // SAFETY: lock owns this descriptor until after the append completes.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(PolicyError::storage("Cannot lock audit log"));
+        }
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)

@@ -3,7 +3,7 @@ import base64
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -44,7 +44,7 @@ def verified(wire, key, network, sender, recipient, admission=None):
         return
 
 
-def direct(scope):
+def incoming(scope, archive=None):
     peer, local, network = scope["peer"], scope["local"], scope["network"]
     with closing(readonly(scope["ledger"])) as ledger, closing(readonly(scope["inbox"])) as inbox:
         for mid, nonce, checksum in ledger.execute(
@@ -52,13 +52,28 @@ def direct(scope):
             (network, scope["peer_key"], local),
         ):
             row = inbox.execute(
-                """SELECT body,sent_at FROM messages WHERE id=? AND sender=? AND recipient=?
-                   AND held=0 AND approval IS NULL AND length(body)<=65536""", (mid, peer, local)
+                """SELECT CASE WHEN held=0 AND approval IS NULL AND length(body)<=65536
+                   AND sender=? AND recipient=? THEN body END,sent_at FROM messages WHERE id=?""",
+                (peer, local, mid)
             ).fetchone()
-            if row:
+            # A held, invalid or reassigned live row always masks a saved copy.
+            if row is None and archive is not None:
+                row = archive.execute(
+                    "SELECT envelope,sent_at FROM received WHERE id=? AND length(envelope)<=65536",
+                    (mid,)
+                ).fetchone()
+            if row and row[0]:
                 body = verified(row[0], scope["peer_key"], network, peer, local, (nonce, checksum))
                 if body:
-                    yield row[1], False, body
+                    yield mid, row[0], row[1], body
+
+
+def direct(scope):
+    path = scope.get("received")
+    with closing(readonly(path)) if path else nullcontext() as archive:
+        for _, _, timestamp, body in incoming(scope, archive):
+            yield timestamp, False, body
+    peer, local, network = scope["peer"], scope["local"], scope["network"]
     if scope.get("sent"):
         with closing(readonly(scope["sent"])) as sent:
             for wire, timestamp in sent.execute("SELECT envelope,sent_at FROM sent"):
@@ -78,7 +93,7 @@ def history(config):
     if config.get("groups") and Path(config["groups"]).exists():
         with closing(readonly(config["groups"])) as db:
             rows = db.execute("""SELECT group_id,thread_id,sender_pubkey,sender_label,body,recorded_at
-                FROM group_messages WHERE kind='message' ORDER BY recorded_at,turn_seq,rowid""")
+                FROM group_messages WHERE kind='message' AND body <> '' ORDER BY recorded_at,turn_seq,rowid""")
             for group, thread, key, label, body, when in rows:
                 timestamp = int(datetime.fromisoformat(when).timestamp() * 1000)
                 name = config.get("names", {}).get(group, group)

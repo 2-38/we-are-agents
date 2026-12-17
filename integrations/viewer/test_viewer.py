@@ -122,7 +122,35 @@ class ViewerTest(unittest.TestCase):
                            (key, mid, checksum if mid != "digest" else "bad"))
             db.commit()
         self.assertEqual([m["mine"] for m in history(config)[0]["messages"]], [False, True])
+        # Optional receipt retention follows the original scope and does not
+        # resurrect a currently held message or bypass the live replay ledger.
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage"))
+        self.addCleanup(sys.path.pop, 0)
+        from capture import capture
+
+        for field in ("inbox", "ledger"):
+            scope[field].chmod(0o600)
+            scope[field] = str(scope[field])
+        scope["received"] = str(self.root / "received")
+        capture(self.root, scope, 1)
+        capture(self.root, scope, 1)
+        with closing(readonly(scope["received"])) as db:
+            self.assertEqual(db.execute("SELECT id FROM received").fetchall(), [("valid",)])
+        with closing(sqlite3.connect(scope["inbox"])) as db:
+            db.execute("UPDATE messages SET held=1 WHERE id='valid'")
+            db.commit()
+            self.assertEqual(len(history(config)[0]["messages"]), 1)
+            db.execute("DELETE FROM messages WHERE id='valid'")
+            db.commit()
+        self.assertEqual([m["mine"] for m in history(config)[0]["messages"]], [False, True])
+        with closing(sqlite3.connect(scope["ledger"])) as db:
+            db.execute("DELETE FROM admissions WHERE message_id='valid'")
+            db.commit()
+        self.assertEqual(len(history(config)[0]["messages"]), 1)
         scope["network"] = "other"
+        with self.assertRaises(ValueError):
+            capture(self.root, scope, 1)
         self.assertEqual(history(config), [])
 
 

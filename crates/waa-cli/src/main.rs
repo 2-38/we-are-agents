@@ -143,12 +143,12 @@ enum TelemetryCommands {
         #[arg(long)]
         token_file: PathBuf,
 
-        /// Maximum event/sample age in days before automatic pruning
+        /// Age in days before automatic pruning (minimum 180)
         #[arg(long, default_value_t = DEFAULT_RETENTION_MAX_AGE_DAYS)]
         max_age_days: u64,
 
-        /// Maximum rows kept per table (oldest rows pruned first)
-        #[arg(long, default_value_t = DEFAULT_RETENTION_MAX_ROWS)]
+        /// Legacy option, ignored to preserve the full retention window
+        #[arg(long, hide = true, default_value_t = DEFAULT_RETENTION_MAX_ROWS)]
         max_rows: usize,
     },
 
@@ -171,7 +171,7 @@ enum TelemetryCommands {
         format: String,
     },
 
-    /// Manually prune collector database rows exceeding age or row-count caps
+    /// Manually prune collector database rows older than the retention window (minimum 180 days)
     Prune {
         #[arg(long)]
         db: PathBuf,
@@ -179,7 +179,7 @@ enum TelemetryCommands {
         #[arg(long, default_value_t = DEFAULT_RETENTION_MAX_AGE_DAYS)]
         max_age_days: u64,
 
-        #[arg(long, default_value_t = DEFAULT_RETENTION_MAX_ROWS)]
+        #[arg(long, hide = true, default_value_t = DEFAULT_RETENTION_MAX_ROWS)]
         max_rows: usize,
     },
 

@@ -503,7 +503,7 @@ impl GroupHistoryStore {
                             sender_pubkey, sender_address, sender_role, sender_label,
                             kind, reply_to, wake, body, recorded_at
                      FROM group_messages
-                     WHERE group_id = ?1 AND thread_id = ?2
+                     WHERE group_id = ?1 AND thread_id = ?2 AND body <> ''
                      ORDER BY turn_seq DESC, logical_msg_id DESC
                      LIMIT ?3",
                 )
@@ -524,7 +524,7 @@ impl GroupHistoryStore {
                             sender_pubkey, sender_address, sender_role, sender_label,
                             kind, reply_to, wake, body, recorded_at
                      FROM group_messages
-                     WHERE group_id = ?1
+                     WHERE group_id = ?1 AND body <> ''
                      ORDER BY recorded_at DESC, turn_seq DESC, logical_msg_id DESC
                      LIMIT ?2",
                 )
