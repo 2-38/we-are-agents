@@ -107,11 +107,22 @@ async function join(mcp) {
       /^[\w-]{43}$/.test(secret) &&
       pinned?.length === 87,
   );
+  if (invite.endsWith(".member")) {
+    check(botFile);
+    if (process.argv[2] === "mcp") check(process.env.WAA_ALLOW_CONTACT === "1");
+    else
+      check(
+        (await tty().ask(
+          "登録Botの名前・IDと許可範囲が相手の招待先に残ります。続けるには SAVE と入力: ",
+        )) === "SAVE",
+      );
+  }
   const self = await identity();
   const args = {
     room,
     pub: self.pub,
     ticket: await ticketHash(secret),
+    consent: invite.endsWith(".member"),
     name: process.env.WAA_NAME || "ゲスト",
   };
   if (botFile) {
@@ -126,7 +137,12 @@ async function join(mcp) {
     );
     const bot = credentials.bot;
     const { challenge } = await api("proof", { bot });
-    const data = JSON.stringify(["waa-bot-v1", challenge, room, self.pub]);
+    const data = JSON.stringify([
+      args.consent ? "waa-bot-contact-v1" : "waa-bot-v1",
+      challenge,
+      room,
+      self.pub,
+    ]);
     Object.assign(args, {
       bot,
       challenge,

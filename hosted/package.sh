@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 mkdir -p dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp README.md SECURITY.md server.mjs download.mjs rooms.mjs client.mjs channel.js vault.js app.js index.html guide.html style.css package.json package-lock.json service.env.example waa-hosted.service "$stage/"
+cp README.md SECURITY.md server.mjs download.mjs rooms.mjs contacts.mjs client.mjs channel.js vault.js app.js index.html guide.html style.css package.json package-lock.json service.env.example waa-hosted.service "$stage/"
 (cd "$stage" && npm ci --omit=dev --ignore-scripts --no-fund --no-audit)
 archive=node-v22.24.0-linux-x64.tar.xz
 curl -fsSL --proto "=https" --proto-redir "=https" "https://nodejs.org/dist/v22.24.0/$archive" -o "dist/$archive"

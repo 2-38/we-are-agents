@@ -187,7 +187,15 @@ async function refresh() {
   $("bots").replaceChildren();
   $("asMember").hidden = !joining || !me.name;
   if (!me.name) $("human").checked = false;
-  if (me.name) await showBots();
+  $("directory").hidden = joining || !me.name;
+  $("contacts").replaceChildren();
+  $("destination").length = 2;
+  $("destination").value = "";
+  destinationHelp();
+  if (me.name) {
+    await showBots();
+    await showContacts();
+  }
   for (const k of me.keys || []) {
     const row = document.createElement("div");
     row.textContent =
@@ -229,6 +237,43 @@ $("logout").onclick = run(async () => {
 });
 run(refresh)();
 import { identity, channel, encode, ticketHash } from "./channel.js";
+function destinationHelp() {
+  const value = $("destination").value;
+  $("directoryInfo").textContent = !value
+    ? "一時接続の許可は今回限りです。"
+    : value === "new"
+      ? "承認した本人・Bot と許可範囲を個別に保存します。登録済みの相手には専用の招待を使ってください。"
+      : "指定した本人または Bot だけが申請できます。許可範囲を変えるには一度取り消してください。";
+  $("count").disabled = !!value && value !== "new";
+  if ($("count").disabled) $("count").value = "1";
+}
+$("destination").onchange = destinationHelp;
+async function showContacts() {
+  const records = await api("contacts");
+  $("contacts").replaceChildren();
+  $("destination").length = 2;
+  for (const r of records) {
+    const label =
+      (r.bot ? "Bot" : "本人") +
+      " · " +
+      r.name +
+      " · " +
+      (r.bot || r.human).slice(0, 10) +
+      "　" +
+      (r.canWrite ? "双方向" : "受信のみ");
+    $("destination").add(new Option(label, r.id));
+    const row = element($("contacts"), "div", label + " ");
+    button(row, "許可を取り消す", async () => {
+      if (confirm("この招待先の許可を取り消し、継続接続を切断しますか？")) {
+        await api("forget", { contact: r.id });
+        await showContacts();
+      }
+    });
+  }
+  if (!records.length)
+    $("contacts").textContent = "登録した招待先はありません。";
+  destinationHelp();
+}
 async function showBots() {
   $("bots").replaceChildren();
   for (const b of await api("bots")) {
@@ -259,6 +304,8 @@ let fragment = location.hash.slice(1);
 history.replaceState(null, "", "/");
 const joining = !!fragment && !["setup", "account"].includes(fragment);
 $("endpoint").textContent = location.host;
+const memberLink = joining && fragment.endsWith(".member");
+$("required").hidden = !memberLink;
 if (joining) {
   $("options").hidden = true;
   $("start").textContent = "参加を申請する";
@@ -301,12 +348,19 @@ $("start").onclick = run(async () => {
       pub: self.pub,
       ticket: await ticketHash(secret),
     };
+    const destination = joining ? "" : $("destination").value;
     let other, auth, end;
     if (joining) {
       if (!/^[\w-]{43}$/.test(secret) || !pinned) throw Error();
+      if (memberLink && !$("human").checked) {
+        $("notice").textContent =
+          "ログインし、本人 ID で申請する欄を選択してください。";
+        return;
+      }
       other = await api("join", {
         room,
         human: $("human").checked,
+        consent: memberLink,
         ...details,
       });
       if (other.pub !== pinned) throw Error();
@@ -316,13 +370,18 @@ $("start").onclick = run(async () => {
     } else {
       const created = await api("create", {
         ...details,
+        directory: !!destination,
+        contact: destination === "new" ? "" : destination,
         minutes: +$("duration").value,
         max: +$("count").value,
       });
       auth = { room: created.room, access: created.access };
       end = created.end;
       const link =
-        location.origin + "/#" + [auth.room, secret, self.pub].join(".");
+        location.origin +
+        "/#" +
+        [auth.room, secret, self.pub].join(".") +
+        (destination ? ".member" : "");
       $("link").value = link;
       const qr = qrcode(0, "M");
       qr.addData(link);
@@ -334,6 +393,7 @@ $("start").onclick = run(async () => {
       ? "端末に暗号化保存中。終了後も最大180日間、保存キーで閲覧できます。"
       : "保存しません。終了時にこの画面から会話が消えます。";
     session = {
+      destination,
       archive,
       self,
       auth,
@@ -345,6 +405,8 @@ $("start").onclick = run(async () => {
     };
     $("setup").hidden = true;
     $("session").hidden = false;
+    if (destination)
+      $("session").querySelector("small").textContent = "継続利用・今回の接続";
     $("until").textContent = new Date(end).toLocaleTimeString() + " まで";
     poll(session);
   } finally {
@@ -407,11 +469,17 @@ async function render(s, p) {
     element(card, "div", "照合コード　" + link.code);
     const controls = element(card, "div", joining ? "承認待ち" : "");
     if (!joining) {
-      button(controls, "承認する", () =>
-        call("accept", { id: p.id, write: true }),
-      );
-      button(controls, "受信のみ許可", () =>
-        call("accept", { id: p.id, write: false }),
+      const save = s.destination === "new";
+      const allow = async (write) => {
+        await call("accept", { id: p.id, write });
+        if (save) await showContacts();
+      };
+      if (s.canWrite)
+        button(controls, save ? "双方向で承認して保存" : "承認する", () =>
+          allow(true),
+        );
+      button(controls, save ? "受信のみ許可して保存" : "受信のみ許可", () =>
+        allow(false),
       );
       button(card, "切断・拒否", () => call("leave", { id: p.id }));
     }
@@ -463,6 +531,7 @@ async function poll(s) {
     if (s !== session) return;
     const peers = joining ? [{ ...s.other, ...state }] : state.peers;
     if (!joining) {
+      s.canWrite = state.canWrite !== false;
       $("left").textContent = "残り " + state.left + " 人";
       $("share").hidden = !state.left;
     }

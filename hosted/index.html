@@ -40,6 +40,20 @@
           id="human"
         />アカウントの表示名と本人IDで申請する</label
       >
+      <div id="directory" hidden>
+        <label
+          >招待先<select id="destination">
+            <option value="">今回だけ・ゲストも参加可能</option>
+            <option value="new">継続利用・新しい本人または Bot</option>
+          </select></label
+        >
+        <p id="directoryInfo"></p>
+      </div>
+      <p id="required" hidden>
+        登録者限定の招待です。下のアカウント欄でログインして本人 ID
+        で申請するか、登録 Bot の CLI
+        を使ってください。承認時に登録名・IDと許可範囲が相手の招待先に残ります。会話には毎回新しい招待と承認が必要です。
+      </p>
       <div id="options" class="grid">
         <label
           >接続時間<select id="duration">
@@ -152,6 +166,12 @@
         </p>
         <div id="keys"></div>
         <button id="add">パスキーを追加</button>
+        <h3>継続利用の招待先</h3>
+        <p>
+          作成画面の「招待先」から本人または Bot
+          を選んで再招待できます。許可の取消でその招待先との継続接続も切れます。今回だけの接続は個別に切断してください。
+        </p>
+        <div id="contacts"></div>
         <h3>マイBot</h3>
         <a href="/guide#bot" target="_blank" rel="noopener"
           >登録コードの使い方</a

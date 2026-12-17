@@ -1,3 +1,4 @@
+import { contacts } from "./contacts.mjs";
 import { ECDH } from "node:crypto";
 import { encode, decode } from "./channel.js";
 export function rooms({
@@ -17,6 +18,7 @@ export function rooms({
   db.exec(
     "create table if not exists bots(id text primary key,owner text references users,name text,pub text unique);create index if not exists botowner on bots(owner)",
   );
+  const saved = contacts(db, sql, check, token);
   const rooms = new Map(),
     pairings = new Map(),
     proofs = new Map();
@@ -70,7 +72,12 @@ export function rooms({
       false,
       ["verify"],
     );
-    const data = JSON.stringify(["waa-bot-v1", b.challenge, b.room, b.pub]);
+    const data = JSON.stringify([
+      b.consent === true ? "waa-bot-contact-v1" : "waa-bot-v1",
+      b.challenge,
+      b.room,
+      b.pub,
+    ]);
     check(
       await crypto.subtle.verify(
         { name: "ECDSA", hash: "SHA-256" },
@@ -82,6 +89,32 @@ export function rooms({
     return { name: bot.name, bot: bot.id };
   }
   async function execute(action, b, s, ip) {
+    if (action === "contacts") {
+      check(s);
+      return saved.list(s.owner);
+    }
+    if (action === "forget") {
+      check(s);
+      const target = saved.get(s.owner, b.contact);
+      sql("delete from contacts where owner=? and id=?").run(
+        s.owner,
+        target.id,
+      );
+      for (const [room, r] of rooms) {
+        if (r.session?.owner !== s.owner) continue;
+        if (r.target?.id === target.id) {
+          rooms.delete(room);
+          continue;
+        }
+        for (const [id, p] of r.peers)
+          if (saved.match(target, p)) {
+            r.peers.delete(id);
+            r.left = 0;
+          }
+      }
+      audit("forget", s.owner);
+      return {};
+    }
     if (action === "bots") {
       check(s);
       return bots(s.owner);
@@ -149,7 +182,13 @@ export function rooms({
       const room = token(),
         access = token(),
         end = now() + b.minutes * minute;
+      const directory = b.directory === true;
+      if (directory) check(s);
+      if (b.contact) check(directory && b.max === 1);
+      const target = b.contact ? saved.get(s.owner, b.contact) : null;
       rooms.set(room, {
+        session: directory ? s : null,
+        target,
         last: now(),
         end,
         name: name(b.name),
@@ -173,6 +212,15 @@ export function rooms({
           r.ticket === b.ticket &&
           active(person.bot),
       );
+      check(!!r.session === (b.consent === true));
+      if (r.session) {
+        check(person.human || person.bot);
+        if (r.target) check(saved.match(r.target, person));
+        else
+          check(
+            !saved.list(r.session.owner).some((t) => saved.match(t, person)),
+          );
+      }
       const id = token(),
         access = token();
       r.peers.set(id, {
@@ -206,6 +254,8 @@ export function rooms({
     if (host && action === "poll") {
       return {
         left: r.left,
+        directory: !!r.session,
+        canWrite: !r.target || !!r.target.can_write,
         peers: Array.from(r.peers.values())
           .filter(valid)
           .map(({ id, name, human, bot, pub, write, accepted, inbox }) => ({
@@ -228,8 +278,19 @@ export function rooms({
       return {};
     }
     if (action === "accept") {
-      check(host);
-      p.write = b.write === true;
+      check(host && !p.accepted);
+      const write = b.write === true;
+      if (r.session) {
+        check(s === r.session);
+        if (r.target) {
+          const grant = saved.get(s.owner, r.target.id);
+          check(saved.match(grant, p) && (!write || grant.can_write));
+        } else {
+          saved.add(s.owner, p, write);
+          audit("contact", s.owner);
+        }
+      }
+      p.write = write;
       p.accepted = true;
       return {};
     }
