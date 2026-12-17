@@ -22,20 +22,41 @@ test("only selected local formats contain the single attach command", () => {
       assert.ok(out.startsWith("mcp_servers.waa="));
       continue;
     }
+    if (id === "generic-toml") {
+      assert.equal(
+        out,
+        '[mcp_servers.waa]\ncommand = "/example/node"\nargs = ' +
+          JSON.stringify(args),
+      );
+      continue;
+    }
     const c = JSON.parse(out);
     const tool = (
       c.servers ||
       c.mcpServers ||
       c.context_servers ||
-      c.mcp.servers
+      c.mcp.servers ||
+      c.mcp
     ).waa;
-    if (id === "opencode") assert.deepEqual(tool.command, [cmd, ...args]);
+    if (id === "opencode" || id === "opencode-v1")
+      assert.deepEqual(tool.command, [cmd, ...args]);
     else {
       assert.equal(tool.command, cmd);
       assert.deepEqual(tool.args, args);
     }
-    assert.ok(!tool.env && !tool.url);
+    assert.ok(
+      !tool.env &&
+        !tool.url &&
+        !tool.autoApprove &&
+        !tool.trust &&
+        !tool.alwaysAllow,
+    );
+    if (id === "copilot-cli") assert.deepEqual(tool.tools, ["session_read"]);
   }
+  assert.equal(
+    clientConfig("github-copilot", cmd, args),
+    clientConfig("vscode", cmd, args),
+  );
   assert.throws(() => clientConfig("__proto__", cmd, args));
 });
 

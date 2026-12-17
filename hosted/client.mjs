@@ -1449,7 +1449,9 @@ async function prepare(session) {
   if (!tool || tool === "codex")
     tty().print("codex -c " + quote(clientConfig("codex", command, args)));
   if (tool && !["claude-code", "codex"].includes(tool)) {
-    tty().print("今回の設定（JSON）");
+    tty().print(
+      tool === "generic-toml" ? "今回の設定（TOML）" : "今回の設定（JSON）",
+    );
     tty().print(
       clientConfig(tool, command, args, process.env.WAA_TTY_SEND === "1"),
     );
