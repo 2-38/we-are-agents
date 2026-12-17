@@ -948,6 +948,12 @@ impl IdentityGate {
         })
     }
 
+    /// Fresh snapshot for rechecking membership before a deferred local notification.
+    pub fn registered_keys(&self) -> Result<HashSet<String>, IdentityError> {
+        let (registry, _, _) = self.configuration()?;
+        Ok(registry.agents.into_keys().collect())
+    }
+
     pub fn context(&self) -> Result<Value, IdentityError> {
         let (registry, own, policy) = self.configuration()?;
         Ok(self.build_context(&registry, &own, &policy))

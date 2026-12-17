@@ -145,7 +145,15 @@ impl OutboxStore {
                  sent_message_ids TEXT,
                  group_id TEXT,
                  thread_id TEXT
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS chat_notices (
+                 approval_id TEXT PRIMARY KEY REFERENCES outbox(approval_id),
+                 operation_id TEXT UNIQUE NOT NULL,
+                 target_hash TEXT,
+                 request_id TEXT,
+                 status TEXT NOT NULL DEFAULT 'ready'
+             );
+             CREATE INDEX IF NOT EXISTS chat_ready ON chat_notices(target_hash, status);",
         )
         .map_err(|_| PolicyError::storage("Cannot initialize outbox schema"))?;
 
@@ -193,14 +201,37 @@ impl OutboxStore {
         group_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<OutboxRecord, PolicyError> {
+        self.insert_pending(draft, group_id, thread_id, None)
+    }
+
+    /// Only the signed direct-message handler may opt a new approval into chat delivery.
+    pub fn create_inbound_pending(
+        &mut self,
+        draft: NewOutboxDraft,
+        operation: &str,
+        target_hash: Option<&str>,
+    ) -> Result<OutboxRecord, PolicyError> {
+        self.insert_pending(draft, None, None, Some((operation, target_hash)))
+    }
+
+    fn insert_pending(
+        &mut self,
+        draft: NewOutboxDraft,
+        group_id: Option<&str>,
+        thread_id: Option<&str>,
+        inbound: Option<(&str, Option<&str>)>,
+    ) -> Result<OutboxRecord, PolicyError> {
         let raw_uuid = Uuid::new_v4().simple().to_string();
         let approval_id = format!("apr_{}", &raw_uuid[..16]);
         let now = utc_now_iso8601();
         let rules_json = serde_json::to_string(&draft.violated_rules)
             .map_err(|_| PolicyError::storage("Cannot serialize violated rules"))?;
 
-        self.db
-            .execute(
+        let tx = self
+            .db
+            .transaction()
+            .map_err(|_| PolicyError::storage("Cannot begin draft"))?;
+        tx.execute(
                 "INSERT INTO outbox (
                     approval_id, created_at, updated_at, status, peer_pubkey, peer_label, tier,
                     recipient, reply_to, wake, idempotency_key, safe_summary, draft_body,
@@ -231,8 +262,153 @@ impl OutboxStore {
             )
             .map_err(|_| PolicyError::storage("Cannot insert outbox draft"))?;
 
+        if let Some((operation, hash)) = inbound {
+            tx.execute(
+                "INSERT INTO chat_notices(approval_id,operation_id,target_hash) VALUES(?1,?2,?3)",
+                params![approval_id, operation, hash],
+            )
+            .map_err(|_| PolicyError::storage("Cannot enqueue chat notice"))?;
+        }
+        tx.commit()
+            .map_err(|_| PolicyError::storage("Cannot commit draft"))?;
+
         self.get(&approval_id)?
             .ok_or_else(|| PolicyError::storage("Inserted outbox record missing"))
+    }
+
+    pub fn inbound_saved(&self, operation: &str) -> Result<bool, PolicyError> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_notices WHERE operation_id=?1)",
+                [operation],
+                |r| r.get(0),
+            )
+            .map_err(|_| PolicyError::storage("Cannot check inbound draft"))
+    }
+
+    pub fn pending_notice_states(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, PolicyError> {
+        let mut stmt = self.db.prepare(
+            "SELECT approval_id, chat_notices.status FROM chat_notices JOIN outbox USING(approval_id)
+             WHERE target_hash IS NOT NULL AND outbox.status='pending_approval'"
+        ).map_err(|_| PolicyError::storage("Cannot prepare pending notices"))?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(|rows| rows.collect())
+            .map_err(|_| PolicyError::storage("Cannot read pending notices"))
+    }
+
+    /// Read only local identifiers and creation times. Keep scoped rows private when
+    /// the chat configuration is absent or the owner switches to another Bot.
+    pub fn pending_metadata(
+        &self,
+        target: Option<&str>,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, String)>, PolicyError> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT approval_id,created_at,peer_pubkey FROM outbox
+             LEFT JOIN chat_notices USING(approval_id)
+             WHERE outbox.status='pending_approval' AND target_hash IS ?1 ORDER BY created_at",
+            )
+            .map_err(|_| PolicyError::storage("Cannot prepare pending metadata"))?;
+        let rows = stmt
+            .query_map([target], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| PolicyError::storage("Cannot read pending metadata"))?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (id, time, key) =
+                row.map_err(|_| PolicyError::storage("Cannot decode pending metadata"))?;
+            if allowed(&key) {
+                items.push((id, time));
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn ready_notices(&self, hash: &str) -> Result<Vec<(String, String)>, PolicyError> {
+        let mut stmt = self.db.prepare(
+            "SELECT approval_id, peer_pubkey FROM chat_notices JOIN outbox USING(approval_id)
+             WHERE target_hash=?1 AND chat_notices.status='ready' AND outbox.status='pending_approval'"
+        ).map_err(|_| PolicyError::storage("Cannot prepare chat query"))?;
+        stmt.query_map([hash], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(|rows| rows.collect())
+            .map_err(|_| PolicyError::storage("Cannot query chat notices"))
+    }
+
+    /// Persist uncertainty BEFORE invoking Orca. A crash cannot cause another fresh send.
+    pub fn claim_notices(
+        &mut self,
+        hash: &str,
+        ids: &[String],
+    ) -> Result<Vec<String>, PolicyError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| PolicyError::storage("Cannot begin chat claim"))?;
+        // A busy chat gets at most one active turn. New arrivals stay independently reviewable.
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM chat_notices
+            WHERE target_hash=?1 AND (status='accepted' OR (status='uncertain' AND
+            EXISTS(SELECT 1 FROM outbox WHERE outbox.approval_id=chat_notices.approval_id AND status='pending_approval'))))",
+            [hash],|r|r.get::<_,bool>(0)).map_err(|_| PolicyError::storage("Cannot check active chat delivery"))? {
+            return Ok(Vec::new());
+        }
+        let mut claimed = Vec::new();
+        for id in ids {
+            if tx.execute("UPDATE chat_notices SET status='uncertain'
+                WHERE approval_id=?1 AND target_hash=?2 AND status='ready'
+                AND EXISTS (SELECT 1 FROM outbox WHERE approval_id=?1 AND status='pending_approval')",
+                params![id,hash]).map_err(|_| PolicyError::storage("Cannot claim chat notice"))? == 1 {
+                claimed.push(id.clone());
+            }
+        }
+        tx.commit()
+            .map_err(|_| PolicyError::storage("Cannot commit chat claim"))?;
+        Ok(claimed)
+    }
+
+    pub fn record_chat_acceptance(
+        &mut self,
+        ids: &[String],
+        request: &str,
+    ) -> Result<(), PolicyError> {
+        let tx = self
+            .db
+            .transaction()
+            .map_err(|_| PolicyError::storage("Cannot begin chat receipt"))?;
+        for id in ids {
+            tx.execute("UPDATE chat_notices SET status='accepted',request_id=?2 WHERE approval_id=?1 AND status='uncertain'", params![id,request])
+                .map_err(|_| PolicyError::storage("Cannot record chat receipt"))?;
+        }
+        tx.commit()
+            .map_err(|_| PolicyError::storage("Cannot commit chat receipt"))
+    }
+
+    pub fn accepted_requests(&self, hash: &str) -> Result<Vec<String>, PolicyError> {
+        let mut stmt = self.db.prepare(
+            "SELECT DISTINCT request_id FROM chat_notices WHERE target_hash=?1 AND status='accepted'"
+        )
+            .map_err(|_| PolicyError::storage("Cannot prepare chat receipts"))?;
+        stmt.query_map([hash], |r| r.get(0))
+            .and_then(|rows| rows.collect())
+            .map_err(|_| PolicyError::storage("Cannot query chat receipts"))
+    }
+
+    pub fn record_turn(&self, request: &str, status: &str) -> Result<(), PolicyError> {
+        self.db
+            .execute(
+                "UPDATE chat_notices SET status=?2 WHERE request_id=?1 AND status='accepted'",
+                params![request, status],
+            )
+            .map_err(|_| PolicyError::storage("Cannot record chat outcome"))?;
+        Ok(())
     }
 
     /// Supersedes all `pending_approval` drafts for a `(group_id, thread_id)` when an owner

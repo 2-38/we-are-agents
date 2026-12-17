@@ -388,6 +388,10 @@ impl Default for DlpConfig {
 pub struct EscalationConfig {
     #[serde(default = "default_escalation_mode")]
     pub mode: EscalationMode,
+    pub local_chat_session: Option<String>,
+    pub local_bot: Option<String>,
+    #[serde(default)]
+    pub chat_only: bool,
     #[serde(default)]
     pub webhook_url_file: Option<String>,
 }
@@ -396,6 +400,9 @@ impl Default for EscalationConfig {
     fn default() -> Self {
         Self {
             mode: default_escalation_mode(),
+            local_chat_session: None,
+            local_bot: None,
+            chat_only: false,
             webhook_url_file: None,
         }
     }
@@ -741,6 +748,36 @@ impl PolicyConfig {
     }
 
     pub fn validate(&self) -> Result<(), PolicyError> {
+        if self.escalation.local_chat_session.is_none()
+            && (self.escalation.chat_only || self.escalation.local_bot.is_some())
+        {
+            return Err(PolicyError::config(
+                "local_bot and chat_only require local_chat_session",
+            ));
+        }
+        if let Some(session) = &self.escalation.local_chat_session {
+            let canonical = session
+                .strip_prefix("orca_session_id:")
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .filter(|id| !id.is_nil())
+                .map(|id| format!("orca_session_id:{id}"));
+            if canonical.as_ref() != Some(session)
+                || !self.escalation.local_bot.as_deref().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 128
+                        && s.trim() == s
+                        && !s.starts_with('-')
+                        && s.chars().all(|c| c.is_alphanumeric() || " _-".contains(c))
+                })
+                || self.mode != PolicyMode::PersonalProjection
+                || self.escalation.mode != EscalationMode::LocalPullOnly
+                || self.default_tier != TierName::Deny
+            {
+                return Err(PolicyError::config(
+                    "local_chat_session requires a local_bot name, canonical Orca session ID, personal_projection, local_pull_only and default deny",
+                ));
+            }
+        }
         if self.schema != POLICY_SCHEMA_VERSION {
             return Err(PolicyError::config(format!(
                 "Unsupported policy.toml schema {}; expected {}",

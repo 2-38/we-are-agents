@@ -202,6 +202,10 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         self.adapter.label()
     }
 
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
     pub fn key(&self) -> &str {
         &self.key
     }

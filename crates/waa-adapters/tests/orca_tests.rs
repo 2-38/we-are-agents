@@ -223,6 +223,14 @@ fn orca_init_policy_check_mcp_anti_self_approval_and_non_tty_refusal() {
         apr_id
     );
     assert_eq!(
+        responses[2]["result"]["structuredContent"]["pending"][0]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(responses[2]["result"]["structuredContent"]["pending"][0]["created_at"].is_string());
+    assert_eq!(
         responses[3]["result"]["structuredContent"]["published"],
         true
     );
