@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
 import urllib.request
 
 REPO = "kandotrun/we-are-agents"
@@ -58,7 +59,10 @@ def fetch(url, limit=2**20):
 
 
 def api(path):
-    return json.loads(fetch(f"https://api.github.com/repos/{REPO}/{path}", 4 * 1024 * 1024))
+    # Anonymous API responses can retain an old main tip or run attempt.
+    separator = "&" if "?" in path else "?"
+    fresh = f"{path}{separator}_waa={time.time_ns()}"
+    return json.loads(fetch(f"https://api.github.com/repos/{REPO}/{fresh}", 4 * 1024 * 1024))
 
 
 def check_tip(commit):

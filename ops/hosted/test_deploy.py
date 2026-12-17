@@ -326,3 +326,14 @@ class Deployment(unittest.TestCase):
             (release / "server.mjs").write_bytes(b"modified")
             with self.assertRaises(ValueError):
                 a.prepare(archive, release)
+
+    def test_fresh_github_snapshot(self):
+        with patch.object(p, "fetch", return_value=b"{}") as fetch, patch.object(
+            p.time, "time_ns", side_effect=[1, 2, 3]
+        ):
+            p.api("git/ref/heads/main")
+            p.api("git/ref/heads/main")
+            p.api("actions/runs?event=push")
+            urls = [call.args[0] for call in fetch.call_args_list]
+            self.assertNotEqual(urls[0], urls[1])
+            self.assertTrue(urls[2].endswith("?event=push&_waa=3"))
