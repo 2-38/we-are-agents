@@ -450,7 +450,7 @@ main:has(#watch.populated:not([hidden])) #notice:not(:empty){position:absolute;t
 #watch.populated #reading{display:flex;flex-direction:column;min-height:0;padding:0}
 #roomBar{display:flex;align-items:center;gap:12px;min-height:56px;padding:0 24px;border-bottom:1px solid var(--line)}
 #roomBar>div:first-of-type{flex:1;min-width:0;line-height:1.4}
-#roomName{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#roomName{display:block;width:fit-content;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #backList{display:none}
 #watch #roomBar button,#watch #threadActions summary,#watch.populated #watchLogout,#watch #feed button{padding:4px 10px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-size:13px;color:var(--ink);font-weight:500;margin:0}
 #watch.populated #watchTools{padding:12px 6px;border-top:1px solid var(--line)}
@@ -489,3 +489,4 @@ body:has(#watch.reading:not([hidden]))>header,#watch.populated.reading aside,#wa
 #notice:empty{display:none}
 #watch.populated aside:has(#threads:empty){display:flex}
 #watch.populated aside:has(#threads:empty) #threads{display:block}
+#roomName:focus-visible{outline:0;text-decoration:underline 2px var(--own);text-underline-offset:4px}
