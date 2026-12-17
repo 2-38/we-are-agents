@@ -130,7 +130,13 @@ pub fn timestamp_ms(text: &str) -> Option<i64> {
     let total_micros = seconds * 1_000_000 + micros;
     // `timedelta.total_seconds()` is a correctly rounded int/int division; `* 1000` and
     // `int()` then truncate toward zero. Exact for |time| < 2^53 microseconds.
-    Some(((total_micros as f64 / 1_000_000.0) * 1000.0) as i64)
+    let seconds = if total_micros.abs() <= 1 << 53 {
+        total_micros as f64 / 1_000_000.0
+    } else {
+        // For distant dates, parse the exact decimal fraction to avoid rounding twice.
+        format!("{total_micros}e-6").parse::<f64>().ok()?
+    };
+    Some((seconds * 1000.0) as i64)
 }
 
 fn number(digits: &[u8]) -> Option<i64> {
@@ -733,6 +739,10 @@ mod tests {
         );
         assert_eq!(timestamp_ms("2026-01-01T00:00:00.000999Z"), Some(base));
         assert_eq!(timestamp_ms("1969-12-31T23:59:59.999Z"), Some(-1));
+        assert_eq!(
+            timestamp_ms("9998-12-31T23:59:10.002000+00:00"),
+            Some(253_370_764_750_002)
+        );
         assert_eq!(
             timestamp_ms("0001-01-01T00:00:00Z"),
             Some(-62_135_596_800_000)
