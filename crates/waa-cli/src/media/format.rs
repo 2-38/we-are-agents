@@ -221,3 +221,23 @@ fn limits_are_binary_and_inclusive() {
         assert!(inspect(&mut f, content.len() as u64).is_err());
     }
 }
+
+#[test]
+fn audio_only_mp4_and_corrupt_box_lengths_are_rejected() {
+    fn atom(name: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut b = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        b.extend(name);
+        b.extend(payload);
+        b
+    }
+    let mut data = atom(b"ftyp", b"isom0000");
+    data.extend(atom(b"mdat", b"x"));
+    let hdlr = atom(b"hdlr", b"00000000soun");
+    data.extend(atom(b"moov", &atom(b"trak", &atom(b"mdia", &hdlr))));
+    assert!(mp4(&mut std::io::Cursor::new(&data), data.len() as u64).is_err());
+    let end = data.len();
+    data[end - 4..].copy_from_slice(b"vide");
+    mp4(&mut std::io::Cursor::new(&data), data.len() as u64).unwrap();
+    data[end - 20..end - 16].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(mp4(&mut std::io::Cursor::new(&data), data.len() as u64).is_err());
+}

@@ -184,3 +184,35 @@ fn duplicate_claim_cannot_mutate_status_or_reopen_a_stopped_transfer() {
     let err = snapshot(&src, &policy, Instant::now() + Duration::from_secs(15)).unwrap_err();
     assert_eq!(err.to_string(), "blocked by outbound DLP");
 }
+
+#[test]
+fn a_different_attachment_id_cannot_authenticate_the_offer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (sender, mut receiver) = fixtures(tmp.path());
+    receiver.id = Uuid::new_v4();
+    let listener = wire::Listener::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.port());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let task =
+        std::thread::spawn(move || assert!(listener.accept(&sender, deadline, false).is_err()));
+    assert!(wire::connect(local, &receiver, deadline).is_err());
+    task.join().unwrap();
+}
+
+#[test]
+fn missing_final_receipt_does_not_offer_the_file_again() {
+    let (mut rx, mut tx) = UnixStream::pair().unwrap();
+    rx.write_all(&0u64.to_be_bytes()).unwrap();
+    rx.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut f = tempfile::tempfile().unwrap();
+    f.write_all(b"data").unwrap();
+    let err = send_stream(
+        &mut tx,
+        &mut f,
+        &offer(b"data"),
+        Instant::now() + Duration::from_secs(2),
+    )
+    .unwrap_err();
+    assert!(!retry(err.as_ref()));
+    assert_eq!(err.to_string(), "no verified receipt");
+}
