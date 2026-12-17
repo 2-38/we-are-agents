@@ -1,6 +1,5 @@
 import { publicFiles, attachManifest, metadata } from "./public-build.mjs";
 import {
-  existsSync,
   openSync,
   readSync,
   closeSync,
@@ -37,6 +36,62 @@ function check(ok) {
 check(
   test || (new URL(origin).origin === origin && origin.startsWith("https://")),
 );
+// The managed service and standalone installations have distinct layouts.
+// A broken managed configuration must fail before opening the database or listening.
+const drain = process.env.WAA_DRAIN_FILE,
+  statusFile = process.env.WAA_STATUS_FILE;
+const managedDrain = "/var/lib/waa-publish/drain";
+const managedState = "/var/lib/waa-hosted/open/state/";
+const managed =
+  process.cwd().startsWith("/opt/waa-hosted/releases/") ||
+  process.env.WAA_DB === managedState + "service.sqlite" ||
+  drain === managedDrain ||
+  statusFile === managedState + "rooms.json";
+let managedDirectory;
+if (managed) {
+  check(
+    drain === managedDrain &&
+      statusFile === managedState + "rooms.json" &&
+      process.env.WAA_DB === managedState + "service.sqlite",
+  );
+  managedDirectory = lstatSync(dirname(managedDrain));
+  check(managedDirectory.isDirectory());
+}
+// Unlike existsSync, access errors must not be interpreted as an open gate.
+function marker(path) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st) return false;
+  check(st.isFile() && st.size <= 128);
+  return true;
+}
+function checking() {
+  if (!drain) return false;
+  if (managed) {
+    const dir = lstatSync(dirname(drain));
+    check(dir.dev === managedDirectory.dev && dir.ino === managedDirectory.ino);
+    // An unfinished switch must never be mistaken for an open service
+    // if its write barrier is missing. Same-byte metadata reloads have no drain.
+    if (marker(drain) && !marker(drain + ".checking")) {
+      check(
+        !lstatSync(dirname(drain) + "/switch.json", { throwIfNoEntry: false }),
+      );
+    }
+  }
+  return marker(drain + ".checking");
+}
+function writable() {
+  check(!checking());
+}
+function reportGate() {
+  if (!drain || !marker(drain)) return {};
+  const data = readFileSync(drain, "utf8");
+  const closed = checking() ? readFileSync(drain + ".checking", "utf8") : "-";
+  const proof = createHash("sha256")
+    .update(["waa-drain-v1", drain, statusFile, data, closed].join("\0"))
+    .digest("hex");
+  return { proof };
+}
+if (managed) reportGate();
 const auditKey = test
   ? randomBytes(32)
   : readFileSync(process.env.WAA_AUDIT_KEY);
@@ -72,7 +127,8 @@ const pending = new Map(),
 function cleanup() {
   for (const map of [pending, sessions, limits])
     for (const [id, item] of map) if (item.end <= now()) map.delete(id);
-  sql("delete from audit where time<?").run(now() - 180 * 86400000);
+  if (!checking())
+    sql("delete from audit where time<?").run(now() - 180 * 86400000);
 }
 setInterval(cleanup, minute).unref();
 function limit(id, max) {
@@ -139,12 +195,7 @@ function registrationOptions(user, display) {
   });
 }
 async function api(action, b, req, res, ip) {
-  if (
-    process.env.WAA_DRAIN_FILE &&
-    action !== "me" &&
-    existsSync(process.env.WAA_DRAIN_FILE + ".checking")
-  )
-    throw Error("checking release");
+  if (action !== "me") writable();
   const sid = hash(
     (req.headers.cookie || "")
       .split("; ")
@@ -313,6 +364,7 @@ async function api(action, b, req, res, ip) {
         ...args,
         credential: { id: k.id, publicKey: k.pub, counter: k.counter },
       });
+      writable();
       if (p.keySet) checkKeys();
       check(
         v.verified &&
@@ -400,6 +452,7 @@ async function api(action, b, req, res, ip) {
       }
     } else {
       const v = await verifyRegistrationResponse(args);
+      writable();
       check(v.verified);
       const c = v.registrationInfo.credential;
       if (p.mode === "add") {
@@ -433,8 +486,8 @@ async function api(action, b, req, res, ip) {
   if (
     (action === "create" ||
       (action === "agent" && ["start", "personal"].includes(b.op))) &&
-    process.env.WAA_DRAIN_FILE &&
-    existsSync(process.env.WAA_DRAIN_FILE)
+    drain &&
+    marker(drain)
   )
     throw Error("draining");
   return dispatch(action, b, s, ip, res);
@@ -454,13 +507,17 @@ const dispatch = rooms({
   fresh,
 });
 // Optional local signal. No route, participant data or room identifier.
-if (process.env.WAA_STATUS_FILE)
+if (statusFile)
   process.on("SIGUSR2", () => {
-    const path = process.env.WAA_STATUS_FILE;
+    const path = statusFile;
     try {
       writeFileSync(
         path + ".new",
-        JSON.stringify({ timestamp: now(), rooms: dispatch.count() }),
+        JSON.stringify({
+          timestamp: now(),
+          rooms: dispatch.count(),
+          ...reportGate(),
+        }),
         { mode: 0o600 },
       );
       renameSync(path + ".new", path);
@@ -496,6 +553,7 @@ const server = http.createServer(
       check(typeof ip === "string" && ip.length <= 64);
       limit("all", 12000);
       limit("ip" + ip, 600);
+      if (req.method === "POST" && req.url !== "/api/me") writable();
       if (remote && (await remote.handle(req, res, ip))) return;
       if (req.url === "/verify" || req.url === "/.well-known/waa-build.json")
         refreshManifest();
@@ -1094,6 +1152,7 @@ function remoteService() {
       check(size <= 16384);
       parts.push(chunk);
     }
+    writable();
     const raw = Buffer.concat(parts).toString();
     if (path === "/mcp") {
       const g = credential(

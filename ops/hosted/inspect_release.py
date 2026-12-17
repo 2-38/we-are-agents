@@ -3,6 +3,7 @@
 import base64
 import http.client
 import json
+import os
 import re
 from pathlib import Path
 import sqlite3
@@ -15,6 +16,14 @@ STATE = Path("/var/lib/waa-hosted/open/state")
 DB = STATE / "service.sqlite"
 INSTALL = Path("/opt/waa-hosted")
 APP = "waa-hosted"
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def db_copy(name, restore=False):
@@ -31,6 +40,8 @@ def db_copy(name, restore=False):
         src.backup(dst)
         p.require(dst.execute("pragma quick_check").fetchall() == [("ok",)])
         dst.execute("pragma journal_mode=delete")
+    with tmp.open("rb") as file:
+        os.fsync(file.fileno())
     if restore:
         for suffix in ("", "-wal", "-shm", "-journal"):
             file = Path(str(target) + suffix)
@@ -38,21 +49,53 @@ def db_copy(name, restore=False):
                 file.rename(snapshots / f"{name}.failed{suffix}")
     else:
         p.require(not target.exists())
+    if restore:
+        sync_dir(snapshots)
+        sync_dir(STATE)
     tmp.rename(target)
+    sync_dir(snapshots)
+    sync_dir(STATE)
+
+
+def gate_proof(blocked):
+    drain = p.PUBLIC / "drain"
+    checking = p.PUBLIC / "drain.checking"
+
+    def challenge(path):
+        st = path.lstat()
+        p.require(stat.S_ISREG(st.st_mode) and st.st_size == 66)
+        raw = path.read_text(encoding="ascii")
+        p.require(re.fullmatch('"[a-f0-9]{64}"', raw))
+        return raw
+
+    try:
+        closed = challenge(checking)
+    except FileNotFoundError:
+        closed = "-"
+    p.require((closed != "-") == blocked)
+    fields = ["waa-drain-v1", str(drain), str(STATE / "rooms.json"), challenge(drain), closed]
+    return p.digest("\0".join(fields).encode())
 
 
 def empty(since):
+    # Nanoseconds distinguish this protocol from the previous millisecond-only
+    # counter. A mixed pair of operator files cannot silently bypass the proof.
+    blocked, since = divmod(since, 10**20)
+    p.require(blocked in (0, 1) and since >= 10**18)
+    expected = gate_proof(bool(blocked))
     file = STATE / "rooms.json"
     for _ in range(30):
         try:
             data = json.loads(file.read_bytes())
-            if since <= data["timestamp"] <= int(time.time() * 1000):
-                p.require(type(data["rooms"]) is int)
+            if (since // 1_000_000 <= data["timestamp"] <= time.time_ns() // 1_000_000
+                    and data.get("proof") == expected):
+                p.require(type(data["rooms"]) is int and data["rooms"] >= 0)
+                p.require(gate_proof(bool(blocked)) == expected)
                 return data["rooms"] == 0
         except (FileNotFoundError, json.JSONDecodeError):
             pass
         time.sleep(0.1)
-    raise ValueError("no fresh count")
+    raise ValueError("no fresh proof of application gate state")
 
 
 def web(path, external=False):

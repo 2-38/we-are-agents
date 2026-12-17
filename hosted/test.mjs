@@ -156,6 +156,60 @@ test("isolated hosted service", async (t) => {
   await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
   assert.equal(await page.locator("#keys div").count(), 1);
+  const drain = statusDir + "/drain",
+    barrier = drain + ".checking";
+  const post = async (action, data = {}) =>
+    page.request.post(origin + "/api/" + action, {
+      headers: { Origin: origin },
+      data,
+    });
+  const removal = await (await post("begin", { mode: "delete" })).json();
+  const response = await page.evaluate(
+    (optionsJSON) => SimpleWebAuthnBrowser.startAuthentication({ optionsJSON }),
+    removal.options,
+  );
+  // An old operator writes empty files, including when the new process starts.
+  writeFileSync(drain, "");
+  writeFileSync(barrier, "");
+  assert.equal((await post("me")).status(), 200);
+  for (const [op, data] of [
+    ["finish", { id: removal.id, response }],
+    ["pair", { name: "blocked" }],
+    ["logout", {}],
+  ]) {
+    assert.equal((await post(op, data)).status(), 400);
+  }
+  const proof = async (closed) => {
+    const nonce = JSON.stringify("a".repeat(64));
+    writeFileSync(drain, nonce);
+    if (closed) writeFileSync(barrier, JSON.stringify("b".repeat(64)));
+    const expected = digest(
+      Buffer.from(
+        [
+          "waa-drain-v1",
+          drain,
+          statusFile,
+          nonce,
+          closed ? readFileSync(barrier, "utf8") : "-",
+        ].join("\0"),
+      ),
+    );
+    child.kill("SIGUSR2");
+    for (let i = 0; i < 100; i++) {
+      if (
+        existsSync(statusFile) &&
+        JSON.parse(readFileSync(statusFile)).proof === expected
+      )
+        return;
+      await delay(10);
+    }
+    assert.fail("No fresh drain proof");
+  };
+  await proof(true);
+  rmSync(barrier);
+  await proof(false);
+  assert.ok((await (await post("me")).json()).name);
+  rmSync(drain);
   await verifyRooms(page);
   const guest = await browser.newPage({
     viewport: { width: 375, height: 750 },
@@ -169,13 +223,14 @@ test("isolated hosted service", async (t) => {
   await page.fill("#nickname", "招待者");
   await page.click("#start");
   await page.waitForSelector("#qr");
+  rmSync(statusFile);
   child.kill("SIGUSR2");
   for (let i = 0; i < 100 && !existsSync(statusFile); i++) await delay(20);
   const status = JSON.parse(readFileSync(statusFile));
   assert.ok(status.rooms >= 1);
   assert.deepEqual(Object.keys(status).sort(), ["rooms", "timestamp"]);
   assert.equal(statSync(statusFile).mode & 0o777, 0o600);
-  writeFileSync(statusDir + "/drain", "1");
+  writeFileSync(statusDir + "/drain", "");
   const body = JSON.stringify({
     minutes: 5,
     max: 1,

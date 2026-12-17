@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import time
 import policy as p
-from inspect_release import APP, INSTALL
+from inspect_release import APP, INSTALL, sync_dir
 
 BASE = Path("/opt/waa-deploy")
 CURRENT = INSTALL / "current"
@@ -44,8 +44,12 @@ def service(*args):
 
 def atomic(path, data):
     temporary = path.with_suffix(".writing")
-    temporary.write_text(json.dumps(data))
+    with temporary.open("w") as file:
+        file.write(json.dumps(data))
+        file.flush()
+        os.fsync(file.fileno())
     os.replace(temporary, path)
+    sync_dir(path.parent)
 
 
 def link(path, destination):
@@ -53,6 +57,7 @@ def link(path, destination):
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(destination)
     os.replace(temporary, path)
+    sync_dir(path.parent)
 
 
 def read_request():
@@ -160,8 +165,21 @@ def prepare(archive, release):
                     file.write(data)
             (dest / "bin/node").chmod(0o755)
             dest.chmod(0o755)
+            sync_tree(dest)
             dest.rename(release)
+            sync_dir(RELEASES)
         return hashes
+
+
+def sync_tree(directory):
+    def fail(error):
+        raise error
+
+    for root, _, files in os.walk(directory, topdown=False, onerror=fail):
+        for name in files:
+            with (Path(root) / name).open("rb") as file:
+                os.fsync(file.fileno())
+        sync_dir(root)
 
 
 def check_tree(directory, hashes):
@@ -187,15 +205,34 @@ def check_health(release, external):
     raise ValueError("health check failed")
 
 
+def observe(blocked=True):
+    # Only root changes the gate. The running service reports what it actually
+    # sees via the existing private signal and app-UID status reader.
+    atomic(DRAIN, os.urandom(32).hex())
+    # Encode the required phase in the existing integer-only empty command.
+    since = time.time_ns() + (10**20 if blocked else 0)
+    service("kill", "--kill-whom=main", "--signal=SIGUSR2")
+    return child(APP, "empty", str(since)) == b"empty\n"
+
+
 def wait_empty():
     deadline = time.monotonic() + 3700
     while time.monotonic() < deadline:
-        since = time.time_ns() // 1_000_000
-        service("kill", "--kill-whom=main", "--signal=SIGUSR2")
-        if child(APP, "empty", str(since)) == b"empty\n":
+        if observe(False):
             return
         time.sleep(10)
     raise TimeoutError()
+
+
+def reopen():
+    # A previous unlink may have succeeded while its directory sync failed.
+    # Flush that absence before removing the write barrier, including on restart.
+    p.require(not TRANSACTION.exists())
+    sync_dir(p.PUBLIC)
+    CHECKING.unlink(missing_ok=True)
+    sync_dir(p.PUBLIC)
+    DRAIN.unlink(missing_ok=True)
+    sync_dir(p.PUBLIC)
 
 
 def rollback():
@@ -208,6 +245,8 @@ def rollback():
         else:
             service("stop")
         if tx["restore"]:
+            # Never restore across an unproven window of possible user writes.
+            p.require(tx.get("closed") is True and tx.get("gate") == p.digest(CHECKING.read_bytes()))
             child(APP, "restore", tx["job"])
             tx["restore"] = False
             atomic(TRANSACTION, tx)
@@ -216,12 +255,14 @@ def rollback():
             link(p.PUBLIC / "current", tx["published"])
         else:
             (p.PUBLIC / "current").unlink(missing_ok=True)
+            sync_dir(p.PUBLIC)
         if not tx["reload"]:
             service("start")
         check_health(previous, False)
+        if not tx["reload"]:
+            p.require(observe())
         TRANSACTION.unlink()
-    CHECKING.unlink(missing_ok=True)
-    DRAIN.unlink(missing_ok=True)
+    reopen()
 
 
 def newer(current, info):
@@ -258,32 +299,42 @@ def switch(job, info, directory, release, hashes):
     evidence = (info["commit"], info["run"], info["attempt"])
     try:
         if not same:
-            DRAIN.touch()
             wait_empty()
         child("waa-verify", "tip", *evidence)
         check_tree(release, hashes)
         if not same:
-            CHECKING.touch()
+            atomic(CHECKING, os.urandom(32).hex())
+            p.require(observe())
+            tx["gate"] = p.digest(CHECKING.read_bytes())
         atomic(TRANSACTION, tx)
         if not same:
             service("stop")
             child(APP, "backup", job)
             tx["restore"] = True
+            tx["closed"] = False
             atomic(TRANSACTION, tx)
         atomic(release / "waa-build.json", info)
         if not same:
             link(CURRENT, release)
             service("start")
         check_health(release, False)
+        if not same:
+            p.require(observe())
+            tx["closed"] = True
+            atomic(TRANSACTION, tx)
         link(public, directory)
         check_health(release, True)
         child("waa-verify", "tip", *evidence)
+        if not same:
+            # Losing the final proof is not evidence that writes stayed blocked.
+            tx["closed"] = False
+            atomic(TRANSACTION, tx)
+            p.require(observe() and tx["gate"] == p.digest(CHECKING.read_bytes()))
         TRANSACTION.unlink()
     except BaseException:
         rollback()
         raise
-    CHECKING.unlink(missing_ok=True)
-    DRAIN.unlink(missing_ok=True)
+    reopen()
 
 
 def main():
@@ -311,7 +362,9 @@ def main():
                 release = RELEASES / sha[:12]
                 directory = released / job
                 hashes = prepare(stage / "waa-hosted.tar.gz", release)
+                sync_tree(stage)
                 stage.rename(directory)
+                sync_dir(released)
             switch(job, info, directory, release, hashes)
             status.update(status="success", sha256=sha)
         finally:

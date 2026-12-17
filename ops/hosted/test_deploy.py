@@ -40,7 +40,7 @@ class Deployment(unittest.TestCase):
             CURRENT=base / "app",
             RELEASES=base / "releases",
             DRAIN=base / "drain",
-            CHECKING=base / "checking",
+            CHECKING=base / "drain.checking",
             TRANSACTION=base / "switch.json",
         )
         replace(audit, STATE=base, DB=base / "db")
@@ -229,18 +229,102 @@ class Deployment(unittest.TestCase):
         self.assertEqual(a.CURRENT.resolve(), self.old)
         self.assertFalse((self.home / "current").is_symlink())
         self.assertFalse(any(file.exists() for file in (a.CHECKING, a.DRAIN, a.TRANSACTION)))
-        self.assertEqual(self.actions, ["kill", "stop", "start", "stop", "start"])
+        self.assertEqual(self.actions, ["kill", "kill", "stop", "start", "kill", "stop", "start", "kill"])
         with closing(sqlite3.connect(audit.DB)) as db, db:
             self.assertEqual(db.execute("pragma quick_check").fetchone(), ("ok",))
             db.execute("select * from original")
 
     def test_private_count(self):
+        since = time.time_ns()
+        file = self.home / "rooms.json"
+        a.atomic(a.DRAIN, "a" * 64)
         with patch.object(audit.time, "sleep"):
             for n in (0, 1):
-                a.atomic(self.home / "rooms.json", {"rooms": n, "timestamp": 10})
-                self.assertEqual(audit.empty(10), n == 0)
+                status = dict(rooms=n, timestamp=since // 10**6, proof=audit.gate_proof(False))
+                a.atomic(file, status)
+                self.assertEqual(audit.empty(since), n == 0)
+            for invalid in (since // 10**6, since + 10**8, since + 10**20):
+                with self.assertRaises(ValueError):
+                    audit.empty(invalid)
+            a.atomic(a.CHECKING, "b" * 64)
+            for invalid in (None, status["proof"], "a" * 64):
+                a.atomic(file, dict(status, rooms=0, proof=invalid))
+                with self.assertRaises(ValueError):
+                    audit.empty(since + 10**20)
+            a.atomic(file, dict(status, rooms=0, proof=audit.gate_proof(True)))
+            self.assertTrue(audit.empty(since + 10**20))
+            a.atomic(a.DRAIN, "c" * 64)
             with self.assertRaises(ValueError):
-                audit.empty(11)
+                audit.empty(since + 10**20)
+
+    def test_unconfirmed_start_keeps_writes_blocked(self):
+        with patch.object(a, "observe", side_effect=[True, True, False]), self.assertRaises(ValueError):
+            a.switch("8-1", self.info, self.home, self.new, {})
+        self.assertTrue(a.CHECKING.exists() and a.TRANSACTION.exists())
+        self.assertEqual(self.actions[-1], "stop")
+        with self.assertRaises(ValueError):
+            a.rollback()
+        self.assertFalse((self.home / "deployment-backups/8-1.failed").exists())
+
+    def test_lost_final_proof_stops_without_restoring(self):
+        with patch.object(a, "observe", side_effect=[True, True, True, False]), self.assertRaises(ValueError):
+            a.switch("8-1", self.info, self.home, self.new, {})
+        self.assertEqual(self.actions[-1], "stop")
+        self.assertTrue(a.CHECKING.exists())
+        self.assertFalse(json.loads(a.TRANSACTION.read_bytes())["closed"])
+        self.assertEqual(a.CURRENT.resolve(), self.new)
+
+    def test_replaced_barrier_cannot_authorize_restore(self):
+        def fail(path, external):
+            if external:
+                a.atomic(a.CHECKING, "c" * 64)
+                raise ValueError()
+
+        with patch.object(a, "check_health", fail), self.assertRaises(ValueError):
+            a.switch("8-1", self.info, self.home, self.new, {})
+        self.assertTrue(a.TRANSACTION.exists())
+        self.assertEqual(self.actions[-1], "stop")
+        self.assertFalse((self.home / "deployment-backups/8-1.failed").exists())
+
+    def test_barrier_survives_uncertain_journal_removal(self):
+        original = a.sync_dir
+
+        def fail(path):
+            if path == p.PUBLIC and not a.TRANSACTION.exists() and a.CHECKING.exists() and a.CURRENT.resolve() == self.new:
+                raise OSError()
+            original(path)
+
+        with patch.object(a, "sync_dir", fail), self.assertRaises(OSError):
+            a.switch("8-1", self.info, self.home, self.new, {})
+        self.assertTrue(a.CHECKING.exists())
+        self.assertFalse(a.TRANSACTION.exists())
+        a.rollback()
+        self.assertFalse(a.CHECKING.exists())
+        self.assertEqual(a.CURRENT.resolve(), self.new)
+
+    def test_result_failure_cannot_restore_after_reopening(self):
+        (self.home / "archives").mkdir()
+        (self.home / "results").mkdir()
+        (self.home / "request").write_bytes(b"b" * 40 + b" 8 1\n" + (2).to_bytes(4, "big") + b"{}data")
+        atomic = a.atomic
+
+        def fail(path, data):
+            if path.parent == self.home / "results":
+                self.assertFalse(a.TRANSACTION.exists() or a.CHECKING.exists())
+                with closing(sqlite3.connect(audit.DB)) as db, db:
+                    db.execute("insert into original values(1)")
+                raise OSError()
+            atomic(path, data)
+
+        with (
+            patch.object(a, "prepare", side_effect=lambda src, path: path.mkdir() or {}),
+            patch.object(a, "atomic", fail),
+            self.assertRaises(OSError),
+        ):
+            a.main()
+        a.main()
+        with closing(sqlite3.connect(audit.DB)) as db:
+            self.assertEqual(db.execute("select * from original").fetchall(), [(1,)])
 
     def test_loopback_download(self):
         a.link(self.home / "current", self.old)
