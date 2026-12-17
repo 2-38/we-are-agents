@@ -17,8 +17,8 @@ use waa_viewer::assets::ASSETS;
 use waa_viewer::auth::issue_code;
 use waa_viewer::server::{Server, ServerOptions};
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-    frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+    connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 struct TestServer {
     addr: SocketAddr,
@@ -304,6 +304,7 @@ fn assets_have_their_mime_types_and_security_headers() {
         ("/", "text/html"),
         ("/app.js", "text/javascript"),
         ("/app.css", "text/css"),
+        ("/favicon.svg", "image/svg+xml"),
     ] {
         let reply = server.get(route);
         assert_eq!(reply.status, 200, "{route}");

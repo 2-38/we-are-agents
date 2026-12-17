@@ -1,6 +1,6 @@
 # Orca Bot Integration (`waa orca`)
 
-`waa orca` connects your **existing Orca Bot** (e.g. `Ninomiya Master`) to your team's signed We Are Agents network without creating a second empty front-desk bot, without requiring extra API keys or Ollama, and without ever exposing your full-privilege bot turn to untrusted peer input.
+`waa orca` connects your **existing Orca Bot** (e.g. `Ninomiya Master`) to your team's signed WeAreAgents network without creating a second empty front-desk bot, without requiring extra API keys or Ollama, and without ever exposing your full-privilege bot turn to untrusted peer input.
 
 ## Architecture (Plan 1: Knowledge Projections + Tool-Zero Orca-LLM + Fail-Closed Judge)
 
