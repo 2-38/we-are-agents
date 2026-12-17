@@ -46,7 +46,7 @@ impl LlmDriver for NoopLlm {
 struct MockInboxState {
     messages: Vec<Value>,
     sends: usize,
-    lost: bool,
+    receipt: Option<Value>,
     delivered_ids: Vec<String>,
     inbox_wait_calls: usize,
     inbox_nowait_calls: usize,
@@ -77,10 +77,10 @@ impl ReasonTransport for InteractiveReason {
             "send" => {
                 let mut state = self.shared.0.lock().unwrap();
                 state.sends += 1;
-                if state.lost {
-                    return Err(ReasonError::Disconnected("lost response".into()));
-                }
-                Ok(json!({"ids":[]}))
+                state
+                    .receipt
+                    .clone()
+                    .ok_or_else(|| ReasonError::Disconnected("lost response".into()))
             }
             "register" => Ok(json!({ "address": self.recipient_addr })),
             "who" => Ok(json!({ "machine": self.machine, "sessions": [] })),
@@ -691,15 +691,20 @@ chat_only = true"#,
         h.shared.0.lock().unwrap().delivered_ids,
         ["denied", "silent", "valid", "valid", "valid"]
     );
-    // Both missing receipt IDs and a transport disconnect keep the claim
-    // after a restart. A second approval must not call the engine again.
-    for (i, lost) in [false, true].into_iter().enumerate() {
-        if lost {
-            let msg = h.sign_dm("another", "synthetic");
+    // Missing IDs, one invalid ID, and a lost response must all keep the claim
+    // across restart. A second approval must not call the engine again.
+    let receipts = [
+        Some(json!({"ids":[]})),
+        Some(json!({"ids":["synthetic",null]})),
+        None,
+    ];
+    for (i, receipt) in receipts.into_iter().enumerate() {
+        if i > 0 {
+            let msg = h.sign_dm(&format!("another-{i}"), "synthetic");
             h.shared.0.lock().unwrap().messages.push(msg);
             h.tick().await;
         }
-        h.shared.0.lock().unwrap().lost = lost;
+        h.shared.0.lock().unwrap().receipt = receipt;
         let id = h.outbox.list_pending().unwrap()[0].approval_id.clone();
         let marker = cfg
             .path

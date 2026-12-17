@@ -889,6 +889,34 @@ manifest_request_cooldown_secs = 1
             }
         }
     }
+
+    // The owner may supersede the pending item while the terminal prompt is open.
+    let id = outbox.list_pending().unwrap()[0].approval_id.clone();
+    let mut other = OutboxStore::open(&policy.outbox_db_path()).unwrap();
+    let result = approve_outbox_item(
+        &id,
+        None,
+        &mailbox,
+        &policy,
+        &mut outbox,
+        &audit,
+        true,
+        |_, _| {
+            assert_eq!(
+                other
+                    .supersede_group_thread("grp_koujo", "thr_ask")
+                    .unwrap(),
+                1
+            );
+            true
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        other.get(&id).unwrap().unwrap().status,
+        OutboxStatus::Superseded
+    );
+    assert!(reason.take_sent().is_empty());
 }
 
 struct CountingLlm {

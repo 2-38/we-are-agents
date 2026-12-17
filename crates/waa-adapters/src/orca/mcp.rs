@@ -2,6 +2,18 @@
 use super::*;
 use std::path::PathBuf;
 
+const ORCA_MCP_INSTRUCTIONS: &str = "Scoped owner-bot tools for We Are Agents (Plan 1: Knowledge Projection + Two-Stage Outbox). \
+     Use projection_write to publish tier-scoped public summaries and coarse availability only (gated by DLP and independent Judge). \
+     Use pending_list to inspect owner-approval items with local IDs and timestamps. \
+     Use propose_reply to submit a reply draft through static DLP and the independent Judge. \
+     Approval of pending outbox drafts and editing policy.toml are intentionally unavailable from MCP; only the owner can approve in an interactive terminal.";
+
+const ORCA_PROJECT_COLLAB_MCP_INSTRUCTIONS: &str = "Scoped project-collab tools for We Are Agents (mode = project_collab). \
+     Use group_list and group_thread_context to read verified, framed group conversation history (quarantined messages are excluded). \
+     Use group_propose_post to submit group replies through static DLP, the independent fail-closed Judge, and anti-runaway round/loop guards. \
+     Draft PRs only on allowed_repos; main merges, production/Jetson deploys, secret reads, and personal-config edits are hard-blocked. \
+     Approval of pending outbox drafts, policy.toml edits, and owner-key operations are physically unavailable from MCP.";
+
 #[derive(Clone)]
 struct JudgedTool {
     pol_path: PathBuf,
