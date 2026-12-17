@@ -39,6 +39,7 @@ function button(parent, label, fn) {
   b.onclick = run(fn);
   parent.append(b);
 }
+import { mountMedia } from "./channel.js";
 import { newCode, vault, expire } from "./vault.js";
 let scope,
   opened,
@@ -315,6 +316,7 @@ if (joining) {
 let session;
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
 function stop() {
+  for (const row of session?.peers.values() ?? []) row.media?.close();
   session = null;
   lockHistory();
   resetSaving();
@@ -347,6 +349,7 @@ $("start").onclick = run(async () => {
       : [null, encode(crypto.getRandomValues(new Uint8Array(32)))];
     const details = {
       name: $("nickname").value,
+      media: true,
       pub: self.pub,
       ticket: await ticketHash(secret),
     };
@@ -485,12 +488,37 @@ async function render(s, p) {
       );
       button(card, "切断・拒否", () => call("leave", { id: p.id }));
     }
-    row = { card, link, controls };
+    let chain = Promise.resolve();
+    const send = (text, media = false) => {
+      const next = chain.then(async () => {
+        if (session !== s || !s.peers.has(p.id)) throw Error();
+        return api("send", {
+          ...s.auth,
+          id: p.id,
+          ...(await link.seal(text, media)),
+        });
+      });
+      chain = next.catch(() => {});
+      return next;
+    };
+    row = { card, link, controls, send };
     s.peers.set(p.id, row);
   }
   if (!p.accepted) return;
   if (!row.log) {
     row.controls.remove();
+    if (p.media)
+      row.media = mountMedia(
+        row.card,
+        (data) => row.send(JSON.stringify(data), true),
+        s.end,
+      );
+    else
+      element(
+        row.card,
+        "small",
+        "ファイル転送には双方の対応版と双方向の承認が必要です。",
+      );
     row.log = element(row.card, "div");
     row.log.setAttribute("role", "log");
     if (joining && !p.write) {
@@ -504,7 +532,7 @@ async function render(s, p) {
         const text = input.value;
         input.disabled = true;
         try {
-          await call("send", { id: p.id, ...(await row.link.seal(text)) });
+          await row.send(text);
           record(s, p.name, text, true);
           element(row.log, "p", text).className = "mine";
           input.value = "";
@@ -519,6 +547,11 @@ async function render(s, p) {
     if (m.n !== (s.seen[p.id] || 0) + 1)
       element(row.log, "small", "未受信の発言があります");
     const text = await row.link.open(m);
+    if (m.media) {
+      s.seen[p.id] = m.n;
+      row.media?.receive(JSON.parse(text));
+      continue;
+    }
     record(s, p.name, text, false);
     element(row.log, "p", text);
     s.seen[p.id] = m.n;
@@ -535,6 +568,9 @@ async function poll(s) {
       s.seen,
       s.revision,
       () => s === session,
+      () => {
+        for (const row of s.peers.values()) row.media?.close();
+      },
     );
     s.revision = state.revision;
     if (s !== session) return;
@@ -551,6 +587,7 @@ async function poll(s) {
         : "受付は終了しました";
     for (const [id, row] of s.peers)
       if (!peers.some((p) => p.id === id)) {
+        row.media?.close();
         row.card.remove();
         s.peers.delete(id);
       }

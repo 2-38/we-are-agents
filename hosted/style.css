@@ -292,3 +292,5 @@ pre {
     font-size: 17px;
   }
 }
+#peers details { overflow-wrap: anywhere; }
+#peers details input[type="file"] { max-width: 100%; }

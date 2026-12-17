@@ -64,18 +64,23 @@ export async function channel(self, peer, secret, room, id, host) {
     receive = await derive(!host);
   let written = 0,
     read = 0;
-  const params = (n, direction) => {
+  const params = (n, direction, media) => {
     const iv = new Uint8Array(12);
     new DataView(iv.buffer).setUint32(8, n);
     return {
       name: "AES-GCM",
       iv,
-      additionalData: payload([...context, direction, n]),
+      additionalData: payload([
+        ...context,
+        direction,
+        n,
+        ...(media === true ? ["media-v1"] : []),
+      ]),
     };
   };
   return {
     code: encode(await digest(payload(context))).slice(0, 10),
-    async seal(text) {
+    async seal(text, media = false) {
       if (
         typeof text !== "string" ||
         !text.trim() ||
@@ -86,15 +91,20 @@ export async function channel(self, peer, secret, room, id, host) {
       const n = ++written;
       return {
         n,
+        ...(media ? { media: true } : {}),
         box: encode(
-          await subtle.encrypt(params(n, host), send, encoder.encode(text)),
+          await subtle.encrypt(
+            params(n, host, media),
+            send,
+            encoder.encode(text),
+          ),
         ),
       };
     },
-    async open({ n, box }) {
+    async open({ n, box, media }) {
       if (!Number.isSafeInteger(n) || n <= read || n > 10000) throw Error();
       const clear = await subtle.decrypt(
-        params(n, !host),
+        params(n, !host, media),
         receive,
         decode(box),
       );
@@ -106,7 +116,7 @@ export async function channel(self, peer, secret, room, id, host) {
 }
 
 // Retry reads only. The last authenticated, decrypted sequence stays unchanged.
-export async function pollState(api, auth, seen, revision, active) {
+export async function pollState(api, auth, seen, revision, active, interrupt) {
   for (let retry = 0; active(); retry++) {
     try {
       return await api("poll", {
@@ -116,6 +126,7 @@ export async function pollState(api, auth, seen, revision, active) {
         revision: retry ? undefined : revision,
       });
     } catch (error) {
+      interrupt?.();
       if (
         retry >= 3 ||
         !["TimeoutError", "TypeError", "NetworkError"].includes(error.name)
@@ -125,4 +136,654 @@ export async function pollState(api, auth, seen, revision, active) {
     }
   }
   throw Error();
+}
+
+// Shared by the web UI and the single-session CLI's loopback page.
+// Keep this function self-contained. Only negotiation crosses the room relay.
+export function mountMedia(parent, signal, end) {
+  const block = 1024 * 1024,
+    limits = { png: 200 * block, mp4: 5120 * block };
+  const ok = (value) => {
+    if (!value) throw Error();
+  };
+  const valid = (kind, size) =>
+    typeof kind === "string" &&
+    Object.hasOwn(limits, kind) &&
+    Number.isSafeInteger(size) &&
+    size >= 32 &&
+    size <= limits[kind];
+  const root = document.createElement("details");
+  parent.append(root);
+  function add(tag, text) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    root.append(el);
+    return el;
+  }
+  add("summary", "画像・動画を直接転送");
+  add(
+    "p",
+    "PNG 200 MiB・MP4 5 GiB まで。両者の IP が相手に伝わります。直接つながらない回線では転送できません。期限・切断・画面を閉じたときは破棄します。再開は同じ画面と接続が有効な間だけです。",
+  );
+  const status = add("p", "終了予定 " + new Date(end).toLocaleTimeString());
+  status.setAttribute("role", "status");
+  if (
+    !globalThis.RTCPeerConnection ||
+    !globalThis.crypto?.subtle ||
+    !globalThis.isSecureContext
+  ) {
+    status.textContent =
+      "この端末では直接接続を利用できません。HTTPS または専用端末の画面を対応ブラウザで開いてください。";
+    return {
+      close() {},
+      receive(m) {
+        if (m?.action === "invite" && typeof m.id === "string")
+          signal({ id: m.id, action: "cancel" }).catch(() => {});
+      },
+    };
+  }
+  const canSave =
+    typeof globalThis.showSaveFilePicker === "function" &&
+    typeof globalThis.FileSystemFileHandle?.prototype?.createWritable ===
+      "function";
+  if (!canSave)
+    add(
+      "p",
+      "このブラウザは分割保存に非対応です。送信のみ利用できます。受信にはパソコン版 Chrome または Edge をお試しください。",
+    );
+  add(
+    "p",
+    "新しい保存先を選んでください。中止時は空のファイルが残る場合があります。形式検査後も安全性は保証できません。知らない相手のファイルは開かないでください。",
+  );
+  const consent = add("label", "今回の転送で相手への IP 開示を許可する");
+  const agree = document.createElement("input");
+  agree.type = "checkbox";
+  consent.prepend(agree);
+  consent.className = "choice";
+  const discovery = add(
+    "label",
+    "両者が選んだ場合のみ Cloudflare STUN で接続先を探す。Cloudflare が接続元 IP とポートを扱います。相手に IP が伝わり、ファイルは直接送られます。",
+  );
+  const stun = document.createElement("input");
+  stun.type = "checkbox";
+  discovery.prepend(stun);
+  discovery.className = "choice";
+  const file = add("input", "");
+  file.type = "file";
+  file.accept = ".png,.mp4";
+  file.disabled = true;
+  const button = (name, fn) => {
+    const el = add("button", name);
+    el.type = "button";
+    el.onclick = () => {
+      // Capture the job created synchronously by the click, including send.
+      const action = (async () => fn())();
+      const started = job;
+      action.catch(() => {
+        if (job === started) cancel("操作に失敗したため中止しました。");
+      });
+    };
+    return el;
+  };
+  let job = null,
+    closed = false;
+  const live = (j) => !closed && job === j && Date.now() < end;
+  const say = (text) => {
+    status.textContent = text;
+  };
+  const hash = async (bytes) =>
+    new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const hex = (a) =>
+    Array.from(a, (v) => v.toString(16).padStart(2, "0")).join("");
+  const pauseMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const tell = (j, action, data = {}) => {
+    ok(live(j));
+    return signal({ action, id: j.id, ...data });
+  };
+  function drop(j) {
+    const pc = j.pc;
+    j.pc = null;
+    j.dc = null;
+    if (pc) pc.close();
+    clearTimeout(j.timeout);
+  }
+  function reset(text) {
+    const j = job;
+    job = null;
+    if (j) {
+      drop(j);
+      if (j.writer) j.writer.abort().catch(() => {});
+    }
+    agree.checked = false;
+    stun.checked = false;
+    file.value = "";
+    say(text);
+    refresh();
+  }
+  function cancel(text = "転送を中止しました。", notify = true) {
+    if (job && live(job) && notify) tell(job, "cancel").catch(() => {});
+    reset(text);
+  }
+  function refresh() {
+    file.disabled = closed || !agree.checked || !!job;
+    send.disabled = file.disabled || !file.files.length;
+    accept.hidden = job?.stage !== "invited";
+    accept.disabled = !agree.checked;
+    stop.hidden = !job || job.stage === "finishing";
+    pause.hidden = job?.stage !== "active";
+    resume.hidden = job?.stage !== "paused" || !!job?.file;
+    discovery.hidden = consent.hidden = !!job && job.stage !== "invited";
+  }
+  const make = (id, kind, size, source) => ({
+    id,
+    kind,
+    size,
+    file: source,
+    discover: !!source && stun.checked,
+    stage: source ? "sent" : "invited",
+    n: 0,
+    hashes: new Uint8Array(Math.ceil(size / block) * 32),
+    parser: { skip: 0, partial: new Uint8Array() },
+    generation: 0,
+  });
+  const send = button("転送を申請", async () => {
+    const source = file.files[0];
+    const kind = source.name.split(".").pop().toLowerCase();
+    if (closed || job || !agree.checked || !valid(kind, source.size))
+      return say("PNG 200 MiB・MP4 5 GiB までのファイルを選んでください。");
+    const j = (job = make(crypto.randomUUID(), kind, source.size, source));
+    refresh();
+    const first = new Uint8Array(await source.slice(0, block).arrayBuffer());
+    inspect(j, first, 0);
+    if (!live(j)) return;
+    say("相手の許可を待っています。");
+    await tell(j, "invite", { kind, size: j.size, discover: j.discover });
+  });
+  const accept = button("保存先を選んで受信", async () => {
+    const j = job;
+    ok(live(j) && agree.checked && j.stage === "invited" && canSave);
+    j.discover = j.discover && stun.checked;
+    j.stage = "selecting";
+    refresh();
+    const handle = await showSaveFilePicker({
+      suggestedName: "WAA-" + Date.now() + "." + j.kind,
+      excludeAcceptAllOption: true,
+      types: [
+        {
+          description: j.kind,
+          accept: {
+            [j.kind === "png" ? "image/png" : "video/mp4"]: ["." + j.kind],
+          },
+        },
+      ],
+    });
+    ok(live(j) && handle.name.toLowerCase().endsWith("." + j.kind));
+    ok((await handle.getFile()).size === 0 && live(j));
+    const writer = await handle.createWritable();
+    if (!live(j)) {
+      await writer.abort();
+      return;
+    }
+    j.writer = writer;
+    await request(j);
+  });
+  const stop = button("拒否・中止", () => cancel());
+  const pause = button("一時停止", () => suspend(job, true));
+  const resume = button("ここから再開", () => request(job));
+  agree.onchange = file.onchange = refresh;
+  refresh();
+  // Scan only supported top-level structures, including headers spanning blocks.
+  function inspect(j, bytes, offset) {
+    const state = { ...j.parser };
+    // ISO BMFF: require a bounded movie box containing an actual video handler.
+    function movie(bytes) {
+      const boxes = (lo, hi, kind, visit) => {
+        let found = false;
+        while (lo < hi) {
+          ok(hi - lo >= 8);
+          const n = new DataView(
+            bytes.buffer,
+            bytes.byteOffset + lo,
+            8,
+          ).getUint32(0);
+          ok(n >= 8 && lo + n <= hi);
+          if (ascii(bytes.subarray(lo + 4, lo + 8)) === kind)
+            found = visit(lo + 8, lo + n) || found;
+          lo += n;
+        }
+        return found;
+      };
+      return boxes(0, bytes.length, "trak", (start, stop) =>
+        boxes(start, stop, "mdia", (a, b) =>
+          boxes(
+            a,
+            b,
+            "hdlr",
+            (x, y) =>
+              y - x >= 12 && ascii(bytes.subarray(x + 8, x + 12)) === "vide",
+          ),
+        ),
+      );
+    }
+    const ascii = (a) => String.fromCharCode(...a);
+    let i = 0;
+    if (!offset && j.kind === "png") {
+      ok(hex(bytes.subarray(0, 8)) === "89504e470d0a1a0a");
+      i = 8;
+    }
+    while (i < bytes.length) {
+      if (state.skip) {
+        const n = Math.min(state.skip, bytes.length - i);
+        if (state.movie) {
+          state.movie.set(
+            bytes.subarray(i, i + n),
+            state.movie.length - state.skip,
+          );
+          if (n === state.skip) {
+            ok(movie(state.movie));
+            state.movie = null;
+            state.meta = true;
+          }
+        }
+        i += n;
+        state.skip -= n;
+        continue;
+      }
+      ok(!state.end);
+      const head = new Uint8Array(16);
+      head.set(state.partial);
+      const start = offset + i - state.partial.length;
+      const take = Math.min(16 - state.partial.length, bytes.length - i);
+      head.set(bytes.subarray(i, i + take), state.partial.length);
+      const count = state.partial.length + take;
+      const view = new DataView(head.buffer);
+      const len = view.getUint32(0);
+      const need = j.kind === "mp4" && len === 1 ? 16 : 8;
+      if (count < need) {
+        state.partial = head.slice(0, count);
+        break;
+      }
+      const type = ascii(head.subarray(4, 8));
+      const size =
+        j.kind === "png"
+          ? len + 12
+          : need === 16
+            ? Number(view.getBigUint64(8))
+            : len;
+      ok(size >= need && start + size <= j.size);
+      if (j.kind === "png") {
+        if (start === 8) {
+          ok(type === "IHDR" && len === 13);
+          const w = view.getUint32(8),
+            h = view.getUint32(12);
+          ok(w > 0 && h > 0 && w * h <= 200000000);
+        } else ok(type !== "IHDR");
+        ok(
+          [
+            "IHDR",
+            "PLTE",
+            "IDAT",
+            "IEND",
+            "sRGB",
+            "gAMA",
+            "cHRM",
+            "pHYs",
+            "tRNS",
+            "bKGD",
+            "sBIT",
+          ].includes(type),
+        );
+        if (type === "IDAT" && len > 0) state.data = true;
+        if (type === "IEND") {
+          ok(len === 0 && start + size === j.size);
+          state.end = true;
+        }
+      } else {
+        if (!start)
+          ok(
+            type === "ftyp" &&
+              size >= 16 &&
+              /^(isom|iso[2-9]|mp4[12]|avc1|M4V )$/.test(
+                ascii(head.subarray(8, 12)),
+              ),
+          );
+        ok(
+          [
+            "ftyp",
+            "moov",
+            "mdat",
+            "free",
+            "wide",
+            "moof",
+            "mfra",
+            "sidx",
+            "styp",
+          ].includes(type),
+        );
+        if (type === "mdat" && size > need) state.data = true;
+        if (type === "moov") {
+          ok(!state.meta && size > need && size - need <= 8 * block);
+          state.movie = new Uint8Array(size - need);
+        }
+      }
+      i += need - state.partial.length;
+      state.partial = new Uint8Array();
+      state.skip = size - need;
+    }
+    if (offset + bytes.length === j.size)
+      ok(
+        !state.skip &&
+          !state.partial.length &&
+          state.data &&
+          (j.kind === "png" ? state.end : state.meta),
+      );
+    return state;
+  }
+  function suspend(j, notify = false) {
+    if (!j || !live(j) || j.stage === "paused" || j.stage === "finishing")
+      return;
+    drop(j);
+    j.stage = "paused";
+    refresh();
+    say(
+      "一時停止・検査済み " +
+        j.n +
+        " MiB。期限内に受信側で再開してください。直通できない場合は中止してください。",
+    );
+    if (notify) tell(j, "pause", { generation: j.generation }).catch(() => {});
+  }
+  async function request(j) {
+    ok(live(j) && j.writer && !j.file && !j.busy);
+    j.stage = "connecting";
+    refresh();
+    say("直接接続を確認しています。");
+    j.generation++;
+    await tell(j, "ready", {
+      n: j.n,
+      generation: j.generation,
+      discover: j.discover,
+    });
+    if (live(j) && j.stage === "connecting")
+      j.timeout = setTimeout(() => suspend(j), 20000);
+  }
+  function active(j, pc) {
+    return live(j) && j.pc === pc;
+  }
+  async function connect(j, offer) {
+    drop(j);
+    const iceServers = j.discover
+      ? [{ urls: "stun:stun.cloudflare.com:3478" }]
+      : [];
+    const pc = (j.pc = new RTCPeerConnection({ iceServers }));
+    j.stage = "connecting";
+    refresh();
+    say("直接接続を確認しています。");
+    j.timeout = setTimeout(() => {
+      if (active(j, pc)) suspend(j, true);
+    }, 20000);
+    pc.onconnectionstatechange = () => {
+      if (
+        active(j, pc) &&
+        ["failed", "closed", "disconnected"].includes(pc.connectionState)
+      )
+        suspend(j, true);
+    };
+    if (j.file)
+      bind(j, pc, pc.createDataChannel("waa-media", { ordered: true }));
+    else {
+      pc.ondatachannel = (e) => {
+        if (active(j, pc) && !j.dc && e.channel.label === "waa-media")
+          bind(j, pc, e.channel);
+        else e.channel.close();
+      };
+      await pc.setRemoteDescription({ type: "offer", sdp: offer });
+    }
+    await pc.setLocalDescription();
+    for (
+      let i = 0;
+      i < 80 && pc.iceGatheringState !== "complete" && active(j, pc);
+      i++
+    )
+      await pauseMs(50);
+    if (!active(j, pc)) return;
+    await tell(j, j.file ? "offer" : "answer", {
+      sdp: pc.localDescription.sdp,
+      generation: j.generation,
+    });
+  }
+  function bind(j, pc, dc) {
+    j.dc = dc;
+    dc.binaryType = "arraybuffer";
+    let pending = null,
+      used = 0;
+    const validLink = () => active(j, pc) && dc.readyState === "open";
+    const fail = () => {
+      if (active(j, pc))
+        cancel("整合性・形式・保存の検査に失敗し中止しました。");
+    };
+    const frame = () => Math.min(16384, pc.sctp?.maxMessageSize || 16384);
+    const write = (value) => {
+      ok(validLink() && value.length <= frame());
+      dc.send(value);
+    };
+    const progress = () =>
+      say(
+        "転送中 " +
+          Math.min(j.n, Math.ceil(j.size / block)) +
+          " / " +
+          Math.ceil(j.size / block) +
+          " MiB",
+      );
+    function timer() {
+      clearTimeout(j.timeout);
+      j.timeout = setTimeout(() => {
+        if (active(j, pc)) suspend(j, true);
+      }, 45000);
+    }
+    async function pump() {
+      if (!validLink()) return;
+      const offset = j.n * block;
+      if (offset >= j.size) {
+        const sum = hex(await hash(j.hashes));
+        if (validLink()) {
+          j.sum = sum;
+          write("finish:" + sum);
+        }
+        return;
+      }
+      const bytes = new Uint8Array(
+        await j.file.slice(offset, offset + block).arrayBuffer(),
+      );
+      const sum = await hash(bytes);
+      if (!validLink()) return;
+      j.hashes.set(sum, j.n * 32);
+      write("block:" + j.n + ":" + hex(sum));
+      const step = frame();
+      ok(step >= 256);
+      for (let i = 0; i < bytes.length; i += step) {
+        while (validLink() && dc.bufferedAmount > 512 * 1024) await pauseMs(3);
+        if (!validLink()) return;
+        dc.send(bytes.subarray(i, i + step));
+      }
+      j.awaiting = j.n;
+      timer();
+    }
+    dc.onopen = () => {
+      if (!validLink()) return;
+      j.stage = "active";
+      refresh();
+      timer();
+      progress();
+      if (j.file) pump().catch(fail);
+    };
+    dc.onclose = dc.onerror = () => {
+      if (active(j, pc)) suspend(j, true);
+    };
+    dc.onmessage = async ({ data }) => {
+      if (!validLink()) return;
+      try {
+        ok(j.stage === "active" && !j.busy);
+        if (typeof data === "string") ok(data.length <= 128);
+        if (j.file) {
+          if (j.sum && data === "done:" + j.sum) {
+            reset("送信完了・照合済み " + j.sum);
+            return;
+          }
+          ok(
+            data === "ack:" + j.n && j.n * block < j.size && j.awaiting === j.n,
+          );
+          j.awaiting = null;
+          j.n++;
+          progress();
+          await pump();
+          return;
+        }
+        if (typeof data === "string") {
+          ok(!pending);
+          if (j.n * block >= j.size) {
+            j.stage = "finishing";
+            refresh();
+            const sum = hex(await hash(j.hashes));
+            ok(data === "finish:" + sum && validLink());
+            await j.writer.close();
+            j.writer = null;
+            if (!live(j)) return;
+            if (validLink()) write("done:" + sum);
+            reset("保存完了・照合済み " + sum);
+            return;
+          }
+          const [type, n, digest] = data.split(":");
+          ok(
+            type === "block" &&
+              n === String(j.n) &&
+              /^[a-f0-9]{64}$/.test(digest),
+          );
+          pending = {
+            digest,
+            bytes: new Uint8Array(Math.min(block, j.size - j.n * block)),
+          };
+          used = 0;
+          timer();
+          return;
+        }
+        ok(
+          pending &&
+            data instanceof ArrayBuffer &&
+            data.byteLength > 0 &&
+            data.byteLength <= frame() &&
+            used + data.byteLength <= pending.bytes.length,
+        );
+        pending.bytes.set(new Uint8Array(data), used);
+        used += data.byteLength;
+        if (used === pending.bytes.length) {
+          j.busy = true;
+          try {
+            const sum = await hash(pending.bytes);
+            ok(hex(sum) === pending.digest);
+            const parser = inspect(j, pending.bytes, j.n * block);
+            if (!validLink()) return;
+            await j.writer.write({
+              type: "write",
+              position: j.n * block,
+              data: pending.bytes,
+            });
+            j.parser = parser;
+            j.hashes.set(sum, j.n * 32);
+            pending = null;
+            const done = j.n++;
+            if (!validLink()) return;
+            write("ack:" + done);
+            progress();
+            timer();
+          } finally {
+            j.busy = false;
+          }
+        }
+      } catch {
+        fail();
+      }
+    };
+  }
+  async function processSignal(m) {
+    if (closed || Date.now() >= end) return;
+    ok(m && typeof m.id === "string" && /^[a-f0-9-]{36}$/.test(m.id));
+    if (m.action === "invite") {
+      if (job || !canSave || !valid(m.kind, m.size)) {
+        await signal({ id: m.id, action: "cancel" });
+        return;
+      }
+      job = make(m.id, m.kind, m.size, null);
+      job.discover = m.discover === true;
+      root.open = true;
+      agree.checked = false;
+      stun.checked = false;
+      file.value = "";
+      say(
+        "受信申請 " +
+          m.kind.toUpperCase() +
+          " " +
+          Math.ceil(m.size / block) +
+          " MiB。保存先を選ぶまで接続しません。",
+      );
+      refresh();
+      return;
+    }
+    const j = job;
+    if (!j || m.id !== j.id) return;
+    if (j.stage === "finishing") return;
+    if (m.action === "cancel") return cancel("相手が中止しました。", false);
+    if (m.action === "ready") {
+      ok(
+        j.file &&
+          ["sent", "paused", "active", "connecting"].includes(j.stage) &&
+          Number.isSafeInteger(m.n) &&
+          m.n >= 0 &&
+          (m.n === j.n || (j.awaiting === j.n && m.n === j.n + 1)) &&
+          m.n <= Math.ceil(j.size / block),
+      );
+      ok(
+        Number.isSafeInteger(m.generation) &&
+          m.generation > j.generation &&
+          m.generation <= 32,
+      );
+      j.discover = j.discover && m.discover === true;
+      j.generation = m.generation;
+      j.n = m.n;
+      j.awaiting = null;
+      j.sum = null;
+      return connect(j);
+    }
+    if (m.generation !== j.generation) return;
+    if (m.action === "pause") return suspend(j);
+    ok(
+      typeof m.sdp === "string" &&
+        m.sdp.length <= 3800 &&
+        j.stage === "connecting",
+    );
+    if (m.action === "offer" && !j.file && j.writer && !j.pc)
+      return connect(j, m.sdp);
+    if (m.action === "answer" && j.file && j.pc)
+      return j.pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+    throw Error();
+  }
+  const close = () => {
+    closed = true;
+    clearTimeout(expiry);
+    reset("接続終了");
+    stun.disabled = agree.disabled = true;
+    window.removeEventListener("pagehide", close);
+  };
+  const expiry = setTimeout(close, Math.max(0, end - Date.now()));
+  window.addEventListener("pagehide", close);
+  let chain = Promise.resolve();
+  return {
+    close,
+    receive(m) {
+      chain = chain
+        .then(() => processSignal(m))
+        .catch(() => {
+          if (job) cancel("転送の接続を確認できませんでした。");
+        });
+    },
+  };
 }

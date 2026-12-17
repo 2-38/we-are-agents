@@ -1,0 +1,233 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { clientSource } from "./download.mjs";
+import { channel, encode, identity } from "./channel.js";
+test("signal classification is authenticated", async () => {
+  const a = await identity(),
+    b = await identity();
+  const secret = encode(crypto.getRandomValues(new Uint8Array(32)));
+  const tx = await channel(a, b.pub, secret, "room", "peer", true),
+    rx = await channel(b, a.pub, secret, "room", "peer", false);
+  const msg = await tx.seal("test", true);
+  await assert.rejects(rx.open({ ...msg, media: false }));
+  assert.equal(await rx.open(msg), "test");
+  await assert.rejects(rx.open(msg));
+});
+test(
+  "paired CLI helpers transfer only explicitly accepted files",
+  { timeout: 90000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-media-");
+    const origin = "http://localhost:18476";
+    const server = spawn(process.execPath, ["server.mjs"], {
+      env: { WAA_TEST: "1" },
+      stdio: "ignore",
+    });
+    t.after(() => {
+      server.kill();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    for (let i = 0; i < 120; i++) {
+      if (server.exitCode !== null) throw Error();
+      if (await fetch(origin).catch(() => null)) break;
+      await delay(100);
+    }
+    const path = dir + "/client.mjs";
+    writeFileSync(path, clientSource(origin));
+    const child = spawn(
+      "python3",
+      ["pair_test.py", path, process.execPath, "media"],
+      { stdio: ["pipe", "ignore", "inherit", "pipe"] },
+    );
+    const result = once(child, "exit");
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(async () => {
+      child.stdin.end();
+      await browser.close();
+    });
+    const { value } = await createInterface({ input: child.stdio[3] })
+      [Symbol.asyncIterator]()
+      .next();
+    if (!value) throw Error("Test clients unavailable");
+    const pages = [];
+    for (const [url, code] of JSON.parse(value)) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(14000);
+      await page.addInitScript(() => {
+        // Record requested servers, but never contact external services in CI.
+        window.servers = [];
+        window.RTCPeerConnection = class extends RTCPeerConnection {
+          constructor(config) {
+            super({ iceServers: [] });
+            window.servers.push(config.iceServers);
+          }
+        };
+        window.showSaveFilePicker = async (opts) => {
+          const root = await navigator.storage.getDirectory();
+          window.saved = await root.getFileHandle(opts.suggestedName, {
+            create: true,
+          });
+          return window.saved;
+        };
+      });
+      await page.goto(url);
+      const denied = await page.request.post(url + "signal", {
+        data: {},
+        headers: { Origin: "https://unrelated.invalid" },
+      });
+      assert.equal(denied.status(), 403);
+      await page.fill("#key", code);
+      await page.click("#pair button");
+      await page.locator("details summary").click();
+      pages.push(page);
+    }
+    const [a, b] = pages;
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const select = async (source) => {
+      await a.locator("input[type=checkbox]").first().check();
+      await a.locator("input[type=file]").setInputFiles(source);
+      await a.getByText("転送を申請", { exact: true }).click();
+    };
+    const sample = { name: "test.png", mimeType: "image/png", buffer: png };
+    assert.ok(await a.locator("input[type=file]").isDisabled());
+    await select({ ...sample, buffer: Buffer.alloc(55) });
+    await a.getByText(/操作に失敗/).waitFor();
+    await select(sample);
+    await b.getByText(/受信申請/).waitFor();
+    assert.ok(await b.getByText("保存先を選んで受信").isDisabled());
+    await b.getByText("拒否・中止").click();
+    await a.getByText("相手が中止しました。").waitFor();
+    for (const [tx, rx] of [
+      [true, false],
+      [false, true],
+      [true, true],
+      [false, false],
+    ]) {
+      const opt = (page) => page.locator("input[type=checkbox]").last();
+      assert.equal(await opt(a).isChecked(), false);
+      assert.equal(await opt(b).isChecked(), false);
+      if (tx) await opt(a).check();
+      await select(sample);
+      await b.getByText(/受信申請/).waitFor();
+      if (rx) await opt(b).check();
+      await b.locator("input[type=checkbox]").first().check();
+      await b.getByText("保存先を選んで受信").click();
+      await b.getByText(/保存完了/).waitFor();
+      await a.getByText(/送信完了/).waitFor();
+      assert.ok(
+        png.equals(
+          Buffer.from(
+            await b.evaluate(async () =>
+              Array.from(
+                new Uint8Array(
+                  await (await window.saved.getFile()).arrayBuffer(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (const page of pages) {
+        assert.deepEqual(
+          await page.evaluate(() => window.servers.shift()),
+          tx && rx ? [{ urls: "stun:stun.cloudflare.com:3478" }] : [],
+        );
+      }
+    }
+    child.stdin.end("done\n");
+    assert.equal((await result)[0], 0);
+  },
+);
+
+test("media invitation limits, no picker, expiry and cancellation abort pending writes", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route("http://localhost/**", (route) =>
+    route.fulfill({ body: "<main></main>", contentType: "text/html" }),
+  );
+  await page.goto("http://localhost/");
+  const { mountMedia } = await import("./channel.js");
+  await page.addScriptTag({ content: mountMedia.toString() });
+  const report = await page.evaluate(async () => {
+    const events = [],
+      parent = document.querySelector("main");
+    const signal = async (data) => events.push(data.action);
+    const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const offer = (kind, size) => ({
+      id: crypto.randomUUID(),
+      action: "invite",
+      kind,
+      size,
+    });
+    window.showSaveFilePicker = undefined;
+    const unsupported = mountMedia(parent, signal, Date.now() + 5000);
+    unsupported.receive(offer("png", 100));
+    await tick(5);
+    const explained = parent.textContent.includes("分割保存に非対応");
+    unsupported.close();
+    parent.replaceChildren();
+    let aborted = 0;
+    window.showSaveFilePicker = async () => ({
+      name: "synthetic.png",
+      getFile: async () => ({ size: 0 }),
+      createWritable: async () => ({
+        abort: async () => {
+          aborted++;
+        },
+      }),
+    });
+    const panel = mountMedia(parent, signal, Date.now() + 500);
+    for (const data of [
+      offer("png", 209715201),
+      offer("mp4", 5368709121),
+      offer("exe", 100),
+    ])
+      panel.receive(data);
+    const invite = offer("png", 209715200);
+    const choose = async (data) => {
+      panel.receive(data);
+      await tick(10);
+      parent.querySelector("input").click();
+      parent.querySelectorAll("button")[1].click();
+      await tick(10);
+    };
+    await choose(invite);
+    parent.querySelectorAll("button")[2].click();
+    await tick(10);
+    await choose(offer("png", 100));
+    await tick(550);
+    return {
+      events,
+      explained,
+      aborted,
+      ended: parent.textContent.includes("接続終了"),
+    };
+  });
+  assert.deepEqual(report, {
+    events: [
+      "cancel",
+      "cancel",
+      "cancel",
+      "cancel",
+      "ready",
+      "cancel",
+      "ready",
+    ],
+    explained: true,
+    aborted: 2,
+    ended: true,
+  });
+});

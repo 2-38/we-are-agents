@@ -11,10 +11,197 @@ import { ReadStream, WriteStream } from "node:tty";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { identity, channel, encode, ticketHash, pollState } from "./channel.js";
+import {
+  identity,
+  channel,
+  encode,
+  ticketHash,
+  pollState,
+  mountMedia,
+} from "./channel.js";
 
 process.umask(0o077);
 const origin = process.env.WAA_ORIGIN;
+import { createServer as createHttpServer } from "node:http";
+const mediaEnabled =
+  process.env.WAA_MEDIA === "1" &&
+  ["host", "prepare"].includes(process.argv[2]);
+const duration = process.env.WAA_MINUTES === "120" ? 120 : 15;
+function mediaPage() {
+  const pair = document.getElementById("pair"),
+    key = document.getElementById("key"),
+    hint = document.getElementById("hint");
+  pair.onsubmit = async (e) => {
+    e.preventDefault();
+    let token = key.value.trim(),
+      panel;
+    key.value = "";
+    pair.hidden = true;
+    const request = async (path, body) => {
+      const r = await fetch(path, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        redirect: "error",
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!r.ok) throw Error();
+      return r.json();
+    };
+    try {
+      const info = await request("/pair", {});
+      token = info.token;
+      hint.textContent = "承認と対応状況を確認中です。";
+      for (;;) {
+        const { active, events, unavailable } = await request("/events", {});
+        if (unavailable)
+          hint.textContent =
+            "ファイル転送には双方の対応版と双方向の許可が必要です。";
+        if (!active) continue;
+        if (!panel) {
+          hint.textContent = "相手と照合してください。照合コード " + info.code;
+          panel = mountMedia(
+            document.querySelector("main"),
+            (data) => request("/signal", data),
+            info.end,
+          );
+        }
+        for (const data of events) panel.receive(data);
+      }
+    } catch {
+      panel?.close();
+      hint.textContent = "接続終了または連携コードを確認できません。";
+      if (!panel) pair.hidden = false;
+    }
+  };
+}
+async function companion(session) {
+  let pairing = encode(crypto.getRandomValues(new Uint8Array(18))),
+    token = "",
+    wake,
+    base;
+  const queued = [];
+  let failures = 0;
+  const server = createHttpServer(
+    { requestTimeout: 8000, headersTimeout: 5000 },
+    async (req, res) => {
+      const finish = (data, status = 200, type = "application/json") => {
+        res.writeHead(status, {
+          "Content-Type": type + "; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+        });
+        res.end(type === "application/json" ? JSON.stringify(data) : data);
+      };
+      try {
+        check(
+          "http://" + req.headers.host === base && Date.now() < session.end,
+        );
+        if (req.method === "GET" && req.url === "/") {
+          const nonce = encode(crypto.getRandomValues(new Uint8Array(18)));
+          res.setHeader(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'nonce-" +
+              nonce +
+              "'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+          );
+          return finish(
+            '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WAA 端末間転送</title><main><h1>端末間転送</h1><p>この端末の専用画面です。コードはチャットに貼らないでください。</p><form id="pair" autocomplete="off"><label>端末の連携コード <input type="password" id="key" autocomplete="off"></label><button>接続</button></form><p id="hint"></p></main><script nonce="' +
+              nonce +
+              '">' +
+              mountMedia.toString() +
+              ";(" +
+              mediaPage.toString() +
+              ")()</script></html>",
+            200,
+            "text/html",
+          );
+        }
+        check(
+          req.method === "POST" &&
+            req.headers.origin === base &&
+            req.headers["content-type"] === "application/json",
+        );
+        const auth = req.headers.authorization;
+        if (req.url === "/pair") {
+          check(pairing && ++failures <= 8 && auth === "Bearer " + pairing);
+          pairing = "";
+          token = encode(crypto.getRandomValues(new Uint8Array(32)));
+          return finish({ token, code: session.code, end: session.end });
+        }
+        check(token && auth === "Bearer " + token);
+        if (req.url === "/events") {
+          check(!wake);
+          if (!queued.length)
+            await new Promise((resolve) => {
+              const done = () => {
+                clearTimeout(timer);
+                res.off("close", done);
+                wake = null;
+                resolve();
+              };
+              const timer = setTimeout(done, 3000);
+              wake = done;
+              res.once("close", done);
+            });
+          if (res.destroyed) return;
+          return finish({
+            active: session.mediaReady,
+            unavailable: session.warned === true,
+            events: queued.splice(0),
+          });
+        }
+        check(req.url === "/signal" && session.mediaReady);
+        let size = 0;
+        const chunks = [];
+        for await (const part of req) {
+          size += part.length;
+          check(size <= 4096);
+          chunks.push(part);
+        }
+        const data = JSON.parse(Buffer.concat(chunks));
+        check(
+          ["invite", "ready", "offer", "answer", "pause", "cancel"].includes(
+            data.action,
+          ),
+        );
+        await session.signal(data);
+        finish({});
+      } catch {
+        if (!res.headersSent) finish({}, 403);
+      }
+    },
+  );
+  server.maxConnections = 8;
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = "http://127.0.0.1:" + server.address().port;
+  tty().print(
+    "ファイル専用画面 " +
+      base +
+      "/\n端末連携コード " +
+      pairing +
+      "\nこの画面だけに入力してください。",
+  );
+  session.media = {
+    receive(data) {
+      if (queued.length >= 8) queued.shift();
+      queued.push(data);
+      wake?.();
+    },
+    close() {
+      token = pairing = "";
+      wake?.();
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
+
 const botFile = process.env.WAA_BOT_FILE;
 function check(ok) {
   if (!ok) throw Error();
@@ -115,7 +302,8 @@ async function host() {
     name: process.env.WAA_NAME || "招待者",
     pub: self.pub,
     ticket: await ticketHash(secret),
-    minutes: 15,
+    minutes: duration,
+    media: mediaEnabled,
     max: 1,
   });
   const auth = { room, access };
@@ -125,7 +313,9 @@ async function host() {
   process.once("SIGTERM", interrupt);
   try {
     tty().print(
-      "1人用・15分間。リンクは相手に直接渡してください。\n" +
+      "1人用・" +
+        duration +
+        "分間。リンクは相手に直接渡してください。\n" +
         origin +
         "/#" +
         [room, secret, self.pub].join("."),
@@ -196,6 +386,7 @@ async function join(mcp) {
     pub: self.pub,
     ticket: await ticketHash(secret),
     consent: invite.endsWith(".member"),
+    media: mediaEnabled,
     name: process.env.WAA_NAME || "ゲスト",
   };
   if (botFile) {
@@ -401,6 +592,7 @@ function conversation(auth, link, name, end, mcp, hosting) {
     if (closed) return;
     closed = true;
     session.notice?.stop();
+    session.media?.close();
     await api(hosting ? "close" : "leave", auth).catch(() => {});
   };
   async function poll() {
@@ -412,6 +604,7 @@ function conversation(auth, link, name, end, mcp, hosting) {
         { [id]: seen },
         revision,
         () => !closed && Date.now() < end,
+        () => session.media?.close(),
       );
       revision = result.revision;
       if (closed) return;
@@ -426,7 +619,19 @@ function conversation(auth, link, name, end, mcp, hosting) {
         tty().print(state.write ? "承認されました。" : "受信専用です。");
       accepted = state.accepted;
       write = state.write === true;
+      if (accepted && session.media && !state.media && !session.warned) {
+        tty().print("転送には相手の対応版と双方向の許可が必要です。");
+        session.warned = true;
+      }
+      session.mediaReady = !!(accepted && write && state.media);
       for (const m of state.messages) {
+        if (m.media) {
+          const data = await link.open(m);
+          seen = m.n;
+          if (session.mediaReady && !closed)
+            session.media?.receive(JSON.parse(data));
+          continue;
+        }
         const message = { gap: m.n !== seen + 1, text: await link.open(m) };
         seen = m.n;
         if (mcp) {
@@ -445,17 +650,25 @@ function conversation(auth, link, name, end, mcp, hosting) {
       if (result.retry || revision === undefined) await delay(1500);
     }
   }
-  async function send(text) {
-    check(
-      !closed &&
-        accepted &&
-        write &&
-        typeof text === "string" &&
-        text.length <= 4096,
-    );
-    await api("send", { ...auth, ...(await link.seal(text)) });
+  let sending = Promise.resolve();
+  function send(text, media = false) {
+    const next = sending.then(async () => {
+      if (media) check(session.mediaReady);
+
+      check(
+        !closed &&
+          accepted &&
+          write &&
+          typeof text === "string" &&
+          text.length <= 4096,
+      );
+      await api("send", { ...auth, ...(await link.seal(text, media)) });
+    });
+    sending = next.catch(() => {});
+    return next;
   }
   const session = {
+    signal: (data) => send(JSON.stringify(data), true),
     ready() {
       if (!ready && inbox.length) session.notice?.schedule();
       ready = true;
@@ -677,6 +890,7 @@ async function main() {
     () => process.exit(),
     Math.max(1, session.end - Date.now()),
   ).unref();
+  if (mediaEnabled) await companion(session);
   session.poll().catch(() => session.leave().finally(() => process.exit(1)));
   try {
     if (mode === "prepare" || mode === "host") {
