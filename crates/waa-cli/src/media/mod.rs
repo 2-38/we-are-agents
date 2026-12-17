@@ -572,7 +572,7 @@ fn transfer(command: Commands) -> Result<()> {
         confirm(
             deadline,
             &format!(
-                "Send the screened {} snapshot ({} bytes, SHA-256 {}) to {:?}? No automatic content or model approval. {}",
+                "Send the screened {} snapshot ({} bytes, SHA-256 {}) to {:?}? The original file is sent unchanged, including any GPS location and other metadata.\n撮影場所などのメタデータを含む原本がそのまま相手に届きます。 {}",
                 offer.kind,
                 offer.size,
                 hex::encode(offer.hash),
