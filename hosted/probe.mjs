@@ -17,6 +17,7 @@ export async function probe(browser, origin) {
     });
     await page.goto(origin);
     if (page.url() !== origin + "/") throw Error();
+    if ((await page.locator("#delete").count()) !== 1) throw Error();
     await page.evaluate(async () => {
       const post = async (action, data = {}) => {
         const response = await fetch("/api/" + action, {
@@ -27,22 +28,36 @@ export async function probe(browser, origin) {
         if (!response.ok) throw Error();
         return response.json();
       };
+      let credential;
+      const name = "動作確認-" + crypto.randomUUID().slice(0, 12);
       const auth = async (mode) => {
-        const { id, options } = await post("begin", { mode });
+        const { id, options } = await post("begin", { mode, name });
         const start =
-          mode === "probe"
+          mode === "register"
             ? SimpleWebAuthnBrowser.startRegistration
             : SimpleWebAuthnBrowser.startAuthentication;
         const response = await start({ optionsJSON: options });
+        if (mode === "register") credential = response.id;
+        if (response.id !== credential) throw Error();
         await post("finish", { id, response });
-        if ((await post("me")).probe !== true) throw Error();
       };
       try {
-        await auth("probe");
+        await auth("register");
         await post("logout");
         await auth("login");
       } finally {
-        if ((await post("me")).probe === true) await post("endprobe");
+        let me = await post("me");
+        if (!me.name && credential) {
+          await auth("login");
+          me = await post("me");
+        }
+        if (
+          me.name !== name ||
+          me.keys.length !== 1 ||
+          me.keys[0].id !== credential
+        )
+          throw Error();
+        await auth("delete");
       }
       if ((await post("me")).name) throw Error();
       const { id, options } = await post("begin", { mode: "login" });
@@ -68,12 +83,10 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   try {
     await probe(browser, origin);
-    console.log(
-      "PASS: verification-only registration, login, cleanup and revocation",
-    );
+    console.log("PASS: isolated registration, login, cleanup and revocation");
   } catch {
     console.error(
-      "Probe failed. Check deployment version. Temporary keys expire in 15 minutes.",
+      "Probe failed. Check deployment version. Cleanup not guaranteed after interruption.",
     );
     process.exitCode = 1;
   } finally {

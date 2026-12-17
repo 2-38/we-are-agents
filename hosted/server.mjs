@@ -1,7 +1,7 @@
 import { rooms } from "./rooms.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { randomBytes, createHash, createCipheriv } from "node:crypto";
 import {
   generateAuthenticationOptions,
@@ -27,7 +27,6 @@ check(auditKey.length === 32);
 const db = new DatabaseSync(test ? ":memory:" : process.env.WAA_DB);
 db.exec(`pragma journal_mode=WAL; pragma max_page_count=131072;
 create table if not exists users(id text primary key,name text);
-create table if not exists probes(owner text primary key references users,expires integer);
 create table if not exists keys(id text primary key,owner text references users, pub blob,counter integer,created integer);create index if not exists keyowner on keys(owner);
 create table if not exists audit(time integer, data blob);create index if not exists audit_time on audit(time);`);
 const sql = (q) => db.prepare(q);
@@ -53,25 +52,7 @@ function audit(event, user) {
 const pending = new Map(),
   sessions = new Map(),
   limits = new Map();
-function dropProbe(owner) {
-  db.exec("begin");
-  try {
-    check(sql("delete from probes where owner=?").run(owner).changes === 1);
-    sql("delete from keys where owner=?").run(owner);
-    sql("delete from users where id=?").run(owner);
-    db.exec("commit");
-  } catch (e) {
-    db.exec("rollback");
-    throw e;
-  }
-  logoutAll(owner);
-}
 function cleanup() {
-  for (const { owner } of sql("select owner from probes where expires<=?").all(
-    now(),
-  ))
-    dropProbe(owner);
-
   for (const map of [pending, sessions, limits])
     for (const [id, item] of map) if (item.end <= now()) map.delete(id);
   sql("delete from audit where time<?").run(now() - 180 * 86400000);
@@ -131,21 +112,11 @@ async function api(action, b, req, res, ip) {
   const current = sessions.get(sid);
   const s = current?.end > now() ? current : null;
   const owner = s?.owner;
-  const probe = !!s && !!sql("select 1 from probes where owner=?").get(owner);
-  if (action === "endprobe") {
-    fresh(s);
-    check(probe);
-    dropProbe(owner);
-    audit(action, owner);
-    return {};
-  }
-  if (probe) check(["me", "logout"].includes(action));
   if (action === "me")
     return s
       ? {
           name: sql("select name from users where id=?").get(owner).name,
           keys: list(owner),
-          probe,
         }
       : {};
   if (action === "logout") {
@@ -166,26 +137,25 @@ async function api(action, b, req, res, ip) {
     limit("auth" + ip, 20);
     const mode = b.mode;
     check(
-      ["add", "register", "login", "probe"].includes(mode) &&
+      ["add", "register", "login", "delete"].includes(mode) &&
         pending.size < 2000,
     );
     if (mode === "add") fresh(s);
-    const user = mode === "add" ? owner : token();
-    if (mode === "probe") {
-      check(!s && sql("select count(*) n from probes").get().n < 20);
-      limit("probe" + ip, 3);
-    }
+    const deleting = mode === "delete";
+    if (deleting) check(s);
+    const user = mode === "add" || deleting ? owner : token();
     const display =
-      mode === "probe"
-        ? "動作確認用"
-        : mode === "login"
-          ? null
-          : mode === "add"
-            ? sql("select name from users where id=?").get(owner).name
-            : name(b.name);
+      mode === "login" || deleting
+        ? null
+        : mode === "add"
+          ? sql("select name from users where id=?").get(owner).name
+          : name(b.name);
     const options =
-      mode === "login"
+      mode === "login" || deleting
         ? await generateAuthenticationOptions({
+            allowCredentials: deleting
+              ? list(owner).map(({ id }) => ({ id }))
+              : undefined,
             rpID,
             userVerification: "required",
           })
@@ -224,12 +194,13 @@ async function api(action, b, req, res, ip) {
       requireUserVerification: true,
     };
     let user = p.user;
-    if (p.mode === "login") {
+    if (p.mode === "login" || p.mode === "delete") {
       const k = sql("select * from keys where id=?").get(b.response.id);
       check(
         k &&
-          b.response.response.userHandle ===
-            Buffer.from(k.owner).toString("base64url"),
+          (b.response.response.userHandle ===
+            Buffer.from(k.owner).toString("base64url") ||
+            (p.mode === "delete" && !b.response.response.userHandle)),
       );
       const v = await verifyAuthenticationResponse({
         ...args,
@@ -244,6 +215,28 @@ async function api(action, b, req, res, ip) {
           ).changes,
       );
       user = k.owner;
+      if (p.mode === "delete") {
+        check(
+          s &&
+            sessions.get(sid) === s &&
+            s.end > now() &&
+            owner === p.user &&
+            owner === user,
+        );
+        db.exec("begin");
+        try {
+          sql("delete from bots where owner=?").run(owner);
+          sql("delete from keys where owner=?").run(owner);
+          check(sql("delete from users where id=?").run(owner).changes === 1);
+          audit("delete", owner);
+          db.exec("commit");
+        } catch (e) {
+          db.exec("rollback");
+          throw e;
+        }
+        logoutAll(owner);
+        return {};
+      }
     } else {
       const v = await verifyRegistrationResponse(args);
       check(v.verified);
@@ -256,12 +249,8 @@ async function api(action, b, req, res, ip) {
       } else check(sql("select count(*) n from users").get().n < 20000);
       db.exec("begin");
       try {
-        if (p.mode === "register" || p.mode === "probe")
+        if (p.mode === "register")
           sql("insert into users values(?,?)").run(user, p.display);
-        if (p.mode === "probe") {
-          check(sql("select count(*) n from probes").get().n < 20);
-          sql("insert into probes values(?,?)").run(user, now() + 15 * minute);
-        }
         sql("insert into keys values(?,?,?, ?,?)").run(
           c.id,
           user,
@@ -296,6 +285,21 @@ const dispatch = rooms({
   audit,
   fresh,
 });
+// Optional local signal. No route, participant data or room identifier.
+if (process.env.WAA_STATUS_FILE)
+  process.on("SIGUSR2", () => {
+    const path = process.env.WAA_STATUS_FILE;
+    try {
+      writeFileSync(
+        path + ".new",
+        JSON.stringify({ timestamp: now(), rooms: dispatch.count() }),
+        { mode: 0o600 },
+      );
+      renameSync(path + ".new", path);
+    } catch {
+      console.error("Unable to update local room count");
+    }
+  });
 const assets = new Map();
 for (const [path, file, type] of [
   ["/", "index.html", "text/html"],

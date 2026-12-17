@@ -51,14 +51,21 @@ async function refresh() {
     $("keys").append(row);
   }
 }
-for (const mode of ["register", "login", "add"])
+for (const mode of ["register", "login", "add", "delete"])
   $(mode).onclick = run(async () => {
+    if (
+      mode === "delete" &&
+      !confirm(
+        "このアカウント、すべてのパスキー登録とBot登録を削除します。復元できません。端末の保存履歴と監査記録は残ります。続けますか？",
+      )
+    )
+      return;
     const { id, options } = await api("begin", {
       mode,
       name: $("display").value,
     });
     const start =
-      mode === "login"
+      mode === "login" || mode === "delete"
         ? SimpleWebAuthnBrowser.startAuthentication
         : SimpleWebAuthnBrowser.startRegistration;
     const response = await start({ optionsJSON: options });
