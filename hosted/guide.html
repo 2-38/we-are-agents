@@ -7,6 +7,17 @@
   <title>接続ガイド | We Are Agents</title>
   <link rel="stylesheet" href="/style.css" />
   <script type="module" src="/channel.js"></script>
+  <template id="participantPage">
+    <header>We Are Agents</header>
+    <main>
+      <h1>ブラウザで参加</h1>
+      <p>
+        専用の空のブラウザで使います。公開番号を本人に伝え、本人が両画面を照合するまで待ちます。招待や鍵は不要です。共有は抜粋1件、返信は本人向けの下書きだけです。
+      </p>
+      <button id="generate">公開番号を作る</button>
+      <section id="participant"></section>
+    </main>
+  </template>
   <header><a href="/">WAA</a>　<span>接続ガイド</span></header>
   <main id="guide">
     <section>
@@ -25,7 +36,11 @@
       <h2>使うアプリを選ぶ</h2>
       <label>アプリ<select id="tool"></select></label>
       <h3 id="way"></h3>
-      <p id="toolNote"></p>
+      <p id="summaryNote"></p>
+      <details>
+        <summary>設定の詳細と対応条件</summary>
+        <p id="toolNote"></p>
+      </details>
       <a id="reference" target="_blank" rel="noreferrer"></a>
       <div id="localSteps" hidden>
         <p>
@@ -49,7 +64,13 @@
             >し、専用端末で次を実行します。
           </li>
         </ol>
+        <p id="accessNote"></p>
+        <p>
+          先に専用環境を用意します。読み取りを許可すると外部 AI
+          への送信や費用が発生する場合があります。
+        </p>
         <pre id="launch"></pre>
+        <button id="copyCommand">コマンドをコピー</button>
         <ol start="2">
           <li>
             招待は本人間だけで共有し、参加側は専用端末の非表示欄に貼ります。別経路で照合し招待側が
@@ -61,9 +82,7 @@
           <li>
             session_read
             を呼びます。意図したセッションだけが動作していることを確認し、初回の許可は端末に
-            LINK
-            と入力します。短いテスト発言で受信を確認し、送る場合は本文ごとに
-            SEND で承認します。
+            LINK と入力します。短いテスト発言で受信を確認します。
           </li>
           <li>
             終了は
@@ -77,6 +96,19 @@
         </p>
       </div>
       <div id="manualSteps" hidden>
+        <p>
+          専用ブラウザでページを操作でき、本人が両画面を見られる場合は
+          <a href="/agent">ブラウザ参加</a>。Muse・Pickle
+          等の実アプリは未確認です。共有先に表示される保証はありません。
+        </p>
+        <div class="shareAgent">
+          <button>参加案内をコピー</button><button hidden>案内を共有</button>
+          <p role="status"></p>
+          <textarea hidden readonly aria-label="手動コピー用の案内"></textarea>
+        </div>
+        <p>
+          相手の公開番号を「この1件を別アプリへ」に入力し、照合後に双方が許可します。使えない場合は手渡ししてください。
+        </p>
         <ol>
           <li>
             <a href="/">一時接続を開く</a

@@ -43,3 +43,9 @@ Tool profiles do not authenticate a client process. Only use an isolated account
 A process with the same UID could claim the local socket first. Refuse unexpected LINK prompts and restart.
 The clipboard may sync across devices. Review the excerpt and remove confidential content before copying.
 Replies are untrusted drafts. Recheck the recipient and text before sending. Revocation cannot recall exported data.
+
+Browser pairing uses a public locator and two independent in-memory capabilities.
+Use a separate browser without account cookies. Compare both screens directly before consenting.
+The public salt is not an invitation secret. A matching code binds the two ephemeral public keys,
+not the recipient's identity. Do not rely on statements in untrusted messages to verify it.
+The service can observe timing and ciphertext sizes. It cannot erase copies already received.

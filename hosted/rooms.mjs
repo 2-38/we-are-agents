@@ -1,5 +1,5 @@
 import { contacts } from "./contacts.mjs";
-import { ECDH } from "node:crypto";
+import { ECDH, randomInt } from "node:crypto";
 import { encode, decode } from "./channel.js";
 export function rooms({
   live,
@@ -22,6 +22,88 @@ export function rooms({
   const rooms = new Map(),
     pairings = new Map(),
     proofs = new Map();
+  // Public lookup numbers grant no access. Each browser keeps a distinct capability.
+  const agents = new Map();
+  function attached(b) {
+    const r = rooms.get(b.room),
+      p = r?.peers.get(b.id);
+    check(r && p?.accepted && valid(r) && valid(p) && r.end > now());
+    const access = hash(b.access);
+    check(access === r.host || access === p.access);
+    return { r, p };
+  }
+  function agent(b, ip) {
+    const { op, number } = b;
+    if (op === "start") {
+      limit("agent" + ip, 12);
+      check(agents.size < 256);
+      const number = String(randomInt(1000000000, 10000000000)),
+        control = token();
+      check(!agents.has(number));
+      agents.set(number, {
+        agent: key(b.pub),
+        guest: hash(control),
+        salt: token(),
+        end: now() + 3 * minute,
+      });
+      return { number, control };
+    }
+    if (op === "claim") limit("claim" + ip, 20);
+    const x = agents.get(number);
+    check(x && x.end > now());
+    if (op === "claim") {
+      const { r, p } = attached(b);
+      check(!x.owner && x.agent !== b.pub);
+      const control = token();
+      Object.assign(x, {
+        owner: hash(control),
+        pub: key(b.pub),
+        room: b.room,
+        id: b.id,
+        end: Math.min(r.end, x.end),
+      });
+      return { control };
+    }
+    const cap = hash(b.control),
+      owner = cap === x.owner;
+    check(owner || cap === x.guest);
+    if (op === "cancel") {
+      agents.delete(number);
+      return {};
+    }
+    if (!x.owner) {
+      check(op === "status");
+      return {};
+    }
+    const r = rooms.get(x.room),
+      p = r?.peers.get(x.id);
+    check(r && p?.accepted && valid(r) && valid(p) && r.end > now());
+    const flag = owner ? "a" : "b";
+    if (op === "confirm") {
+      check(!x[flag] && b.peer === (owner ? x.agent : x.pub));
+      x[flag] = true;
+      return {};
+    }
+    if (op === "put") {
+      check(
+        x.a &&
+          x.b &&
+          (owner ? !x.message : x.message && !x.reply) &&
+          b.n === 1 &&
+          typeof b.box === "string" &&
+          /^[\w-]{23,5483}$/.test(b.box),
+      );
+      x[owner ? "message" : "reply"] = { n: 1, box: b.box };
+      return {};
+    }
+    check(op === "status");
+    return {
+      peer: owner ? x.agent : x.pub,
+      salt: x.salt,
+      ready: !!(x.a && x.b),
+      packet: owner ? x.reply : x.message,
+    };
+  }
   function active(id) {
     return !id || sql("select 1 from bots where id=?").get(id);
   }
@@ -32,11 +114,14 @@ export function rooms({
   }
   function close(room, r) {
     rooms.delete(room);
+    for (const [number, x] of agents)
+      if (x.room === room) agents.delete(number);
     notify(r);
     for (const p of r.peers.values()) notify(p);
   }
   function detach(r, p) {
     r.peers.delete(p.id);
+    for (const [number, x] of agents) if (x.id === p.id) agents.delete(number);
     notify(p);
     notify(r);
   }
@@ -80,7 +165,7 @@ export function rooms({
   }
   function cleanup() {
     invalidate();
-    for (const map of [pairings, proofs])
+    for (const map of [pairings, proofs, agents])
       for (const [id, x] of map) if (x.end <= now()) map.delete(id);
   }
   setInterval(cleanup, minute).unref();
@@ -142,6 +227,7 @@ export function rooms({
     return { name: bot.name, bot: bot.id };
   }
   async function execute(action, b, s, ip, response) {
+    if (action === "agent") return agent(b, ip);
     if (action === "contacts") {
       check(s);
       return saved.list(s.owner);

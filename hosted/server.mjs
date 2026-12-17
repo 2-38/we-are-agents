@@ -280,7 +280,7 @@ async function api(action, b, req, res, ip) {
     return {};
   }
   if (
-    action === "create" &&
+    (action === "create" || (action === "agent" && b.op === "start")) &&
     process.env.WAA_DRAIN_FILE &&
     existsSync(process.env.WAA_DRAIN_FILE)
   )
@@ -345,6 +345,14 @@ const server = http.createServer(
       limit("ip" + ip, 600);
       if (req.url === "/verify" || req.url === "/.well-known/waa-build.json")
         refreshManifest();
+      // Poppy 1.0 §3.2 requires an explicit absence of a site-level issuer.
+      if (
+        req.url === "/.well-known/oauth-protected-resource" &&
+        ["GET", "HEAD"].includes(req.method)
+      ) {
+        res.writeHead(404);
+        return res.end();
+      }
       const asset = assets.get(req.url);
       if ((req.method === "GET" || req.method === "HEAD") && asset) {
         if (req.url === "/waa-session.mjs")
