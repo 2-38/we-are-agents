@@ -13,7 +13,13 @@ async function api(action, body = {}) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: action === "poll" ? AbortSignal.timeout(15000) : undefined,
+    keepalive: action === "remote" && body.op === "cancel",
+    signal:
+      action === "poll"
+        ? AbortSignal.timeout(15000)
+        : action === "remote"
+          ? AbortSignal.timeout(8000)
+          : undefined,
   });
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
@@ -548,6 +554,7 @@ function handoff(s, p, row, text) {
       reply.parentElement.hidden = active;
       preview.hidden = active || !reply.value.trim();
       end.hidden = active;
+      remotePanel.hidden = active || draft || !remotePanel.childElementCount;
     }
     const apply = button(panel, "番号で申請", async () => {
       close?.();
@@ -582,6 +589,137 @@ function handoff(s, p, row, text) {
         },
       });
     });
+    const remotePanel = element(panel, "div");
+    remotePanel.hidden = true;
+    api("remote", { op: "available" })
+      .then(({ enabled }) => {
+        if (!enabled || !remotePanel.isConnected) return;
+        remotePanel.hidden =
+          end.hidden ||
+          !number.parentElement.isConnected ||
+          number.parentElement.hidden;
+        element(
+          remotePanel,
+          "p",
+          "試験機能。選んだ抜粋1件と返信案を WAA サーバーと外部 AI が平文で扱います。外部で保存・課金される場合があります。実アプリ未確認です。",
+        );
+        const actions = element(remotePanel, "div");
+        const menu = () => {
+          actions.replaceChildren();
+          for (const [name, client] of [
+            ["ChatGPT", "https://chatgpt.com/oauth/client.json"],
+            ["Claude", "https://claude.ai/oauth/mcp-oauth-client-metadata"],
+          ]) {
+            button(actions, name + " と連携を始める", async () => {
+              const value = exportText.value;
+              if (!allowed(value) || !text.includes(value)) {
+                info.textContent = "共有できる抜粋を確認してください。";
+                return;
+              }
+              close?.();
+              actions.replaceChildren();
+              stage("active");
+              remotePanel.hidden = false;
+              let stopped = false,
+                timer,
+                control;
+              const active = () =>
+                live() &&
+                exportText.isConnected &&
+                exportText.value === value &&
+                !stopped;
+              const stop = (success = false) => {
+                if (stopped) return;
+                stopped = true;
+                clearTimeout(timer);
+                window.removeEventListener("pagehide", cancel);
+                if (control)
+                  void api("remote", { op: "cancel", control }).catch(() => {});
+                if (!success) {
+                  stage("idle");
+                  menu();
+                  info.textContent = "連携終了。再開には新しい認可が必要です。";
+                } else {
+                  actions.replaceChildren();
+                  remotePanel.hidden = true;
+                }
+              };
+              const cancel = () => stop();
+              close = cancel;
+              window.addEventListener("pagehide", cancel);
+              button(actions, "連携を取り消す", cancel);
+              const state = element(actions, "p");
+              async function poll() {
+                if (!active()) return cancel();
+                const x = await api("remote", { op: "status", control });
+                if (!active()) return cancel();
+                if (x.draft) {
+                  stop(true);
+                  reply.value = x.draft;
+                  reply.oninput();
+                  stage("draft");
+                  info.textContent =
+                    "返信案が届きました。本人が宛先と内容を確認してください。";
+                  return;
+                }
+                if (
+                  x.connected &&
+                  !actions.querySelector(".share") &&
+                  !x.read
+                ) {
+                  state.textContent =
+                    name +
+                    " の認可済み。宛先 " +
+                    p.name +
+                    " からの抜粋を確認してください。";
+                  const send = button(
+                    actions,
+                    "平文で扱うことに同意してこの抜粋だけを共有",
+                    async () => {
+                      if (!active()) return cancel();
+                      send.disabled = true;
+                      try {
+                        await current();
+                        if (!active()) return cancel();
+                        await api("remote", { op: "share", control, value });
+                        state.textContent = "外部 AI の読み取り待ち";
+                      } catch {
+                        cancel();
+                      }
+                    },
+                  );
+                  send.classList.add("share");
+                }
+                if (x.read) state.textContent = "返信案待ちです。";
+                timer = setTimeout(() => poll().catch(cancel), 1500);
+              }
+              try {
+                ({ control } = await api("remote", {
+                  op: "begin",
+                  client,
+                  ...s.auth,
+                  id: p.id,
+                }));
+                if (!active()) {
+                  await api("remote", { op: "cancel", control });
+                  return cancel();
+                }
+                state.textContent =
+                  "同じブラウザの " +
+                  name +
+                  " で接続先 " +
+                  location.origin +
+                  "/mcp を追加してください。自分で開始した認可画面だけで許可し、ここに戻ります。まだ本文は共有されていません。";
+                await poll();
+              } catch {
+                cancel();
+              }
+            });
+          }
+        };
+        menu();
+      })
+      .catch(() => {});
     let sending = false;
     panel.append(reply.parentElement, review);
     const preview = button(panel, "返信を確認", async () => {

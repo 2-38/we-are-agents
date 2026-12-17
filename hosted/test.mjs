@@ -44,6 +44,14 @@ test("isolated hosted service", async (t) => {
     (await fetch(origin + "/api/me", { method: "HEAD" })).status,
     400,
   );
+  for (const path of [
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/oauth/authorize",
+    "/mcp",
+  ]) {
+    assert.equal((await fetch(origin + path)).status, 400);
+  }
   const manifest = await (
     await fetch(origin + "/.well-known/waa-build.json")
   ).json();

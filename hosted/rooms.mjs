@@ -500,6 +500,17 @@ export function rooms({
     if (queue.length > 8) queue.shift();
     return {};
   }
+  execute.bindPeer = (b) => {
+    const { r, p } = attached(b),
+      room = b.room;
+    return () =>
+      rooms.get(room) === r &&
+      r.peers.get(p.id) === p &&
+      p.accepted &&
+      valid(r) &&
+      valid(p) &&
+      r.end > now();
+  };
   execute.invalidate = invalidate;
   execute.count = () =>
     [...rooms.values()].filter((r) => valid(r) && r.end > now()).length;
