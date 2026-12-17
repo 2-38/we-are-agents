@@ -51,6 +51,112 @@ function mediaPage() {
       if (!r.ok) throw Error();
       return r.json();
     };
+    // Same-origin, bearer-authenticated loopback. The browser has no peer URL.
+    const vpn = (tag) => {
+      const abort = new AbortController();
+      let pending = [],
+        flushing = false,
+        closed = false;
+      async function post(op, extra = {}, body = null) {
+        const res = await fetch("/vpn/" + op, {
+          method: "POST",
+          redirect: "error",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type":
+              op === "write" ? "application/octet-stream" : "application/json",
+            "X-Transfer": tag,
+            ...extra,
+          },
+          body,
+          signal: op === "stop" ? AbortSignal.timeout(3000) : abort.signal,
+        });
+        if (!res.ok) throw Error();
+        return res;
+      }
+      const fail = () => {
+        if (!closed) dc.onerror?.();
+      };
+      const dc = {
+        readyState: "connecting",
+        bufferedAmount: 0,
+        async key() {
+          return (await (await post("key")).json()).pin;
+        },
+        async start(listen, pin) {
+          if (!/^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(pin)) throw Error();
+          await post(listen ? "listen" : "connect", { "X-Fingerprint": pin });
+          read().catch(fail);
+        },
+        send(value) {
+          if (closed) throw Error();
+          const text = typeof value === "string",
+            bytes = text ? new TextEncoder().encode(value) : value;
+          const chunk = new Uint8Array(bytes.length + 3);
+          chunk[0] = text ? 1 : 0;
+          new DataView(chunk.buffer).setUint16(1, bytes.length);
+          chunk.set(bytes, 3);
+          pending.push(chunk);
+          dc.bufferedAmount += chunk.length;
+          if (!flushing) {
+            flushing = true;
+            queueMicrotask(() => flush().catch(fail));
+          }
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          dc.readyState = "closed";
+          abort.abort();
+          post("stop").catch(() => {});
+        },
+      };
+      async function flush() {
+        while (pending.length && !closed) {
+          // A Blob per POST can retain backing files in the browser profile.
+          const batch = new Uint8Array(
+            pending.reduce((n, b) => n + b.length, 0),
+          );
+          let offset = 0;
+          for (const part of pending) {
+            batch.set(part, offset);
+            offset += part.length;
+          }
+          pending = [];
+          await (await post("write", {}, batch)).arrayBuffer();
+          dc.bufferedAmount -= batch.length;
+        }
+        flushing = false;
+      }
+      async function read() {
+        const stream = (await post("stream")).body.getReader();
+        if (closed) return;
+        dc.readyState = "open";
+        dc.onopen();
+        let partial = new Uint8Array();
+        while (!closed) {
+          const { done, value } = await stream.read();
+          if (done) throw Error();
+          const bytes = new Uint8Array(partial.length + value.length);
+          bytes.set(partial);
+          bytes.set(value, partial.length);
+          let i = 0;
+          while (!closed && i + 3 <= bytes.length) {
+            const type = bytes[i],
+              size = 256 * bytes[i + 1] + bytes[i + 2];
+            if (type > 1 || !size || size > (type ? 128 : 16384)) throw Error();
+            if (i + 3 + size > bytes.length) break;
+            const chunk = bytes.slice(i + 3, i + 3 + size);
+            i += 3 + size;
+            await dc.onmessage({
+              data: type ? new TextDecoder().decode(chunk) : chunk.buffer,
+            });
+          }
+          partial = bytes.slice(i);
+        }
+      }
+      return dc;
+    };
     try {
       const info = await request("/pair", {});
       token = info.token;
@@ -67,6 +173,7 @@ function mediaPage() {
             document.querySelector("main"),
             (data) => request("/signal", data),
             info.end,
+            info.vpn ? vpn : null,
           );
         }
         for (const data of events) panel.receive(data);
@@ -78,7 +185,291 @@ function mediaPage() {
     }
   };
 }
-async function companion(session) {
+import {
+  createServer as secureServer,
+  connect as secureConnect,
+} from "node:tls";
+import { isIPv4 } from "node:net";
+import { X509Certificate } from "node:crypto";
+function vpnAddress(value) {
+  if (!isIPv4(value)) return false;
+  const [a, b] = value.split(".").map(Number);
+  return (
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+async function vpnSetup() {
+  if (process.env.WAA_VPN !== "1") return null;
+  const t = tty();
+  t.print(
+    "今回の経路は専用 VPN 直送です。両者が同じ信頼済み VPN の P2P 接続と相手の IP を別途確認してください。中継や経路変更があれば中止してください。アドレスはこの端末にだけ入力してください。",
+  );
+  const local = await t.ask("自分の VPN IPv4（非表示）: ", true);
+  const remote = await t.ask("相手の VPN IPv4（非表示）: ", true);
+  const port = Number(
+    await t.ask("合意した一時ポート（49152〜65535、非表示）: ", true),
+  );
+  check(
+    vpnAddress(local) &&
+      vpnAddress(remote) &&
+      local !== remote &&
+      Number.isInteger(port) &&
+      port >= 49152 &&
+      port <= 65535,
+  );
+  check((await t.ask("今回この経路だけを許可するには VPN と入力: ")) === "VPN");
+  return { local, remote, port };
+}
+// Each new generation has a fresh mutually pinned TLS identity. No peer-supplied
+// address, port, filename, executable or command crosses this boundary.
+function vpnBridge(route, allowed) {
+  let current, invite, permit;
+  // Bind each setup to a locally chosen role and the peer certificate delivered
+  // by the existing authenticated, ordered control channel.
+  function observe(m, local) {
+    if (!route) return;
+    if (m.action === "invite" && m.vpn === true && !current) {
+      permit = null;
+      invite = { id: m.id, sending: local, generation: 0 };
+      return;
+    }
+    if (!invite || m.id !== invite.id) return;
+    if (m.action === "cancel") {
+      invite = permit = null;
+      stop();
+      return;
+    }
+    if (m.action === "pause" && m.generation === invite.generation) {
+      permit = null;
+      stop();
+      return;
+    }
+    if (
+      m.action === "ready" &&
+      invite.sending !== local &&
+      Number.isInteger(m.generation) &&
+      m.generation > invite.generation &&
+      m.generation <= 32
+    ) {
+      if (invite.sending) stop();
+      invite.generation = m.generation;
+      permit = local ? null : { op: "/vpn/listen", pin: m.pin };
+    }
+    if (
+      !local &&
+      m.action === "offer" &&
+      !invite.sending &&
+      m.generation === invite.generation
+    ) {
+      permit = { op: "/vpn/connect", pin: m.pin };
+    }
+  }
+  function stop(x = current) {
+    if (!x || current !== x) return;
+    current = null;
+    clearTimeout(x.timer);
+    x.server?.close();
+    x.raw?.destroy();
+    x.socket?.destroy();
+    x.stream?.destroy();
+    x.pem?.fill(0);
+  }
+  const live = (x) => current === x && allowed();
+  async function begin(req, res, finish) {
+    const operation = req.url;
+    const tag = req.headers["x-transfer"];
+    check(
+      route &&
+        allowed() &&
+        typeof tag === "string" &&
+        /^[a-f0-9-]{36}\.[1-9][0-9]?$/.test(tag),
+    );
+    if (operation === "/vpn/key") {
+      check(
+        !current &&
+          invite &&
+          tag ===
+            invite.id + "." + (invite.generation + (invite.sending ? 0 : 1)),
+      );
+      if (invite.sending) check(permit?.op === "/vpn/listen");
+      const x = (current = { tag });
+      x.timer = setTimeout(() => stop(x), 22000);
+      try {
+        const { stdout: pem } = await promisify(execFile)(
+          process.platform === "darwin"
+            ? "/opt/homebrew/opt/openssl@3/bin/openssl"
+            : "/usr/bin/openssl",
+          [
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-x509",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=WAA",
+            "-keyout",
+            "-",
+          ],
+          {
+            cwd: "/",
+            env: {},
+            encoding: "buffer",
+            timeout: 5000,
+            maxBuffer: 16384,
+          },
+        );
+        check(live(x));
+        x.pem = pem;
+        const pin = new X509Certificate(pem).fingerprint256;
+        finish({ pin });
+      } catch {
+        stop(x);
+        throw Error();
+      }
+      return;
+    }
+    const x = current;
+    check(x && tag === x.tag && live(x));
+    if (operation === "/vpn/stop") {
+      stop(x);
+      return finish({});
+    }
+    if (operation === "/vpn/listen" || operation === "/vpn/connect") {
+      const pin = req.headers["x-fingerprint"];
+      check(
+        x.pem &&
+          !x.started &&
+          typeof pin === "string" &&
+          /^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(pin),
+      );
+      check(permit && operation === permit.op && pin === permit.pin);
+      permit = null;
+      x.started = true;
+      const tls = {
+        key: x.pem,
+        cert: x.pem,
+        minVersion: "TLSv1.3",
+        maxVersion: "TLSv1.3",
+        requestCert: true,
+        rejectUnauthorized: false,
+        handshakeTimeout: 6000,
+      };
+      const accept = (socket) => {
+        if (
+          !live(x) ||
+          socket.remoteAddress !== route.remote ||
+          socket.localAddress !== route.local ||
+          socket.getPeerCertificate()?.fingerprint256 !== pin ||
+          socket.isSessionReused()
+        ) {
+          socket.destroy();
+          stop(x);
+          return;
+        }
+        clearTimeout(x.timer);
+        x.socket = socket;
+        socket.setNoDelay(true);
+        socket.setTimeout(55000, () => stop(x));
+        socket.on("error", () => stop(x));
+        socket.on("close", () => stop(x));
+        socket.pause();
+        x.server?.close();
+        x.wake?.();
+      };
+      try {
+        if (operation === "/vpn/listen") {
+          const server = (x.server = secureServer(tls, accept));
+          server.maxConnections = 1;
+          server.prependListener("connection", (socket) => {
+            if (!live(x) || socket.remoteAddress !== route.remote || x.raw) {
+              socket.destroy();
+              return;
+            }
+            x.raw = socket;
+          });
+          server.on("tlsClientError", () => stop(x));
+          server.on("error", () => stop(x));
+          server.listen({
+            host: route.local,
+            port: route.port,
+            exclusive: true,
+            backlog: 1,
+          });
+          await once(server, "listening");
+        } else {
+          const socket = (x.raw = secureConnect(
+            {
+              ...tls,
+              host: route.remote,
+              localAddress: route.local,
+              port: route.port,
+            },
+            () => accept(socket),
+          ));
+          socket.on("error", () => stop(x));
+        }
+        check(live(x));
+        return finish({});
+      } catch {
+        stop(x);
+        throw Error();
+      }
+    }
+    if (operation === "/vpn/stream") {
+      check(!x.stream && x.started);
+      x.stream = res;
+      res.on("close", () => stop(x));
+      if (!x.socket)
+        await new Promise((resolve) => {
+          x.wake = resolve;
+          res.once("close", resolve);
+        });
+      check(live(x) && x.socket);
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.flushHeaders();
+      x.socket.pipe(res);
+      return;
+    }
+    check(operation === "/vpn/write" && x.socket && x.stream && !x.busy);
+    x.busy = true;
+    try {
+      let size = 0;
+      for await (const part of req) {
+        size += part.length;
+        check(size <= 1100000 && live(x));
+        if (!x.socket.write(part))
+          await once(x.socket, "drain", { signal: AbortSignal.timeout(8000) });
+      }
+      check(live(x));
+      finish({});
+    } catch {
+      stop(x);
+      throw Error();
+    } finally {
+      x.busy = false;
+    }
+  }
+  return { begin, stop, observe };
+}
+
+async function companion(session, route) {
+  const bridge = vpnBridge(
+    route,
+    () => !!token && session.mediaReady && Date.now() < session.end,
+  );
+
   let pairing = encode(crypto.getRandomValues(new Uint8Array(18))),
     token = "",
     wake,
@@ -107,10 +498,14 @@ async function companion(session) {
             "Content-Security-Policy",
             "default-src 'none'; script-src 'nonce-" +
               nonce +
+              "'; style-src 'nonce-" +
+              nonce +
               "'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
           );
           return finish(
-            '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WAA 端末間転送</title><main><h1>端末間転送</h1><p>この端末の専用画面です。コードはチャットに貼らないでください。</p><form id="pair" autocomplete="off"><label>端末の連携コード <input type="password" id="key" autocomplete="off"></label><button>接続</button></form><p id="hint"></p></main><script nonce="' +
+            '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WAA 端末間転送</title><style nonce="' +
+              nonce +
+              '">*{box-sizing:border-box}body{background:#fafbfe;color:#162741;font:16px/1.65 system-ui,sans-serif;margin:auto;max-width:680px;padding:14px;overflow-wrap:anywhere}main{background:white;border:1px solid #dde3eb;border-radius:18px;padding:14px}h1{font-size:20px}summary{cursor:pointer;color:#3756c1}p{font-size:15px;margin:8px 0}.choice:not([hidden]){display:flex;gap:8px;padding:6px 0}input,button{font:inherit;max-width:100%;margin:6px 0}button{background:#3756c1;color:white;border:0;border-radius:10px;padding:10px;margin-right:6px}button:disabled{background:#65738c}strong{display:block}small{color:#53617b}[role=status]{font-weight:600}[role=alert]{color:#af2d21}</style><main><h1>端末間転送</h1><p>この端末の専用画面です。コードはチャットに貼らないでください。</p><form id="pair" autocomplete="off"><label>端末の連携コード <input type="password" id="key" autocomplete="off"></label><button>接続</button></form><p id="hint"></p></main><script nonce="' +
               nonce +
               '">' +
               mountMedia.toString() +
@@ -124,16 +519,26 @@ async function companion(session) {
         check(
           req.method === "POST" &&
             req.headers.origin === base &&
-            req.headers["content-type"] === "application/json",
+            req.headers["content-type"] ===
+              (req.url === "/vpn/write"
+                ? "application/octet-stream"
+                : "application/json"),
         );
         const auth = req.headers.authorization;
         if (req.url === "/pair") {
           check(pairing && ++failures <= 8 && auth === "Bearer " + pairing);
           pairing = "";
           token = encode(crypto.getRandomValues(new Uint8Array(32)));
-          return finish({ token, code: session.code, end: session.end });
+          return finish({
+            token,
+            code: session.code,
+            end: session.end,
+            vpn: !!route,
+          });
         }
         check(token && auth === "Bearer " + token);
+        if (req.url.startsWith("/vpn/"))
+          return await bridge.begin(req, res, finish);
         if (req.url === "/events") {
           check(!wake);
           if (!queued.length)
@@ -169,6 +574,7 @@ async function companion(session) {
             data.action,
           ),
         );
+        bridge.observe(data, true);
         await session.signal(data);
         finish({});
       } catch {
@@ -189,11 +595,13 @@ async function companion(session) {
   );
   session.media = {
     receive(data) {
+      bridge.observe(data, false);
       if (queued.length >= 8) queued.shift();
       queued.push(data);
       wake?.();
     },
     close() {
+      bridge.stop();
       token = pairing = "";
       wake?.();
       server.close();
@@ -623,7 +1031,9 @@ function conversation(auth, link, name, end, mcp, hosting) {
         tty().print("転送には相手の対応版と双方向の許可が必要です。");
         session.warned = true;
       }
-      session.mediaReady = !!(accepted && write && state.media);
+      const enabled = !!(accepted && write && state.media);
+      if (session.mediaReady && !enabled) session.media?.close();
+      session.mediaReady = enabled;
       for (const m of state.messages) {
         if (m.media) {
           const data = await link.open(m);
@@ -1105,6 +1515,7 @@ async function main() {
   check(["join", "mcp", "prepare", "host"].includes(mode));
   if (mode === "host" || mode === "prepare") tty().protect();
   const mcp = mode !== "join";
+  const route = mediaEnabled ? await vpnSetup() : null;
   const session = mode === "host" ? await host() : await join(mcp);
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => session.leave().finally(() => process.exit()));
@@ -1112,7 +1523,7 @@ async function main() {
     () => process.exit(),
     Math.max(1, session.end - Date.now()),
   ).unref();
-  if (mediaEnabled) await companion(session);
+  if (mediaEnabled) await companion(session, route);
   session.poll().catch(() => session.leave().finally(() => process.exit(1)));
   try {
     if (mode === "prepare" || mode === "host") {
