@@ -479,6 +479,7 @@ function remoteService() {
         typeof b.query === "string" &&
           b.query.startsWith("?") &&
           !g.request &&
+          !g.denied &&
           !g.code &&
           !g.bearer &&
           !g.shared,
@@ -489,16 +490,23 @@ function remoteService() {
         state: q.state,
         challenge: q.code_challenge,
         nonce: token(),
+        tag: token().slice(0, 12),
       };
-      return { nonce: g.request.nonce };
+      return { nonce: g.request.nonce, tag: g.request.tag };
+    }
+    if (b.op === "confirmation") {
+      check(g.request && b.nonce === g.request.nonce);
+      return { confirmed: g.request.confirmed === true };
     }
     if (b.op === "approve" || b.op === "deny") {
       check(g.request && g.request.nonce === b.nonce && !g.code && !g.bearer);
+      check(b.op === "deny" || g.request.confirmed === true);
       const { state, challenge } = g.request;
       delete g.request;
       const url = new URL(clients.get(g.client)[1]);
       if (b.op === "deny") {
-        grants.delete(g.id);
+        g.denied = true;
+        g.end = Math.min(g.end, now() + 10000);
         url.searchParams.set("error", "access_denied");
       } else {
         const code = token();
@@ -516,6 +524,11 @@ function remoteService() {
       grants.delete(g.id);
       return {};
     }
+    if (b.op === "confirm") {
+      check(g.request && !g.request.confirmed && g.request.tag === b.tag);
+      g.request.confirmed = true;
+      return {};
+    }
     if (b.op === "share") {
       check(
         g.bearer &&
@@ -529,11 +542,20 @@ function remoteService() {
       return {};
     }
     check(b.op === "status");
+    if (g.denied) {
+      grants.delete(g.id);
+      return { denied: true };
+    }
     if (g.draft) {
       grants.delete(g.id);
       return { draft: g.draft };
     }
-    return { connected: !!g.bearer, read: !!g.read };
+    return {
+      connected: !!g.bearer,
+      read: !!g.read,
+      tag: g.request?.tag,
+      confirmed: g.request?.confirmed === true,
+    };
   }
   function params(text) {
     const data = new URLSearchParams(text);
@@ -557,7 +579,24 @@ function remoteService() {
     );
     return q;
   }
+  function revoke(g) {
+    // Discard plaintext, token and spent-code association immediately.
+    const { id, owner, active, end } = g;
+    grants.set(id, {
+      id,
+      owner,
+      active,
+      denied: true,
+      end: Math.min(end, now() + 10000),
+    });
+  }
   function exchange(q) {
+    // RFC 6749 §4.1.2. Retain only the spent code digest until grant expiry.
+    const reused = credential("spent", q.code);
+    if (reused) {
+      revoke(reused);
+      throw Error();
+    }
     const g = credential("code", q.code);
     check(
       g &&
@@ -573,6 +612,7 @@ function remoteService() {
         !q.client_assertion &&
         !q.scope,
     );
+    g.spent = g.code;
     delete g.code;
     delete g.challenge;
     const access_token = token();
@@ -730,7 +770,7 @@ function remoteService() {
       res.end(
         '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script><main id="authorize"><h1>' +
           clients.get(q.client_id)[0] +
-          " と連携</h1><p>自分で接続を始めた場合だけ許可してください。WAA で別途共有する抜粋1件の読み取りと返信案の作成のみ、最長3分です。WAA サーバーと外部 AI が内容を読み、外部で保存・課金される場合があります。元の会話に送信できません。</p></main></html>",
+          " と連携</h1><p>他人から届いた認可 URL は使わないでください。照合しても外部アカウントの本人性は確認できません。WAA で別途共有する抜粋1件の読み取りと返信案の作成のみ、最長3分です。WAA サーバーと外部 AI が内容を読み、外部で保存・課金される場合があります。元の会話に送信できません。</p></main></html>",
       );
       return true;
     }
@@ -759,7 +799,7 @@ function remoteService() {
         scopes_supported: [scope],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none"],
-        client_id_metadata_document_supported: true,
+        revocation_endpoint_auth_methods_supported: ["none"],
         authorization_response_iss_parameter_supported: true,
       });
     if (req.method !== "POST") {
@@ -808,7 +848,7 @@ function remoteService() {
     const q = params(raw);
     if (path === "/oauth/revoke") {
       const g = credential("bearer", q.token);
-      if (g && g.client === q.client_id) grants.delete(g.id);
+      if (g && g.client === q.client_id) revoke(g);
       return send(200);
     }
     check(path === "/oauth/token");

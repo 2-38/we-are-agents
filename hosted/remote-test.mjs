@@ -69,6 +69,11 @@ test(
         .registration_endpoint,
       undefined,
     );
+    assert.equal(
+      (await (await get("/.well-known/oauth-authorization-server")).json())
+        .client_id_metadata_document_supported,
+      undefined,
+    );
     const a = await browser.newPage(),
       b = await (await browser.newContext()).newPage();
     for (const page of [a, b]) page.setDefaultTimeout(8000);
@@ -92,7 +97,13 @@ test(
       legacy = "2025-11-25";
     async function grant([name, client_id, redirect_uri], mode) {
       await b.getByText("この1件を別アプリへ").click();
+      const started = b.waitForResponse(
+        (r) =>
+          r.url().endsWith("/api/remote") &&
+          r.request().postDataJSON().op === "begin",
+      );
       await b.getByText(name + " と連携を始める").click();
+      const { control } = await (await started).json();
       await b.getByText(/まだ本文は共有されていません/).waitFor();
       const verifier = token(),
         state = token(),
@@ -130,7 +141,60 @@ test(
           result = url.searchParams;
         return route.fulfill({ status: 200, body: "isolated callback" });
       });
+      const matched = popup.waitForResponse(
+        (r) =>
+          r.url().endsWith("/api/remote") &&
+          r.request().postDataJSON().op === "match",
+      );
       await popup.goto(origin + path({}));
+      const { nonce, tag } = await (await matched).json();
+      const browserPost = (page, body) =>
+        page.evaluate(
+          async (body) =>
+            (
+              await fetch("/api/remote", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(body),
+              })
+            ).status,
+          body,
+        );
+      await popup.waitForSelector("#requestTag");
+      assert.ok(await popup.getByText("この連携を許可").isDisabled());
+      assert.equal(await browserPost(popup, { op: "approve", nonce }), 400);
+      if (mode === "deny") {
+        const rival = await b.context().newPage();
+        await rival.goto(
+          origin + path({ state: token(), code_challenge: token() }),
+        );
+        await rival.getByText(/最初から/).waitFor({ timeout: 4000 });
+        assert.equal(
+          await browserPost(rival, { op: "confirm", tag, control: token() }),
+          400,
+        );
+        await rival.close();
+      } else {
+        await b.waitForSelector(".requestTag");
+        assert.ok(
+          (await b.textContent(".requestTag")) === tag &&
+            (await popup.textContent("#requestTag")) === tag,
+        );
+        assert.equal(
+          await browserPost(b, { op: "confirm", control, tag: token() }),
+          400,
+        );
+        await b.getByText("認可画面との一致を確認").click();
+        await b.getByText(/自分で開いた認可画面で許可/).waitFor();
+        assert.equal(
+          await browserPost(b, { op: "confirm", control, tag }),
+          400,
+        );
+        assert.equal(
+          await browserPost(popup, { op: "approve", nonce: token() }),
+          400,
+        );
+      }
       await popup
         .getByText(mode === "deny" ? "取り消す" : "この連携を許可", {
           exact: true,
@@ -175,7 +239,6 @@ test(
       assert.equal(r.status, 200);
       const bearer = await r.json();
       assert.ok(!bearer.refresh_token && bearer.expires_in <= 180);
-      assert.equal((await exchange(data)).status, 400);
       const rpc = async (
         method,
         params = {},
@@ -213,6 +276,25 @@ test(
       };
       const read = { name: "excerpt_read" },
         write = { name: "reply_draft", arguments: { text: draft } };
+      if (mode === "replay" || mode === "revoke") {
+        const revoke = (id) =>
+          request(
+            "/oauth/revoke",
+            new URLSearchParams({ client_id: id, token: bearer.access_token }),
+            {},
+          );
+        assert.equal((await revoke("https://invalid.example")).status, 200);
+        assert.equal((await rpc("tools/list")).status, 200);
+        if (mode === "replay") assert.equal((await exchange(data)).status, 400);
+        else {
+          assert.equal((await revoke(client_id)).status, 200);
+          assert.equal((await revoke(client_id)).status, 200);
+        }
+        assert.equal((await rpc("tools/list")).status, 401);
+        await b.getByText(/連携終了/).waitFor();
+        await b.getByText("手渡しを終了").click();
+        return;
+      }
       const unauth = await rpc("tools/list", {}, { authorization: "" });
       assert.ok(
         unauth.status === 401 &&
@@ -252,7 +334,19 @@ test(
       await b.getByText(/平文で扱うことに同意/).click();
       await b.getByText("外部 AI の読み取り待ち").waitFor();
       if (mode === "cancel") {
+        let block = true;
+        await b.route("**/api/remote", async (r) => {
+          if (block && r.request().postDataJSON().op === "cancel") {
+            block = false;
+            return r.abort();
+          }
+          return r.continue();
+        });
         await b.getByText("連携を取り消す").click();
+        await b.getByText(/取消を確認できません/).waitFor();
+        assert.equal(await b.getByText(/連携終了/).count(), 0);
+        await b.getByText("取消を再試行").click();
+        await b.getByText(/連携終了/).waitFor();
         await b.getByText("手渡しを終了").click();
         await wait(100);
         assert.equal((await rpc("tools/call", read)).status, 401);
@@ -303,6 +397,8 @@ test(
     try {
       await grant(clients[0], "deny");
       await grant(clients[1], "expire");
+      await grant(clients[0], "replay");
+      await grant(clients[1], "revoke");
       await grant(clients[1], "cancel");
       await grant(clients[0], "ok");
       await grant(clients[1], "end");
