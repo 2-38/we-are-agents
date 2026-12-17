@@ -300,7 +300,8 @@ async function api(action, b, req, res, ip) {
     return {};
   }
   if (
-    (action === "create" || (action === "agent" && b.op === "start")) &&
+    (action === "create" ||
+      (action === "agent" && ["start", "personal"].includes(b.op))) &&
     process.env.WAA_DRAIN_FILE &&
     existsSync(process.env.WAA_DRAIN_FILE)
   )

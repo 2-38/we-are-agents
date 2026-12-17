@@ -406,7 +406,177 @@ test("one claimant, pinned peer and both approvals, single packets, cancellation
   await invoke("cancel", mine);
   await assert.rejects(invoke("status", other));
   await assert.rejects(invoke("claim", args));
+  const standalone = await start();
+  const personal = { number: standalone.number, pub };
+  await assert.rejects(invoke("personal", { ...personal, room: host.room }));
+  const before = rpc.count();
+  const own = {
+    ...(await invoke("personal", personal)),
+    number: personal.number,
+  };
+  assert.equal(rpc.count(), before + 1);
+  await assert.rejects(invoke("claim", { ...args, number: personal.number }));
+  await assert.rejects(invoke("personal", personal));
+  await assert.rejects(invoke("confirm", { ...own, peer: pub }));
+  await invoke("confirm", { ...own, peer });
+  await assert.rejects(invoke("put", { ...own, n: 1, box: token() }));
+  await invoke("confirm", { ...standalone, peer: pub });
+  await invoke("put", { ...own, n: 1, box: token() });
+  await assert.rejects(invoke("put", { ...own, n: 1, box: token() }));
+  await invoke("put", { ...standalone, n: 1, box: token() });
+  await assert.rejects(invoke("put", { ...standalone, n: 1, box: token() }));
+  await invoke("cancel", own);
+  assert.equal(rpc.count(), before);
+  await assert.rejects(invoke("status", standalone));
   const expired = await start();
   now = 180001;
   await assert.rejects(invoke("status", expired));
 });
+
+test(
+  "first draft needs no room, account, clipboard read or agent permissions",
+  { timeout: 90000 },
+  async (t) => {
+    const origin = "http://localhost:18476";
+    const clock =
+      "let offset=0;const real=Date.now;Date.now=()=>real()+offset;process.on('message',ms=>{offset+=ms;process.send(true)})";
+    const server = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(clock),
+        "server.mjs",
+      ],
+      { env: { WAA_TEST: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    t.after(() => server.kill());
+    for (let i = 0; i < 100; i++) {
+      if (server.exitCode !== null) throw Error("start");
+      if (await fetch(origin).catch(() => null)) break;
+      await wait(80);
+    }
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(() => browser.close());
+    const owner = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
+    const agent = await browser.newPage({
+      viewport: { width: 320, height: 800 },
+    });
+    const calls = [];
+    for (const page of [owner, agent]) {
+      page.setDefaultTimeout(8500);
+      await page.route("**/*", (r) => {
+        const req = r.request(),
+          url = new URL(req.url());
+        if (url.origin !== origin) return r.abort();
+        calls.push({
+          url: req.url(),
+          body: req.postData() || "",
+          cookie: req.headers().cookie,
+        });
+        return r.continue();
+      });
+    }
+    const question = "お礼の文を考えてください。",
+      reply = "先日はありがとうございました。";
+    const advance = async (ms) => {
+      const shifted = once(server, "message");
+      server.send(ms);
+      await shifted;
+    };
+    await owner.goto(origin + "/guide#muse");
+    await owner.getByText(/相手や登録なしで/).click();
+    await owner.waitForSelector("#question");
+    await owner.click("#sample");
+    assert.ok((await owner.inputValue("#question")).length > 0);
+    await owner.click("#clearFirst");
+    await owner.fill("#question", "/#synthetic");
+    await owner.click("#previewFirst");
+    assert.ok(await owner.locator("#reviewFirst").isHidden());
+    for (const mode of [
+      "cancel",
+      "mismatch",
+      "timeout",
+      "lost",
+      "disconnect",
+      "success",
+    ]) {
+      await agent.goto(origin + "/agent");
+      await agent.getByRole("button", { name: "公開番号を作る" }).click();
+      await agent.waitForSelector("#number");
+      const number = (await agent.textContent("#number")).slice(-10);
+      await owner.fill("#question", question);
+      await owner.click("#previewFirst");
+      await owner.fill("#lookup", number);
+      await owner.click("#connectFirst");
+      await agent.waitForSelector(".comparison");
+      await owner.waitForSelector(".comparison");
+      const compare = (page) => page.textContent(".comparison");
+      if (mode === "mismatch") {
+        await owner
+          .locator(".comparison")
+          .evaluate((el) => (el.textContent = "合成の不一致"));
+        assert.ok((await compare(owner)) !== (await compare(agent)));
+        await owner.getByText("不一致のため中止").click();
+      } else if (mode === "cancel")
+        await agent.getByRole("button", { name: "参加を取り消す" }).click();
+      else if (mode === "timeout") await advance(180001);
+      else if (mode === "disconnect") await agent.goto("about:blank");
+      else if (mode === "lost") await advance(30001);
+      else {
+        assert.ok((await compare(owner)) === (await compare(agent)));
+        const confirm = (page) =>
+          page.getByRole("button", { name: "一致を確認して許可" }).click();
+        await confirm(owner);
+        assert.equal(await owner.getByText("この1件だけを共有").count(), 0);
+        await confirm(agent);
+        const share = owner.getByRole("button", { name: "この1件だけを共有" });
+        await share.waitFor();
+        assert.equal(await agent.locator("blockquote").count(), 0);
+        await share.click();
+        await agent.getByText(question, { exact: true }).waitFor();
+        await agent.getByRole("textbox", { name: "返信案" }).fill(reply);
+        await agent.getByRole("button", { name: "本人に下書きを返す" }).click();
+        await owner.getByText(reply, { exact: true }).waitFor();
+        assert.equal(
+          await owner.getByRole("button", { name: /送信/ }).count(),
+          0,
+        );
+        await owner.click("#clearFirst");
+        assert.ok(!(await owner.locator("body").innerText()).includes(reply));
+      }
+      await owner.waitForSelector("#question");
+      assert.equal(await owner.inputValue("#question"), "");
+      assert.equal(await owner.inputValue("#lookup"), "");
+      assert.equal(await owner.textContent("#questionPreview"), "");
+      assert.equal(await owner.textContent("#draftFirst"), "");
+      assert.ok(calls.every((c) => !c.url.includes(number)));
+    }
+    assert.ok(
+      calls.every(
+        (c) =>
+          !c.cookie &&
+          !c.body.includes(question) &&
+          !c.body.includes(reply) &&
+          !c.url.includes("?") &&
+          (!c.url.includes("/api/") || c.url.endsWith("/api/agent")),
+      ),
+    );
+    assert.equal(
+      calls.filter((c) => c.body && JSON.parse(c.body).op === "put").length,
+      2,
+    );
+    for (const page of [owner, agent])
+      assert.ok(
+        await page.evaluate(
+          async () =>
+            !localStorage.length &&
+            !sessionStorage.length &&
+            !(await indexedDB.databases()).length,
+        ),
+      );
+  },
+);
