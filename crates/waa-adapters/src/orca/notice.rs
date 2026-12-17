@@ -254,6 +254,7 @@ impl Delivery {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use waa_policy::NewOutboxDraft;
 
     #[tokio::test]
     async fn deferred_chat_delivery_is_scoped_coalesced_and_never_replays_an_unknown_send() {

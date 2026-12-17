@@ -16,7 +16,9 @@ use waa_adapters::orca::{
     daemon_poll_once_with_collab, run_audit_filtered, run_init_with_mode, run_policy_check,
 };
 use waa_core::{ReasonError, ReasonTransport};
-use waa_identity::{GroupMember, GroupRole, GroupSignParams, IdentityGate, initialize_identity};
+use waa_identity::{
+    GroupManifest, GroupMember, GroupRole, GroupSignParams, IdentityGate, initialize_identity,
+};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
 use waa_policy::{
     AuditEntry, AuditLog, GroupGuardStore, GroupHistoryEntry, GroupHistoryStore, LlmDriver,
@@ -226,73 +228,44 @@ enum DuringTriage {
     Join,
 }
 
-#[test]
-fn worker_rechecks_both_members_and_owner_permission_after_triage() {
-    use DuringTriage::*;
-    for change in [
-        Missing,
-        Invalid,
-        UnsafePermissions,
-        RemoveRepo,
-        Stale,
-        Paused,
-        Archived,
-        RevokeSender,
-        RevokeLocal,
-        ObserveOnly,
-        DisableWorker,
-        MissingPolicy,
-        EnableWorker,
-        Join,
-    ] {
-        project_scenario(Some(change));
-    }
+macro_rules! worker_cases {
+    ($($test:ident => $case:ident),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                project_scenario(Some(DuringTriage::$case));
+            }
+        )+
+    };
 }
 
-#[test]
-fn worker_allows_unrelated_group_change() {
-    project_scenario(Some(DuringTriage::OtherGroup));
+worker_cases! {
+    worker_missing_manifest => Missing,
+    worker_invalid_manifest => Invalid,
+    worker_unsafe_manifest_permissions => UnsafePermissions,
+    worker_repo_removed => RemoveRepo,
+    worker_stale_manifest => Stale,
+    worker_group_paused => Paused,
+    worker_group_archived => Archived,
+    worker_sender_revoked => RevokeSender,
+    worker_local_revoked => RevokeLocal,
+    worker_sender_demoted => ObserveOnly,
+    worker_permission_removed => DisableWorker,
+    worker_policy_missing => MissingPolicy,
+    worker_cannot_gain_permission_during_triage => EnableWorker,
+    worker_allows_new_member => Join,
+    worker_allows_unrelated_group_change => OtherGroup,
+    worker_rechecks_inbound_limit => NewLimit,
+    worker_rechecks_task_brief => DenyBrief,
+    worker_rechecks_safe_summary => DenySummary,
+    worker_rechecks_peer_message => DenyMessage,
+    worker_missing_dlp => MissingDlp,
+    worker_invalid_dlp => InvalidDlp,
 }
 
-#[test]
-fn worker_rechecks_inbound_limit() {
-    project_scenario(Some(DuringTriage::NewLimit));
-}
-
-#[test]
-fn worker_rechecks_task_brief() {
-    project_scenario(Some(DuringTriage::DenyBrief));
-}
-
-#[test]
-fn worker_rechecks_safe_summary() {
-    project_scenario(Some(DuringTriage::DenySummary));
-}
-
-#[test]
-fn worker_rechecks_peer_message() {
-    project_scenario(Some(DuringTriage::DenyMessage));
-}
-
-#[test]
-fn worker_requires_configured_dlp_file() {
-    project_scenario(Some(DuringTriage::MissingDlp));
-    project_scenario(Some(DuringTriage::InvalidDlp));
-}
-
-fn project_scenario(change: Option<DuringTriage>) {
-    use DuringTriage::*;
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let tmp = tempfile::Builder::new()
-        .prefix("waa-collab-e2e-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = fs::canonicalize(tmp.path()).unwrap();
-
-    // 1. Initialize project_collab config directory (`waa orca init --mode project_collab`).
-    let cfg_dir = root.join("orca-koujo");
+fn initialize_project_policy(cfg_dir: &Path, change: Option<DuringTriage>) -> String {
     let init_out = run_init_with_mode(
-        &cfg_dir,
+        cfg_dir,
         Some("koujo-koujo Master"),
         PolicyMode::ProjectCollab,
         Some("TSUQREA/koujo-koujo"),
@@ -318,7 +291,7 @@ owner_cooldown_secs = 0
 manifest_request_cooldown_secs = 1
 "#,
     );
-    if change == Some(EnableWorker) {
+    if change == Some(DuringTriage::EnableWorker) {
         pol_txt = pol_txt.replace("allow_auto_worker = true", "allow_auto_worker = false");
     }
     write_0600(&policy_path, &pol_txt);
@@ -326,6 +299,228 @@ manifest_request_cooldown_secs = 1
     assert_eq!(check_out["ok"], true);
     assert_eq!(check_out["mode"], "project_collab");
 
+    pol_txt
+}
+
+fn changed_roster(
+    case: DuringTriage,
+    owner_gate: &IdentityGate,
+    sender: &str,
+    local: &str,
+    root: &Path,
+    reg_path: &Path,
+) -> Option<GroupManifest> {
+    use DuringTriage::*;
+    match case {
+        Paused => Some(owner_gate.set_group_paused("grp_koujo", true).unwrap()),
+        Archived => Some(owner_gate.set_group_archived("grp_koujo", true).unwrap()),
+        RevokeSender => Some(
+            owner_gate
+                .remove_group_member("grp_koujo", sender)
+                .unwrap()
+                .0,
+        ),
+        RevokeLocal => Some(
+            owner_gate
+                .remove_group_member("grp_koujo", local)
+                .unwrap()
+                .0,
+        ),
+        ObserveOnly => Some(
+            owner_gate
+                .set_group_member_role("grp_koujo", sender, GroupRole::Observer)
+                .unwrap(),
+        ),
+        Join => {
+            let other = initialize_identity(
+                &root.join("extra"),
+                "extra",
+                "Extra",
+                "Extra",
+                Some(reg_path),
+            )
+            .unwrap();
+            Some(
+                owner_gate
+                    .add_group_member(
+                        "grp_koujo",
+                        GroupMember {
+                            public_key: other.public_key,
+                            address: "extra/bot@local".into(),
+                            owner_id: "extra".into(),
+                            owner_name: "Extra".into(),
+                            agent_name: "Extra".into(),
+                            role: GroupRole::Observer,
+                            label: None,
+                        },
+                    )
+                    .unwrap(),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn change_after_triage(
+    triage_llm: &MockLlm,
+    case: DuringTriage,
+    policy: &PolicyConfig,
+    policy_text: String,
+    replacement: Option<GroupManifest>,
+) {
+    use DuringTriage::*;
+    let path = policy.groups_dir().join("grp_koujo.json");
+    let config = policy.path.clone();
+    let deny_file = policy.base_dir.join("dlp-deny.txt");
+    *triage_llm.on_complete.lock().unwrap() = Some(Box::new(move || match case {
+        OtherGroup => {
+            write_0600(
+                &config,
+                &format!("{policy_text}\n[groups.grp_other]\nenabled = false\n"),
+            );
+            assert!(
+                PolicyConfig::load(&config)
+                    .unwrap()
+                    .groups
+                    .contains_key("grp_other")
+            );
+        }
+        NewLimit => write_0600(
+            &config,
+            &policy_text.replace("max_inbound_bytes = 16384", "max_inbound_bytes = 1"),
+        ),
+        DenyBrief => write_0600(&deny_file, "lot_number"),
+        DenySummary => write_0600(&deny_file, "Synthetic export summary"),
+        DenyMessage => write_0600(&deny_file, "ロット番号列"),
+        MissingDlp => fs::remove_file(deny_file).unwrap(),
+        InvalidDlp => fs::write(deny_file, [0xff]).unwrap(),
+        Missing => fs::remove_file(path).unwrap(),
+        UnsafePermissions => fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap(),
+        RemoveRepo => write_0600(
+            &config,
+            &policy_text.replace("TSUQREA/koujo-koujo", "Example/other"),
+        ),
+        Invalid => write_0600(&path, "synthetic-invalid-manifest"),
+        MissingPolicy => fs::remove_file(config).unwrap(),
+        DisableWorker => write_0600(
+            &config,
+            &policy_text.replace("allow_auto_worker = true", "allow_auto_worker = false"),
+        ),
+        EnableWorker => write_0600(
+            &config,
+            &policy_text.replace("allow_auto_worker = false", "allow_auto_worker = true"),
+        ),
+        _ => fs::write(
+            path,
+            replacement.unwrap().to_canonical_pretty_json().unwrap(),
+        )
+        .unwrap(),
+    }));
+}
+
+fn assert_worker_budget(group_guard: &mut GroupGuardStore, allowed: bool) {
+    assert_eq!(
+        group_guard
+            .get_thread_state("grp_koujo", "thr_csv")
+            .unwrap()
+            .auto_rounds,
+        u32::from(allowed)
+    );
+    if !allowed {
+        assert!(matches!(
+            group_guard
+                .try_reserve_worker_slot_at(
+                    "probe",
+                    "grp_koujo",
+                    "thr_csv",
+                    "test",
+                    1,
+                    1,
+                    1,
+                    600,
+                    waa_policy::group_guard::now_millis()
+                )
+                .unwrap(),
+            waa_policy::WorkerSlotDecision::Reserved { .. }
+        ));
+    }
+}
+
+fn assert_single_block_audit(policy_path: &Path) {
+    let audit = run_audit_filtered(policy_path, 50, Some("grp_koujo"), Some("thr_csv")).unwrap();
+    assert_eq!(
+        audit["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["event"] == "group_worker_blocked_manifest_changed")
+            .count(),
+        1
+    );
+    let log = audit.to_string();
+    for text in [
+        "synthetic-invalid-manifest",
+        "lot_number",
+        "Synthetic export summary",
+        "ロット番号列",
+    ] {
+        assert!(!log.contains(text));
+    }
+}
+
+fn assert_scoped_audit(audit: &AuditLog, policy_path: &Path) {
+    // 12. Audit filtering by `--group` and `--thread` returns only matching scoped entries.
+    let mut other_thread_entry = AuditEntry::new("group_other_thread", "recorded");
+    other_thread_entry.group_id = Some("grp_koujo".to_string());
+    other_thread_entry.thread_id = Some("thr_other".to_string());
+    audit.record(&other_thread_entry).unwrap();
+
+    let mut other_group_entry = AuditEntry::new("group_other_group", "recorded");
+    other_group_entry.group_id = Some("grp_other".to_string());
+    other_group_entry.thread_id = Some("thr_csv".to_string());
+    audit.record(&other_group_entry).unwrap();
+
+    let filtered = run_audit_filtered(policy_path, 50, Some("grp_koujo"), Some("thr_csv")).unwrap();
+    let entries = filtered["entries"].as_array().unwrap();
+    assert!(!entries.is_empty());
+    assert!(entries.iter().all(|e| {
+        e["group_id"].as_str() == Some("grp_koujo") && e["thread_id"].as_str() == Some("thr_csv")
+    }));
+}
+
+fn assert_superseded_during_prompt(
+    mailbox: &AgentMailbox<InMemoryReason>,
+    policy: &PolicyConfig,
+    outbox: &mut OutboxStore,
+    audit: &AuditLog,
+) {
+    // The owner may supersede the pending item while the terminal prompt is open.
+    let id = outbox.list_pending().unwrap()[0].approval_id.clone();
+    let mut other = OutboxStore::open(&policy.outbox_db_path()).unwrap();
+    let result = approve_outbox_item(&id, None, mailbox, policy, outbox, audit, true, |_, _| {
+        assert_eq!(
+            other
+                .supersede_group_thread("grp_koujo", "thr_ask")
+                .unwrap(),
+            1
+        );
+        true
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        other.get(&id).unwrap().unwrap().status,
+        OutboxStatus::Superseded
+    );
+}
+
+struct TestGroup {
+    owner_gate: IdentityGate,
+    pbot_gate_init: IdentityGate,
+    fbot_gate: IdentityGate,
+    m3: GroupManifest,
+}
+
+fn create_test_group(root: &Path, policy: &PolicyConfig) -> TestGroup {
     // 2. Create 3 identities: Owner (Kan), Project Bot (koujo-koujo Master), Partner Bot (Furuta Bot).
     let owner_dir = root.join("owner");
     let pbot_dir = root.join("pbot");
@@ -403,7 +598,6 @@ manifest_request_cooldown_secs = 1
     owner_gate.export_group("grp_koujo", &export_path).unwrap();
 
     // Bootstrap project_bot's groups directory under cfg_dir/groups.
-    let policy = PolicyConfig::load(&policy_path).unwrap();
     let pbot_gate_init = IdentityGate::from_file(&pbot_dir.join("profile.json"))
         .unwrap()
         .with_groups_dir(policy.groups_dir());
@@ -411,13 +605,41 @@ manifest_request_cooldown_secs = 1
         .import_group(&export_path, &owner_info.public_key)
         .unwrap();
 
+    TestGroup {
+        owner_gate,
+        pbot_gate_init,
+        fbot_gate,
+        m3,
+    }
+}
+
+fn project_scenario(change: Option<DuringTriage>) {
+    use DuringTriage::*;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("waa-collab-e2e-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+
+    // 1. Initialize project_collab config directory (`waa orca init --mode project_collab`).
+    let cfg_dir = root.join("orca-koujo");
+    let policy_path = cfg_dir.join("policy.toml");
+    let pol_txt = initialize_project_policy(&cfg_dir, change);
+    let policy = PolicyConfig::load(&policy_path).unwrap();
+    let TestGroup {
+        owner_gate,
+        pbot_gate_init,
+        fbot_gate,
+        m3,
+    } = create_test_group(&root, &policy);
     // Set up project_bot's mailbox & daemon dependencies.
     let reason = InMemoryReason::new("kan/orca-koujo", "mbp");
     let binding = MailboxBinding {
         path: cfg_dir.join("orca-binding.json"),
         reason_state: root.join("reason"),
         workspace: root.clone(),
-        identity: Some(pbot_dir.join("profile.json")),
+        identity: Some(root.join("pbot/profile.json")),
     };
     let mailbox = Arc::new(
         AgentMailbox::new(
@@ -488,8 +710,6 @@ manifest_request_cooldown_secs = 1
     // verification and before the single triage result is handed to the action gate.
     let mut initial = m3.clone();
     if let Some(case) = change {
-        let path = policy.groups_dir().join("grp_koujo.json");
-        let config = policy_path.clone();
         let replacement = match case {
             Stale => {
                 // Same active keys at both epochs. Only the version has rolled back.
@@ -497,101 +717,16 @@ manifest_request_cooldown_secs = 1
                 pbot_gate_init.group_store().save(&initial).unwrap();
                 Some(m3.clone())
             }
-            Paused => Some(owner_gate.set_group_paused("grp_koujo", true).unwrap()),
-            Archived => Some(owner_gate.set_group_archived("grp_koujo", true).unwrap()),
-            RevokeSender => Some(
-                owner_gate
-                    .remove_group_member("grp_koujo", &fbot_info.public_key)
-                    .unwrap()
-                    .0,
+            _ => changed_roster(
+                case,
+                &owner_gate,
+                fbot_gate.public_key(),
+                pbot_gate_init.public_key(),
+                &root,
+                &root.join("owner/team.json"),
             ),
-            RevokeLocal => Some(
-                owner_gate
-                    .remove_group_member("grp_koujo", &pbot_info.public_key)
-                    .unwrap()
-                    .0,
-            ),
-            ObserveOnly => Some(
-                owner_gate
-                    .set_group_member_role("grp_koujo", &fbot_info.public_key, GroupRole::Observer)
-                    .unwrap(),
-            ),
-            Join => {
-                let other = initialize_identity(
-                    &root.join("extra"),
-                    "extra",
-                    "Extra",
-                    "Extra",
-                    Some(&reg_path),
-                )
-                .unwrap();
-                Some(
-                    owner_gate
-                        .add_group_member(
-                            "grp_koujo",
-                            GroupMember {
-                                public_key: other.public_key,
-                                address: "extra/bot@local".into(),
-                                owner_id: "extra".into(),
-                                owner_name: "Extra".into(),
-                                agent_name: "Extra".into(),
-                                role: GroupRole::Observer,
-                                label: None,
-                            },
-                        )
-                        .unwrap(),
-                )
-            }
-            _ => None,
         };
-        let policy_text = pol_txt.clone();
-        let deny_file = policy.base_dir.join("dlp-deny.txt");
-        *triage_llm.on_complete.lock().unwrap() = Some(Box::new(move || match case {
-            OtherGroup => {
-                write_0600(
-                    &config,
-                    &format!("{policy_text}\n[groups.grp_other]\nenabled = false\n"),
-                );
-                assert!(
-                    PolicyConfig::load(&config)
-                        .unwrap()
-                        .groups
-                        .contains_key("grp_other")
-                );
-            }
-            NewLimit => write_0600(
-                &config,
-                &policy_text.replace("max_inbound_bytes = 16384", "max_inbound_bytes = 1"),
-            ),
-            DenyBrief => write_0600(&deny_file, "lot_number"),
-            DenySummary => write_0600(&deny_file, "Synthetic export summary"),
-            DenyMessage => write_0600(&deny_file, "ロット番号列"),
-            MissingDlp => fs::remove_file(deny_file).unwrap(),
-            InvalidDlp => fs::write(deny_file, [0xff]).unwrap(),
-            Missing => fs::remove_file(path).unwrap(),
-            UnsafePermissions => {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o666)).unwrap()
-            }
-            RemoveRepo => write_0600(
-                &config,
-                &policy_text.replace("TSUQREA/koujo-koujo", "Example/other"),
-            ),
-            Invalid => write_0600(&path, "synthetic-invalid-manifest"),
-            MissingPolicy => fs::remove_file(config).unwrap(),
-            DisableWorker => write_0600(
-                &config,
-                &policy_text.replace("allow_auto_worker = true", "allow_auto_worker = false"),
-            ),
-            EnableWorker => write_0600(
-                &config,
-                &policy_text.replace("allow_auto_worker = false", "allow_auto_worker = true"),
-            ),
-            _ => fs::write(
-                path,
-                replacement.unwrap().to_canonical_pretty_json().unwrap(),
-            )
-            .unwrap(),
-        }));
+        change_after_triage(&triage_llm, case, &policy, pol_txt.clone(), replacement);
     }
     let (msg1_env, _, _) = fbot_gate
         .sign_group(&GroupSignParams {
@@ -611,7 +746,7 @@ manifest_request_cooldown_secs = 1
         .unwrap();
     reason.push_inbox(json!({ "id": "r-1", "wake": true, "reply_to": null, "body": msg1_env }));
 
-    let mut poll = || {
+    let mut poll = |outbox: &mut OutboxStore, group_guard: &mut GroupGuardStore| {
         rt.block_on(daemon_poll_once_with_collab(
             &mailbox,
             &policy,
@@ -619,8 +754,8 @@ manifest_request_cooldown_secs = 1
             judge_llm.as_ref(),
             &mut journal,
             &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
+            outbox,
+            group_guard,
             &mut group_history,
             &audit,
             &escalator,
@@ -629,7 +764,7 @@ manifest_request_cooldown_secs = 1
         .unwrap()
     };
 
-    let tick1 = poll();
+    let tick1 = poll(&mut outbox, &mut group_guard);
     if let Some(case) = change {
         let allowed = matches!(case, Join | OtherGroup);
         assert_eq!(tick1.auto_replied, usize::from(allowed), "{case:?}");
@@ -651,7 +786,7 @@ manifest_request_cooldown_secs = 1
         pbot_gate_init.group_store().save(&initial).unwrap();
         assert_eq!(reason.state.lock().unwrap().acked, ["r-1"]);
         reason.push_inbox(json!({ "id": "r-1", "wake": true, "reply_to": null, "body": msg1_env }));
-        assert_eq!(poll().processed, 0);
+        assert_eq!(poll(&mut outbox, &mut group_guard).processed, 0);
         assert_eq!(reason.state.lock().unwrap().acked, ["r-1", "r-1"]);
         assert_eq!(
             triage_llm.calls.load(std::sync::atomic::Ordering::Relaxed),
@@ -666,57 +801,14 @@ manifest_request_cooldown_secs = 1
             journal.prepare_message("r-1", "waa-orca-").unwrap().1,
             "accepted"
         );
-        assert_eq!(
-            group_guard
-                .get_thread_state("grp_koujo", "thr_csv")
-                .unwrap()
-                .auto_rounds,
-            u32::from(allowed)
-        );
-        if !allowed {
-            assert!(matches!(
-                group_guard
-                    .try_reserve_worker_slot_at(
-                        "probe",
-                        "grp_koujo",
-                        "thr_csv",
-                        "test",
-                        1,
-                        1,
-                        1,
-                        600,
-                        waa_policy::group_guard::now_millis()
-                    )
-                    .unwrap(),
-                waa_policy::WorkerSlotDecision::Reserved { .. }
-            ));
-        }
+        assert_worker_budget(&mut group_guard, allowed);
         if case == EnableWorker {
             assert_eq!(tick1.escalated, 1);
         } else if !allowed {
             assert_eq!(tick1.blocked_or_denied, 1);
             assert!(outbox.list_pending().unwrap().is_empty());
             assert!(escalator.items.lock().unwrap().is_empty());
-            let audit =
-                run_audit_filtered(&policy_path, 50, Some("grp_koujo"), Some("thr_csv")).unwrap();
-            assert_eq!(
-                audit["entries"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|row| row["event"] == "group_worker_blocked_manifest_changed")
-                    .count(),
-                1
-            );
-            let log = audit.to_string();
-            for text in [
-                "synthetic-invalid-manifest",
-                "lot_number",
-                "Synthetic export summary",
-                "ロット番号列",
-            ] {
-                assert!(!log.contains(text));
-            }
+            assert_single_block_audit(&policy_path);
         }
         return;
     }
@@ -756,22 +848,7 @@ manifest_request_cooldown_secs = 1
         .unwrap();
     reason.push_inbox(json!({ "id": "r-2", "wake": true, "reply_to": null, "body": msg2_env }));
 
-    let tick2 = rt
-        .block_on(daemon_poll_once_with_collab(
-            &mailbox,
-            &policy,
-            &triage_llm, // Even with permissive mock LLM, Rust Action Gate MUST block!
-            judge_llm.as_ref(),
-            &mut journal,
-            &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
-            &mut group_history,
-            &audit,
-            &escalator,
-            &dispatcher,
-        ))
-        .unwrap();
+    let tick2 = poll(&mut outbox, &mut group_guard);
     assert_eq!(tick2.escalated, 1);
     // Worker count did NOT increase!
     assert_eq!(dispatcher.jobs.lock().unwrap().len(), 1);
@@ -825,22 +902,7 @@ manifest_request_cooldown_secs = 1
     reason
         .push_inbox(json!({ "id": "r-3", "wake": false, "reply_to": null, "body": owner_msg_env }));
 
-    let _ = rt
-        .block_on(daemon_poll_once_with_collab(
-            &mailbox,
-            &policy,
-            &triage_llm,
-            judge_llm.as_ref(),
-            &mut journal,
-            &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
-            &mut group_history,
-            &audit,
-            &escalator,
-            &dispatcher,
-        ))
-        .unwrap();
+    let _ = poll(&mut outbox, &mut group_guard);
     let superseded_item = outbox
         .get(&pending_before_preempt[0].approval_id)
         .unwrap()
@@ -872,22 +934,7 @@ manifest_request_cooldown_secs = 1
         })
         .unwrap();
     reason.push_inbox(json!({ "id": "r-4", "wake": false, "reply_to": null, "body": pause_env }));
-    let _ = rt
-        .block_on(daemon_poll_once_with_collab(
-            &mailbox,
-            &policy,
-            &triage_llm,
-            judge_llm.as_ref(),
-            &mut journal,
-            &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
-            &mut group_history,
-            &audit,
-            &escalator,
-            &dispatcher,
-        ))
-        .unwrap();
+    let _ = poll(&mut outbox, &mut group_guard);
     assert_eq!(
         group_guard
             .get_thread_state("grp_koujo", "thr_csv")
@@ -913,22 +960,7 @@ manifest_request_cooldown_secs = 1
         })
         .unwrap();
     reason.push_inbox(json!({ "id": "r-5", "wake": false, "reply_to": null, "body": resume_env }));
-    let _ = rt
-        .block_on(daemon_poll_once_with_collab(
-            &mailbox,
-            &policy,
-            &triage_llm,
-            judge_llm.as_ref(),
-            &mut journal,
-            &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
-            &mut group_history,
-            &audit,
-            &escalator,
-            &dispatcher,
-        ))
-        .unwrap();
+    let _ = poll(&mut outbox, &mut group_guard);
     assert_eq!(
         group_guard
             .get_thread_state("grp_koujo", "thr_csv")
@@ -958,22 +990,7 @@ manifest_request_cooldown_secs = 1
         .unwrap();
     reason.push_inbox(json!({ "id": "r-6", "wake": false, "reply_to": null, "body": future_env }));
     let _ = reason.take_sent();
-    let _ = rt
-        .block_on(daemon_poll_once_with_collab(
-            &mailbox,
-            &policy,
-            &triage_llm,
-            judge_llm.as_ref(),
-            &mut journal,
-            &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
-            &mut group_history,
-            &audit,
-            &escalator,
-            &dispatcher,
-        ))
-        .unwrap();
+    let _ = poll(&mut outbox, &mut group_guard);
     // Should have automatically sent a `manifest_request` control message to peers!
     let sent_reqs = reason.take_sent();
     assert!(
@@ -1009,22 +1026,7 @@ manifest_request_cooldown_secs = 1
             json!({ "id": "r-sync-4", "wake": false, "reply_to": null, "body": sync_env }),
         );
     }
-    let tick_sync = rt
-        .block_on(daemon_poll_once_with_collab(
-            &mailbox,
-            &policy,
-            &triage_llm,
-            judge_llm.as_ref(),
-            &mut journal,
-            &mut rate_limiter,
-            &mut outbox,
-            &mut group_guard,
-            &mut group_history,
-            &audit,
-            &escalator,
-            &dispatcher,
-        ))
-        .unwrap();
+    let tick_sync = poll(&mut outbox, &mut group_guard);
     assert_eq!(tick_sync.processed, 2);
     assert_eq!(
         mailbox
@@ -1106,24 +1108,7 @@ manifest_request_cooldown_secs = 1
     let fanout_sent = reason.take_sent();
     assert_eq!(fanout_sent.len(), 2); // owner + partner_bot (self skipped)
 
-    // 12. Audit filtering by `--group` and `--thread` returns only matching scoped entries.
-    let mut other_thread_entry = AuditEntry::new("group_other_thread", "recorded");
-    other_thread_entry.group_id = Some("grp_koujo".to_string());
-    other_thread_entry.thread_id = Some("thr_other".to_string());
-    audit.record(&other_thread_entry).unwrap();
-
-    let mut other_group_entry = AuditEntry::new("group_other_group", "recorded");
-    other_group_entry.group_id = Some("grp_other".to_string());
-    other_group_entry.thread_id = Some("thr_csv".to_string());
-    audit.record(&other_group_entry).unwrap();
-
-    let filtered =
-        run_audit_filtered(&policy_path, 50, Some("grp_koujo"), Some("thr_csv")).unwrap();
-    let entries = filtered["entries"].as_array().unwrap();
-    assert!(!entries.is_empty());
-    assert!(entries.iter().all(|e| {
-        e["group_id"].as_str() == Some("grp_koujo") && e["thread_id"].as_str() == Some("thr_csv")
-    }));
+    assert_scoped_audit(&audit, &policy_path);
 
     // A group has its own autonomy setting. Preserve judge evidence on escalation,
     // and replaying the same signed envelope must never fan out or queue twice.
@@ -1160,22 +1145,7 @@ manifest_request_cooldown_secs = 1
             reason.push_inbox(
                 json!({"id": thread, "wake": true, "reply_to": null, "body": envelope}),
             );
-            let tick = rt
-                .block_on(daemon_poll_once_with_collab(
-                    &mailbox,
-                    &policy,
-                    &triage_llm,
-                    judge_llm.as_ref(),
-                    &mut journal,
-                    &mut rate_limiter,
-                    &mut outbox,
-                    &mut group_guard,
-                    &mut group_history,
-                    &audit,
-                    &escalator,
-                    &dispatcher,
-                ))
-                .unwrap();
+            let tick = poll(&mut outbox, &mut group_guard);
             assert_eq!(tick.processed, usize::from(!replay));
             assert_eq!(reason.take_sent().len(), if replay { 0 } else { sent });
             let pending = outbox.list_pending().unwrap();
@@ -1188,32 +1158,7 @@ manifest_request_cooldown_secs = 1
         }
     }
 
-    // The owner may supersede the pending item while the terminal prompt is open.
-    let id = outbox.list_pending().unwrap()[0].approval_id.clone();
-    let mut other = OutboxStore::open(&policy.outbox_db_path()).unwrap();
-    let result = approve_outbox_item(
-        &id,
-        None,
-        &mailbox,
-        &policy,
-        &mut outbox,
-        &audit,
-        true,
-        |_, _| {
-            assert_eq!(
-                other
-                    .supersede_group_thread("grp_koujo", "thr_ask")
-                    .unwrap(),
-                1
-            );
-            true
-        },
-    );
-    assert!(result.is_err());
-    assert_eq!(
-        other.get(&id).unwrap().unwrap().status,
-        OutboxStatus::Superseded
-    );
+    assert_superseded_during_prompt(&mailbox, &policy, &mut outbox, &audit);
     assert!(reason.take_sent().is_empty());
 }
 

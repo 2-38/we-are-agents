@@ -1,5 +1,17 @@
 //! Quarantined messages remain unread even after auditing or requesting a manifest.
-use super::*;
+use super::{
+    DaemonTickReport, ESCALATION_SCHEMA, EscalationPayload, EscalationTransport, OrcaError,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::time::Instant;
+use uuid::Uuid;
+use waa_core::ReasonTransport;
+use waa_mailbox::{AgentMailbox, WakeJournal};
+use waa_policy::{
+    AuditEntry, AuditLog, GroupGuardStore, PolicyConfig, QuarantineReasonCode, TelemetryComponent,
+    TelemetryEvent, TelemetryEventKind, TelemetryOutcome,
+};
 
 /// Records a sanitized quarantine audit entry at most once per `(reason, msg_id)` in `WakeJournal`.
 ///

@@ -1,6 +1,17 @@
 //! Tool registration is the capability boundary. Owner mutations stay outside MCP.
-use super::*;
-use std::path::PathBuf;
+use super::post::{GroupPost, can_auto_post};
+use super::{OrcaError, notice, orca_journal_digest};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use waa_core::{ReasonClient, ReasonTransport};
+use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, McpServer, McpToolDef};
+use waa_policy::{
+    AuditEntry, AuditLog, DlpScanner, EvaluationKind, GroupGuardStore, GroupHistoryStore,
+    GuardDecision, JudgeInput, LlmDriver, NewOutboxDraft, OutboundDecision, OutboxStore,
+    PolicyConfig, PolicyMode, ProjectionStore, TierName, build_driver_from_policy,
+    evaluate_outbound, sanitize_summary,
+};
 
 const ORCA_MCP_INSTRUCTIONS: &str = "Scoped owner-bot tools for We Are Agents (Plan 1: Knowledge Projection + Two-Stage Outbox). \
      Use projection_write to publish tier-scoped public summaries and coarse availability only (gated by DLP and independent Judge). \

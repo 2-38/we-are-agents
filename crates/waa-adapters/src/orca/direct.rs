@@ -1,5 +1,20 @@
 //! Direct messages require a durable accepted receipt before ACK.
-use super::*;
+use super::{
+    DaemonTickReport, ESCALATION_SCHEMA, EscalationPayload, EscalationTransport, OrcaError,
+    VerifiedInbound, ack_single, detect_transport_link, notice,
+};
+use serde_json::{Map, Value, json};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+use waa_core::ReasonTransport;
+use waa_mailbox::{AgentMailbox, WakeJournal};
+use waa_policy::{
+    AuditEntry, AuditLog, DlpScanner, EvaluationKind, JudgeConfidence, JudgeInput, LlmDriver,
+    NewOutboxDraft, OutboundDecision, OutboxStore, PolicyConfig, PolicyError, ProjectionStore,
+    RateLimiter, ResponderAction, ResponderInput, TelemetryComponent, TelemetryEvent,
+    TelemetryEventKind, TelemetryLink, TelemetryOutcome, TierName, evaluate_outbound,
+    run_responder, sanitize_summary,
+};
 use waa_policy::{ResolvedPeer, ResolvedTelemetryClient, TierConfig};
 
 fn admit(
