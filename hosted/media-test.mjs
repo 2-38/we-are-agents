@@ -240,6 +240,92 @@ for (const vpn of [false, true])
         "base64",
       );
       assert.ok(large.length > 512 * 1024);
+      if (!vpn) {
+        const cdp = await b.context().newCDPSession(b);
+        const origin = new URL(b.url()).origin;
+        // Keep the actual file picker substitute, but force the real OPFS
+        // write to run out of quota. Never send the OS error to the peer.
+        await cdp.send("Storage.overrideQuotaForOrigin", {
+          origin,
+          quotaSize: 131072,
+        });
+        await b.evaluate(() => {
+          const write = FileSystemWritableFileStream.prototype.write;
+          FileSystemWritableFileStream.prototype.write = async function (data) {
+            try {
+              return await write.call(this, data);
+            } catch (e) {
+              window.writeFailure = e.name;
+              throw e;
+            }
+          };
+        });
+        const acceptFile = async (source) => {
+          await select(source);
+          await b.getByText(/受信申請/).waitFor();
+          await b.locator("input[type=checkbox]").first().check();
+          await b.getByText("保存先を選んで受信").click();
+        };
+        await acceptFile({
+          name: "quota.jpg",
+          mimeType: "image/jpeg",
+          buffer: large,
+        });
+        await b.getByText(/保存を確認できません/).waitFor();
+        await a.getByText(/相手の保存完了を確認できません/).waitFor();
+        assert.equal(
+          await b.evaluate(() => window.writeFailure),
+          "QuotaExceededError",
+        );
+        assert.equal(
+          await b.evaluate(async () => (await window.saved.getFile()).size),
+          0,
+        );
+        await cdp.send("Storage.overrideQuotaForOrigin", { origin });
+        await b.evaluate(() => {
+          const create = FileSystemFileHandle.prototype.createWritable;
+          const schedule = window.setTimeout.bind(window);
+          window.setTimeout = (fn, ms, ...args) =>
+            schedule(fn, ms === 35000 && window.fast ? 350 : ms, ...args);
+          FileSystemFileHandle.prototype.createWritable = async function (
+            ...args
+          ) {
+            const writer = await create.apply(this, args);
+            if (!window.hold) return writer;
+            return {
+              write: (data) => writer.write(data),
+              abort: () => writer.abort(),
+              close: () =>
+                new Promise((resolve) => (window.releaseClose = resolve)),
+            };
+          };
+          window.hold = window.fast = true;
+        });
+        await acceptFile(sample);
+        await b.getByText(/保存の応答がありません/).waitFor();
+        await a.getByText(/相手の保存完了を確認できません/).waitFor();
+        await b.evaluate(() => {
+          window.releaseClose();
+          window.fast = false;
+        });
+        await acceptFile(sample);
+        await b.getByText(/保存を確定しています/).waitFor();
+        await b.getByText("拒否・中止").click();
+        await b.getByText(/保存の確認を中止/).waitFor();
+        await a.getByText("相手が中止しました。").waitFor();
+        await b.evaluate(() => {
+          window.releaseClose();
+          window.hold = false;
+        });
+        await b.waitForFunction(
+          () => !document.body.innerText.includes("保存完了・照合済み"),
+        );
+        assert.equal(
+          await b.evaluate(async () => (await window.saved.getFile()).size),
+          0,
+        );
+      }
+
       await select({
         name: "large.jpg",
         mimeType: "image/jpeg",

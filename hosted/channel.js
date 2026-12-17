@@ -272,6 +272,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
     job = null;
     if (j) {
       drop(j);
+      clearTimeout(j.saveTimer);
       if (j.writer) j.writer.abort().catch(() => {});
     }
     agree.checked = false;
@@ -285,6 +286,27 @@ export function mountMedia(parent, signal, end, vpn = null) {
       tell(job, "cancel").catch(() => {});
     reset(text);
   }
+  function saveFailed(j, timedOut = false) {
+    if (!live(j)) return;
+    tell(j, "cancel", { reason: "save" }).catch(() => {});
+    reset(
+      (timedOut ? "保存の応答がありません。" : "保存を確認できません。") +
+        "保存先とブラウザーの空き容量・権限を確認してください。空ファイルや保存途中のファイルが残る場合があります。保存先を確認し、再試行は送信側から新しく申請してください。",
+    );
+  }
+  // An OS write or commit can outlive the data channel. Stop waiting before
+  // the peer's inactivity deadline and ignore late results from this job.
+  async function saving(j, operation) {
+    j.saveTimer = setTimeout(() => saveFailed(j, true), 35000);
+    try {
+      return await operation();
+    } catch (error) {
+      saveFailed(j);
+      throw error;
+    } finally {
+      clearTimeout(j.saveTimer);
+    }
+  }
   function refresh() {
     const invited = job?.stage === "invited";
     if (job) problem.hidden = true;
@@ -297,7 +319,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
     send.disabled = file.disabled || !file.files.length;
     accept.hidden = job?.stage !== "invited";
     accept.disabled = !agree.checked;
-    stop.hidden = !job || job.stage === "finishing";
+    stop.hidden = !job;
     pause.hidden = job?.stage !== "active";
     resume.hidden = job?.stage !== "paused" || !!job?.file;
     consent.hidden = !!job && !invited;
@@ -375,8 +397,11 @@ export function mountMedia(parent, signal, end, vpn = null) {
       ],
     });
     ok(live(j) && handle.name.toLowerCase().endsWith("." + j.kind));
-    ok((await handle.getFile()).size === 0 && live(j));
-    const writer = await handle.createWritable();
+    const target = await saving(j, () => handle.getFile());
+    if (!live(j)) return;
+    if (target.size !== 0)
+      return cancel("空の保存先を選んでください。送信側から再申請できます。");
+    const writer = await saving(j, () => handle.createWritable());
     if (!live(j)) {
       await writer.abort();
       return;
@@ -384,7 +409,13 @@ export function mountMedia(parent, signal, end, vpn = null) {
     j.writer = writer;
     await request(j);
   });
-  const stop = button("拒否・中止", () => cancel());
+  const stop = button("拒否・中止", () =>
+    cancel(
+      job?.stage === "finishing"
+        ? "保存の確認を中止しました。確定済みのファイルは取り消せません。保存先を確認してください。"
+        : "転送を中止しました。空ファイルが残る場合があります。",
+    ),
+  );
   const pause = button("一時停止", () => suspend(job, true));
   const resume = button("ここから再開", () => request(job));
   const more = add("details", "");
@@ -392,7 +423,7 @@ export function mountMedia(parent, signal, end, vpn = null) {
   help.textContent = "直通できない場合と再開条件";
   more.append(
     help,
-    "同じ画面・同じ承認の期限内に受信側から再開できます。直通できなければ中止してください。画面を閉じる、切断、期限切れで未確定分を破棄します。",
+    "同じ画面・同じ承認の期限内に受信側から再開できます。直通できなければ中止してください。画面を閉じる、切断、期限切れで未確定の書き込みを中止します。確定処理中は取り消せない場合があります。保存先を確認してください。",
   );
   const problem = add("p", "");
   problem.setAttribute("role", "alert");
@@ -867,7 +898,10 @@ export function mountMedia(parent, signal, end, vpn = null) {
             refresh();
             const sum = hex(await hash(j.hashes));
             ok(data === "finish:" + sum && validLink());
-            await j.writer.close();
+            say(
+              "保存を確定しています。中止しても保存済みのファイルは取り消せません。",
+            );
+            await saving(j, () => j.writer.close());
             j.writer = null;
             if (!live(j)) return;
             if (validLink()) write("done:" + sum);
@@ -906,11 +940,14 @@ export function mountMedia(parent, signal, end, vpn = null) {
             ok(hex(sum) === pending.digest);
             const parser = inspect(j, pending.bytes, j.n * block);
             if (!validLink()) return;
-            await j.writer.write({
-              type: "write",
-              position: j.n * block,
-              data: pending.bytes,
-            });
+            await saving(j, () =>
+              j.writer.write({
+                type: "write",
+                position: j.n * block,
+                data: pending.bytes,
+              }),
+            );
+            if (!live(j)) return;
             j.parser = parser;
             j.hashes.set(sum, j.n * 32);
             pending = null;
@@ -960,7 +997,13 @@ export function mountMedia(parent, signal, end, vpn = null) {
     const j = job;
     if (!j || m.id !== j.id) return;
     if (j.stage === "finishing") return;
-    if (m.action === "cancel") return cancel("相手が中止しました。", false);
+    if (m.action === "cancel")
+      return cancel(
+        j.file && m.reason === "save"
+          ? "相手の保存完了を確認できません。相手に保存先の確認を依頼し、必要なら新しく転送を申請してください。"
+          : "相手が中止しました。",
+        false,
+      );
     if (m.action === "ready") {
       ok(
         j.file &&
