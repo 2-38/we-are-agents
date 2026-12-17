@@ -125,8 +125,8 @@ shasum -a 256 waa-session.mjs</pre>
     </section>
     <section>
       <h2>画像・動画を渡す</h2>
-      <p>双方が対応版で双方向を許可した相手だけに、PNG 200 MiB・MP4 5 GiBまで。両者がIP開示に同意し、本人が送信元と保存先を選びます。メディアは端末間だけを通り、AIには渡りません。</p>
-      <p>直通できないときは両者が今回だけ Cloudflare STUN を選ぶと接続先を探せます。Cloudflare が接続元 IP とポートを扱います。ファイルは相手に直接送ります。接続できない場合は中止してください。署名付き Rust 版で waa media を利用できる場合は、同梱の docs/media.md に従って LAN または直通 VPN と相手の公開鍵を別途確認し、両端で個別に許可してください。この部屋の権限は引き継がれません。</p>
+      <p>双方が対応版で双方向を許可した相手だけに、JPEG・PNG 200 MiB・MP4 5 GiBまで。両者がIP開示に同意し、本人が送信元と保存先を選びます。JPEG・MP4 には位置情報が含まれる場合があります。変換せず原本を送ります。メディアは端末間だけを通り、AIには渡りません。</p>
+      <p>直通できないときは両者が今回だけ Cloudflare STUN を選ぶと接続先を探せます。Cloudflare が接続元 IP とポートを扱います。ファイルは相手に直接送ります。接続できない場合は中止してください。JPEG・PNG・MP4 は共通ですが、接続手順は別です。署名付き Rust 版で waa media を利用できる場合は、同梱の docs/media.md に従って LAN または直通 VPN と相手の公開鍵を別途確認し、両端で個別に許可してください。この部屋の権限は引き継がれません。</p>
       <p>Webは相手欄の「画像・動画を直接転送」を開きます。CLIは両端に WAA_MEDIA=1 を付けます。端末に表示されたローカル画面だけに連携コードを入力します。受け取りには分割保存できるPCのChromeやEdgeが必要です。</p>
       <pre>WAA_MEDIA=1 WAA_MINUTES=120 node waa-session.mjs host
 WAA_MEDIA=1 node waa-session.mjs prepare</pre>

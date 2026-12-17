@@ -103,7 +103,23 @@ test(
     const sample = { name: "test.png", mimeType: "image/png", buffer: png };
     assert.ok(await a.locator("input[type=file]").isDisabled());
     await select({ ...sample, buffer: Buffer.alloc(55) });
-    await a.getByText(/操作に失敗/).waitFor();
+    await a.getByText(/形式を確認できません/).waitFor();
+    const jpg = Buffer.from(
+      await a.evaluate(
+        () =>
+          document
+            .createElement("canvas")
+            .toDataURL("image/jpeg")
+            .split(",")[1],
+      ),
+      "base64",
+    );
+    await select({
+      name: "invalid.jpg",
+      mimeType: "image/jpeg",
+      buffer: Buffer.concat([jpg, Buffer.alloc(1)]),
+    });
+    await a.getByText(/形式を確認できません/).waitFor();
     await select(sample);
     await b.getByText(/受信申請/).waitFor();
     assert.ok(await b.getByText("保存先を選んで受信").isDisabled());
@@ -119,7 +135,12 @@ test(
       assert.equal(await opt(a).isChecked(), false);
       assert.equal(await opt(b).isChecked(), false);
       if (tx) await opt(a).check();
-      await select(sample);
+      const photo = tx && rx;
+      await select(
+        photo
+          ? { name: "photo.jpeg", mimeType: "image/jpeg", buffer: jpg }
+          : sample,
+      );
       await b.getByText(/受信申請/).waitFor();
       if (rx) await opt(b).check();
       await b.locator("input[type=checkbox]").first().check();
@@ -127,7 +148,7 @@ test(
       await b.getByText(/保存完了/).waitFor();
       await a.getByText(/送信完了/).waitFor();
       assert.ok(
-        png.equals(
+        (photo ? jpg : png).equals(
           Buffer.from(
             await b.evaluate(async () =>
               Array.from(

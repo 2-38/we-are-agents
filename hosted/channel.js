@@ -142,7 +142,12 @@ export async function pollState(api, auth, seen, revision, active, interrupt) {
 // Keep this function self-contained. Only negotiation crosses the room relay.
 export function mountMedia(parent, signal, end) {
   const block = 1024 * 1024,
-    limits = { png: 200 * block, mp4: 5120 * block };
+    limits = {
+      jpg: 200 * block,
+      jpeg: 200 * block,
+      png: 200 * block,
+      mp4: 5120 * block,
+    };
   const ok = (value) => {
     if (!value) throw Error();
   };
@@ -163,7 +168,7 @@ export function mountMedia(parent, signal, end) {
   add("summary", "画像・動画を直接転送");
   add(
     "p",
-    "PNG 200 MiB・MP4 5 GiB まで。両者の IP が相手に伝わります。直接つながらない回線では転送できません。期限・切断・画面を閉じたときは破棄します。再開は同じ画面と接続が有効な間だけです。",
+    "JPEG・PNG 200 MiB・MP4 5 GiB まで。両者の IP が相手に伝わります。直接つながらない回線では転送できません。期限・切断・画面を閉じたときは破棄します。再開は同じ画面と接続が有効な間だけです。",
   );
   const status = add("p", "終了予定 " + new Date(end).toLocaleTimeString());
   status.setAttribute("role", "status");
@@ -195,6 +200,10 @@ export function mountMedia(parent, signal, end) {
     "p",
     "新しい保存先を選んでください。中止時は空のファイルが残る場合があります。形式検査後も安全性は保証できません。知らない相手のファイルは開かないでください。",
   );
+  add(
+    "p",
+    "変換せず原本を送ります。写真や動画には位置情報・撮影日時などが含まれる場合があります。送る前に確認してください。スマホでも分割保存 API と保存先を選ぶ機能の両方が必要です。",
+  );
   const consent = add("label", "今回の転送で相手への IP 開示を許可する");
   const agree = document.createElement("input");
   agree.type = "checkbox";
@@ -210,7 +219,7 @@ export function mountMedia(parent, signal, end) {
   discovery.className = "choice";
   const file = add("input", "");
   file.type = "file";
-  file.accept = ".png,.mp4";
+  file.accept = ".jpg,.jpeg,.png,.mp4";
   file.disabled = true;
   const button = (name, fn) => {
     const el = add("button", name);
@@ -261,7 +270,8 @@ export function mountMedia(parent, signal, end) {
     refresh();
   }
   function cancel(text = "転送を中止しました。", notify = true) {
-    if (job && live(job) && notify) tell(job, "cancel").catch(() => {});
+    if (job && job.stage !== "checking" && live(job) && notify)
+      tell(job, "cancel").catch(() => {});
     reset(text);
   }
   function refresh() {
@@ -280,7 +290,7 @@ export function mountMedia(parent, signal, end) {
     size,
     file: source,
     discover: !!source && stun.checked,
-    stage: source ? "sent" : "invited",
+    stage: source ? "checking" : "invited",
     n: 0,
     hashes: new Uint8Array(Math.ceil(size / block) * 32),
     parser: { skip: 0, partial: new Uint8Array() },
@@ -290,12 +300,30 @@ export function mountMedia(parent, signal, end) {
     const source = file.files[0];
     const kind = source.name.split(".").pop().toLowerCase();
     if (closed || job || !agree.checked || !valid(kind, source.size))
-      return say("PNG 200 MiB・MP4 5 GiB までのファイルを選んでください。");
+      return say(
+        "JPEG・PNG 200 MiB・MP4 5 GiB までのファイルを選んでください。",
+      );
     const j = (job = make(crypto.randomUUID(), kind, source.size, source));
     refresh();
-    const first = new Uint8Array(await source.slice(0, block).arrayBuffer());
-    inspect(j, first, 0);
+    say("申請前にファイル形式を確認しています。");
+    try {
+      for (let offset = 0; offset < j.size; offset += block) {
+        if (!live(j)) return;
+        const bytes = new Uint8Array(
+          await source.slice(offset, offset + block).arrayBuffer(),
+        );
+        j.parser = inspect(j, bytes, offset);
+      }
+    } catch {
+      if (live(j))
+        cancel(
+          "形式を確認できません。対応する JPEG・PNG・MP4 の原本を選んでください。申請していません。",
+          false,
+        );
+      return;
+    }
     if (!live(j)) return;
+    j.stage = "sent";
     say("相手の許可を待っています。");
     await tell(j, "invite", { kind, size: j.size, discover: j.discover });
   });
@@ -312,7 +340,11 @@ export function mountMedia(parent, signal, end) {
         {
           description: j.kind,
           accept: {
-            [j.kind === "png" ? "image/png" : "video/mp4"]: ["." + j.kind],
+            [j.kind === "png"
+              ? "image/png"
+              : j.kind === "mp4"
+                ? "video/mp4"
+                : "image/jpeg"]: ["." + j.kind],
           },
         },
       ],
@@ -335,6 +367,102 @@ export function mountMedia(parent, signal, end) {
   // Scan only supported top-level structures, including headers spanning blocks.
   function inspect(j, bytes, offset) {
     const state = { ...j.parser };
+    if (state.frame) state.frame = state.frame.slice();
+    // JPEG baseline/progressive markers, segment sizes and stuffed scan bytes.
+    if (j.kind === "jpg" || j.kind === "jpeg") {
+      let pos = 0;
+      if (!offset) {
+        ok(bytes[0] === 255 && bytes[1] === 216);
+        pos = 2;
+        state.phase = "prefix";
+      }
+      while (pos < bytes.length) {
+        if (state.skip) {
+          const n = Math.min(state.skip, bytes.length - pos);
+          state.skip -= n;
+          pos += n;
+          continue;
+        }
+        if (state.phase === "scan") {
+          const next = bytes.indexOf(255, pos);
+          if (next !== pos) state.data = true;
+          if (next < 0) break;
+          pos = next + 1;
+          state.phase = "escaped";
+          continue;
+        }
+        const b = bytes[pos++];
+        switch (state.phase) {
+          case "prefix":
+            ok(b === 255);
+            state.phase = "marker";
+            break;
+          case "escaped":
+          case "marker":
+            if (b === 255) break;
+            if (
+              state.phase === "escaped" &&
+              (b === 0 || (b >= 208 && b <= 215))
+            ) {
+              state.phase = "scan";
+              break;
+            }
+            if (b === 217) {
+              ok(state.data && offset + pos === j.size);
+              state.end = true;
+              break;
+            }
+            ok(
+              [192, 193, 194, 196, 218, 219, 221, 254].includes(b) ||
+                (b >= 224 && b <= 239),
+            );
+            state.marker = b;
+            state.phase = "high";
+            break;
+          case "high":
+            state.length = b * 256;
+            state.phase = "low";
+            break;
+          case "low": {
+            const length = state.length + b;
+            ok(length >= 2 && offset + pos + length - 2 <= j.size);
+            if ([192, 193, 194].includes(state.marker)) {
+              ok(!state.sof && length >= 11);
+              state.phase = "frame";
+              state.length = length;
+              state.frame = [];
+              break;
+            }
+            if (state.marker === 218) ok(state.sof && length >= 8);
+            state.skip = length - 2;
+            state.phase = state.marker === 218 ? "scan" : "prefix";
+            break;
+          }
+          case "frame":
+            state.frame.push(b);
+            if (state.frame.length === 6) {
+              const [depth, a, c, d, e, components] = state.frame;
+              const pixels = (a * 256 + c) * (d * 256 + e);
+              ok(
+                depth === 8 &&
+                  pixels > 0 &&
+                  pixels <= 200000000 &&
+                  [1, 3, 4].includes(components) &&
+                  state.length === 8 + 3 * components,
+              );
+              state.skip = state.length - 8;
+              state.phase = "prefix";
+              state.frame = null;
+              state.sof = true;
+            }
+            break;
+          default:
+            throw Error();
+        }
+      }
+      if (offset + bytes.length === j.size) ok(state.end);
+      return state;
+    }
     // ISO BMFF: require a bounded movie box containing an actual video handler.
     function movie(bytes) {
       const boxes = (lo, hi, kind, visit) => {
