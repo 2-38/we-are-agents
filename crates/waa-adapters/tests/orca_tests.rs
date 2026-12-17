@@ -45,6 +45,9 @@ impl SpyLlm {
 }
 
 impl LlmDriver for SpyLlm {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "spy-llm"
     }

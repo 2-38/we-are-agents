@@ -545,6 +545,7 @@ pub fn run_policy_check(policy_path: &Path) -> Result<Value, OrcaError> {
         "telemetry_enabled": policy.telemetry.enabled,
         "detected_cli_drivers": detected,
         "active_llm_drivers": driver.driver_names(),
+        "ai_requirements": waa_policy::diagnosis::status(&policy, &driver),
         "tiers": tiers,
         "groups": groups,
         "peer_count": peer_count,
@@ -1162,7 +1163,10 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
             continue;
         }
 
-        let resp_out = if policy.escalation.chat_only {
+        let resp_out = if policy.escalation.chat_only
+            || !responder_driver.verified(policy)
+            || !judge_driver.verified(policy)
+        {
             waa_policy::ResponderOutput {
                 action: ResponderAction::NeedsOwner,
                 draft_reply: None,
@@ -1996,8 +2000,15 @@ async fn handle_group_inbox_message<R: ReasonTransport>(
         peer_message: body.to_string(),
     };
     let timeout = Duration::from_secs(policy.llm.timeout_secs);
-    let triage = run_project_triage(responder_driver, &triage_input, dlp, timeout).await;
-    let gate_decision = evaluate_project_action_gate(policy, group_cfg, body, &triage, dlp);
+    let gate_decision = if responder_driver.verified(policy) && judge_driver.verified(policy) {
+        let triage = run_project_triage(responder_driver, &triage_input, dlp, timeout).await;
+        evaluate_project_action_gate(policy, group_cfg, body, &triage, dlp)
+    } else {
+        ActionGateDecision::RequireOwnerApproval {
+            reasons: vec!["ai_requirements_unconfirmed".into()],
+            safe_summary: "AI 要件を確認できないためグループの新着を保留しました。".into(),
+        }
+    };
 
     match gate_decision {
         ActionGateDecision::NoAction { .. } => {
@@ -2874,6 +2885,11 @@ async fn receive(
     } else {
         build_driver_from_policy(policy)?
     };
+    if !policy.escalation.chat_only && !driver.verified(policy) {
+        eprintln!(
+            "AI 要件の確認が必要です。本人判断を維持します。waa orca diagnose で確認してください。"
+        );
+    }
     let escalator = build_escalator(policy)?;
     let _ = build_worker_dispatcher(policy)?;
     let audit = AuditLog::open(&policy.audit_log_path())?;

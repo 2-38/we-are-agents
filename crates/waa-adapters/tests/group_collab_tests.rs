@@ -40,6 +40,9 @@ impl MockLlm {
 }
 
 impl LlmDriver for MockLlm {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "mock-llm"
     }
@@ -821,6 +824,9 @@ impl CountingLlm {
 }
 
 impl LlmDriver for CountingLlm {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "counting-llm"
     }

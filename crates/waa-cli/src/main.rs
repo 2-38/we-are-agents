@@ -295,6 +295,13 @@ enum UpdateCommands {
 
 #[derive(Debug, Subcommand)]
 enum OrcaCommands {
+    /// Inspect AI requirements offline. --run requires owner consent for possible external charges.
+    Diagnose {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        run: bool,
+    },
     /// Detect installed Orca agents and generate starter owner-only policy.toml + orca-binding.json
     Init {
         #[arg(long)]
@@ -993,6 +1000,38 @@ fn run(cli: Cli) -> Result<i32, String> {
                 .map_err(|e| e.to_string())?;
                 let out = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
                 println!("{out}");
+                Ok(0)
+            }
+            OrcaCommands::Diagnose { policy, run } => {
+                use std::io::IsTerminal;
+                use waa_policy::{build_driver_from_policy, diagnosis};
+                let config = waa_policy::PolicyConfig::load(&policy).map_err(|e| e.to_string())?;
+                let active = build_driver_from_policy(&config).map_err(|e| e.to_string())?;
+                let report = if run && diagnosis::can_run(&active) {
+                    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+                        return Err("AI 診断には本人の端末確認が必要です。".into());
+                    }
+                    eprintln!(
+                        "設定済みの各接続先に合成課題を最大 7 件ずつ送ります。外部送信と課金が発生する可能性があります。実行する場合は YES と入力してください。"
+                    );
+                    let mut answer = String::new();
+                    std::io::stdin()
+                        .read_line(&mut answer)
+                        .map_err(|_| "端末確認に失敗しました。")?;
+                    if answer.trim() != "YES" {
+                        return Err("送信を中止しました。".into());
+                    }
+                    tokio::runtime::Runtime::new()
+                        .map_err(|e| e.to_string())?
+                        .block_on(diagnosis::run(&config, &active))
+                        .map_err(|e| e.to_string())?
+                } else {
+                    diagnosis::status(&config, &active)
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
                 Ok(0)
             }
             OrcaCommands::Policy { command } => match command {

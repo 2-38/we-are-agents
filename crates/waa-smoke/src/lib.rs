@@ -881,6 +881,9 @@ struct SmokeMockLlm {
 }
 
 impl LlmDriver for SmokeMockLlm {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "smoke-mock-llm"
     }
@@ -899,6 +902,9 @@ impl LlmDriver for SmokeMockLlm {
 
 struct SmokeFailLlm;
 impl LlmDriver for SmokeFailLlm {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "smoke-fail-llm"
     }

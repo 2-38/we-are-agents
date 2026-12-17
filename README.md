@@ -172,6 +172,7 @@ Register `waa mcp` in your MCP client configuration:
 
 `waa orca` connects your **existing Orca Bot** safely without a second empty bot, without extra API keys or Ollama, and without ever letting untrusted peer input trigger a full-privilege bot turn:
 
+- **AI requirements** Run `waa orca diagnose --policy private/orca/policy.toml` to inspect readiness. Automatic processing requires [current synthetic checks](docs/ai-requirements.md) for text and judgment. Testing external connections requires separate terminal consent.
 - **One-way Knowledge Projections** (`projections/<tier>.json`): Your existing bot publishes only tier-scoped summaries and coarse availability. Every write is gated by Static DLP + an Independent Fail-closed LLM Judge (`never_share`) before atomic `0600` publish.
 - **Auto-detected Tool-Zero Orca LLM**: `waa orca` discovers your already-signed-in CLI via `orca agent installed` (`claude`, `codex`, `antigravity` / `agy`) with automatic fallback and spawns each call in an empty temporary directory with tool-zero / sandbox flags.
 - **2-Layer Hybrid Permissions (`policy.toml`)**: Layer 1 deterministically enforces `default_tier = "deny"`, per-peer tiers (`stranger`, `colleague`, `close_colleague`, `full_share`), byte caps, persistent SQLite rate limits, static regex/literal DLP, hash-only `audit.jsonl`, and Two-Stage Outbox (`outbox.sqlite3`). Layer 2 runs an Independent Fail-closed Outbound Judge that **never sees the raw peer message**.

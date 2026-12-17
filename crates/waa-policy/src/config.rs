@@ -300,7 +300,7 @@ impl EscalationMode {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpOverrideConfig {
     #[serde(default)]
@@ -319,7 +319,7 @@ fn default_http_provider() -> String {
     "openai".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmConfig {
     #[serde(default = "default_llm_mode")]

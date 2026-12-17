@@ -40,6 +40,9 @@ impl MockDriver {
 }
 
 impl LlmDriver for MockDriver {
+    fn verified(&self, _: &waa_policy::PolicyConfig) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -294,7 +297,7 @@ async fn fail_closed_judge_matrix_and_multi_driver_fallback() {
         ));
     }
 
-    // 4. Quota failure on primary driver automatically falls back to secondary driver -> AutoSend!
+    // 4. Quota failure on primary driver uses the secondary, but an unverified chain still requires review.
     let primary = Arc::new(MockDriver::returning(
         "codex",
         Err(LlmDriverError::Execution("usage limit".to_string())),
@@ -319,9 +322,9 @@ async fn fail_closed_judge_matrix_and_multi_driver_fallback() {
     .await;
     assert!(matches!(
         dec,
-        OutboundDecision::AutoSend {
-            verdict: JudgeVerdict::Allow,
-            confidence: JudgeConfidence::High,
+        OutboundDecision::AskOwner {
+            verdict: JudgeVerdict::AskOwner,
+            confidence: JudgeConfidence::Low,
             ..
         }
     ));

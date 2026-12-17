@@ -38,6 +38,11 @@ pub enum LlmDriverError {
 
 /// Stateless structured-JSON LLM driver abstraction (CLI or HTTP, or mock in tests).
 pub trait LlmDriver: Send + Sync {
+    /// Only a current, complete synthetic assessment can permit existing automatic paths.
+    fn verified(&self, _policy: &PolicyConfig) -> bool {
+        false
+    }
+
     fn name(&self) -> &str;
 
     fn complete_json<'a>(
@@ -83,7 +88,7 @@ impl CliProvider {
     }
 }
 
-fn find_executable_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_executable_on_path(name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let candidate = dir.join(name);
@@ -579,12 +584,16 @@ impl LlmDriver for HttpLlmDriver {
 /// Multi-driver wrapper trying installed Orca LLM CLIs in `driver_priority` order
 /// with automatic fallback on quota/rate-limit/runtime failures.
 pub struct OrcaConnectedLlmDriver {
-    drivers: Vec<Arc<dyn LlmDriver>>,
+    pub(crate) drivers: Vec<Arc<dyn LlmDriver>>,
+    pub(crate) configuration: Option<String>,
 }
 
 impl OrcaConnectedLlmDriver {
     pub fn new(drivers: Vec<Arc<dyn LlmDriver>>) -> Self {
-        Self { drivers }
+        Self {
+            drivers,
+            configuration: None,
+        }
     }
 
     pub fn driver_names(&self) -> Vec<&str> {
@@ -593,6 +602,10 @@ impl OrcaConnectedLlmDriver {
 }
 
 impl LlmDriver for OrcaConnectedLlmDriver {
+    fn verified(&self, policy: &PolicyConfig) -> bool {
+        crate::diagnosis::verified(policy, self)
+    }
+
     fn name(&self) -> &str {
         "orca_connected_fallback"
     }
@@ -637,13 +650,18 @@ pub fn build_driver_from_policy(
     policy: &PolicyConfig,
 ) -> Result<OrcaConnectedLlmDriver, PolicyError> {
     let mut drivers: Vec<Arc<dyn LlmDriver>> = Vec::new();
+    let bind = |drivers| {
+        let mut active = OrcaConnectedLlmDriver::new(drivers);
+        active.configuration = crate::diagnosis::fingerprint(policy, &active);
+        Ok(active)
+    };
 
     if policy.llm.mode == LlmMode::HttpOverride {
         if let Some(http_cfg) = &policy.llm.http_override {
             let http = HttpLlmDriver::from_config(&policy.base_dir, http_cfg)?;
             drivers.push(Arc::new(http));
         }
-        return Ok(OrcaConnectedLlmDriver::new(drivers));
+        return bind(drivers);
     }
 
     // Mode: orca_auto (plus optional http_override if explicitly enabled as fallback).
@@ -667,5 +685,5 @@ pub fn build_driver_from_policy(
         drivers.push(Arc::new(http));
     }
 
-    Ok(OrcaConnectedLlmDriver::new(drivers))
+    bind(drivers)
 }

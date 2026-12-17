@@ -2,6 +2,8 @@
 
 `waa orca` connects your **existing Orca Bot** (e.g. `Ninomiya Master`) to your team's signed We Are Agents network without creating a second empty front-desk bot, without requiring extra API keys or Ollama, and without ever exposing your full-privilege bot turn to untrusted peer input.
 
+[AI 最低要件と診断手順](ai-requirements.md) を確認してください。更新後はテキストと判断の確認が済むまで自動応答を保留します。
+
 ## Architecture (Plan 1: Knowledge Projections + Tool-Zero Orca-LLM + Fail-Closed Judge)
 
 1. **Inside → Out (One-way Knowledge Projections)**:
