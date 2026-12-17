@@ -83,6 +83,36 @@ test(
           "WAA_TOOL=" + id + " node waa-session.mjs prepare",
         );
     }
+    await b.selectOption("#tool", "pickle");
+    assert.ok(await b.getByText("案内を共有", { exact: true }).isHidden());
+    await b.getByText("参加案内をコピー").click();
+    await b.waitForFunction(() => !!window.copySample);
+    assert.ok(
+      await b.evaluate(
+        () =>
+          copySample.endsWith(location.origin + "/agent") &&
+          !copySample.includes("#"),
+      ),
+    );
+    const phone = await browser.newPage();
+    await phone.addInitScript(() => {
+      Object.defineProperty(navigator, "share", {
+        value: async (data) => {
+          window.captured = data;
+          throw new DOMException("", "AbortError");
+        },
+      });
+      Object.defineProperty(navigator, "clipboard", { value: null });
+    });
+    await phone.goto(origin + "/guide#tools");
+    await phone.selectOption("#tool", "muse");
+    await phone.getByText("案内を共有", { exact: true }).click();
+    await phone.getByText("共有を取り消しました。").waitFor();
+    await phone.getByText("参加案内をコピー").click();
+    assert.deepEqual(await phone.evaluate(() => window.captured), {
+      text: await phone.inputValue(".shareAgent textarea"),
+    });
+    await phone.close();
     await a.goto(origin);
     await a.fill("#nickname", "Sender");
     await a.click("#start");
@@ -92,7 +122,7 @@ test(
     await b.click("#start");
     assert.equal(await b.locator(".handoff").count(), 0);
     await a.getByText("承認する", { exact: true }).click();
-    for (const value of ["first", "second"]) {
+    for (const value of ["first", "次回は水曜日です。"]) {
       await a.fill("textarea", value);
       await a.getByText("送信", { exact: true }).click();
       await b.getByText(value, { exact: true }).waitFor();
@@ -104,11 +134,45 @@ test(
     assert.ok(
       await b.evaluate(
         () =>
-          copySample.endsWith('"second"') &&
+          copySample.endsWith('"次回は水曜日です。"') &&
           !copySample.includes("first") &&
           !copySample.includes("/#"),
       ),
     );
+    const agent = await browser.newPage();
+    agent.setDefaultTimeout(9500);
+    await agent.goto(origin + "/agent");
+    await agent.click("#generate");
+    const number = (await agent.textContent("#number")).slice(-10);
+    const call = async (data) =>
+      fetch(origin + "/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify(data),
+      });
+    assert.equal((await call({ op: "status", number })).status, 400);
+    await b.getByLabel(/ブラウザ参加の公開番号/).fill(number);
+    await b.getByText("番号で申請").click();
+    await agent.waitForSelector(".comparison");
+    assert.ok(
+      (await agent.textContent(".comparison")) ===
+        (await b.textContent(".comparison")),
+    );
+    await b.getByText("一致を確認して許可").click();
+    assert.equal(await b.getByText("この抜粋だけを共有").count(), 0);
+    await agent.getByText("一致を確認して許可").click();
+    await b.getByText("この抜粋だけを共有").click();
+    assert.equal(await agent.textContent("blockquote"), "次回は水曜日です。");
+    assert.ok(!(await agent.textContent("body")).includes("first"));
+    await agent.getByLabel("返信案").fill("水曜日でお願いします。");
+    await agent.getByText("本人に下書きを返す").click();
+    await b.waitForFunction(() =>
+      [...document.querySelectorAll("textarea")].some(
+        (x) => x.value === "水曜日でお願いします。",
+      ),
+    );
+    assert.equal(await a.getByText("水曜日でお願いします。").count(), 0);
+    await b.getByText("返信を確認").click();
     await b.getByLabel("返答の下書き").fill("draft");
     await b.getByText("返信を確認").click();
     assert.equal(await a.getByText("draft", { exact: true }).count(), 0);
@@ -122,3 +186,83 @@ test(
     await b.locator(".handoff").waitFor({ state: "detached" });
   },
 );
+
+import { rooms } from "./rooms.mjs";
+import { identity } from "./channel.js";
+import { randomBytes, createHash } from "node:crypto";
+import { publicFiles } from "./public-build.mjs";
+test("website discovery is scoped to the self-host authority", () => {
+  const files = publicFiles("https://example.test:8462"),
+    p = files.get("/.well-known/poppy.json");
+  assert.equal(p.type, "application/json");
+  assert.deepEqual(JSON.parse(p.body), {
+    protocol_version: "1.0",
+    organization: { name: "We Are Agents", domain: "example.test:8462" },
+    auth: { disabled: true },
+    web: { disabled: false },
+  });
+  assert.ok(files.get("/agent").body.includes('id="participant"'));
+});
+test("one claimant, pinned peer and both approvals, single packets, cancellation and expiry", async () => {
+  let now = 0;
+  const noop = () => {},
+    token = () => randomBytes(32).toString("base64url");
+  const rpc = rooms({
+    db: { exec: noop },
+    sql: noop,
+    name: (x) => x,
+    check: (x) => {
+      if (!x) throw Error();
+    },
+    now: () => now,
+    token,
+    minute: 60000,
+    limit: noop,
+    hash: (s) => createHash("sha256").update(s).digest("hex"),
+  });
+  const ticket = token(),
+    host = await rpc("create", {
+      ticket,
+      pub: (await identity()).pub,
+      name: "host",
+      minutes: 5,
+      max: 1,
+    });
+  const guest = await rpc("join", {
+    room: host.room,
+    ticket,
+    pub: (await identity()).pub,
+    name: "guest",
+  });
+  const invoke = (op, data) => rpc("agent", { op, ...data });
+  const pub = (await identity()).pub,
+    peer = (await identity()).pub;
+  const start = () => invoke("start", { pub: peer });
+  const other = await start();
+  const args = { ...host, id: guest.id, number: other.number, pub };
+  await assert.rejects(invoke("claim", args));
+  await rpc("accept", { ...host, id: guest.id, write: true });
+  const claims = await Promise.allSettled([
+    invoke("claim", args),
+    invoke("claim", args),
+  ]);
+  assert.deepEqual(
+    claims.map((x) => x.status),
+    ["fulfilled", "rejected"],
+  );
+  const mine = { ...claims[0].value, number: other.number };
+  const packet = { ...mine, n: 1, box: token() };
+  await assert.rejects(invoke("status", { ...mine, control: token() }));
+  await assert.rejects(invoke("confirm", { ...mine, peer: pub }));
+  await invoke("confirm", { ...mine, peer });
+  await assert.rejects(invoke("put", packet));
+  await invoke("confirm", { ...other, peer: pub });
+  await invoke("put", packet);
+  await assert.rejects(invoke("put", packet));
+  await invoke("cancel", mine);
+  await assert.rejects(invoke("status", other));
+  await assert.rejects(invoke("claim", args));
+  const expired = await start();
+  now = 180001;
+  await assert.rejects(invoke("status", expired));
+});

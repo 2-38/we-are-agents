@@ -31,6 +31,27 @@ export function publicFiles(origin) {
     type: "text/html",
     body: readFileSync("guide.html", "utf8").replace("__DIGEST__", digest(cli)),
   });
+  const guide = assets.get("/guide").body;
+  const fragment = guide
+    .split('<template id="participantPage">')[1]
+    .split("</template>")[0];
+  assets.set("/agent", {
+    type: "text/html",
+    body:
+      guide.split("<title>")[0] +
+      '<title>We Are Agents</title><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>' +
+      fragment +
+      "</html>",
+  });
+  assets.set("/.well-known/poppy.json", {
+    type: "application/json",
+    body: JSON.stringify({
+      protocol_version: "1.0",
+      organization: { name: "We Are Agents", domain: new URL(origin).host },
+      auth: { disabled: true },
+      web: { disabled: false },
+    }),
+  });
   return assets;
 }
 export function metadata() {

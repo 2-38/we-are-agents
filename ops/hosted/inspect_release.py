@@ -77,6 +77,15 @@ def expected_assets(release, origin):
         "const origin = process.env.WAA_ORIGIN;", "const origin = " + json.dumps(origin) + ";", 1
     ).encode()
     guide = (release / "guide.html").read_bytes().replace(b"__DIGEST__", p.digest(cli).encode())
+    extra = {}
+    marker = b'<template id="participantPage">'
+    if marker in guide:
+        fragment = guide.split(marker)[1].split(b"</template>")[0]
+        extra["/agent"] = (guide.split(b"<title>")[0] + b'<title>We Are Agents</title><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>' + fragment + b"</html>")
+        extra["/.well-known/poppy.json"] = json.dumps({
+            "protocol_version": "1.0", "organization": {"name": "We Are Agents", "domain": origin.split("//")[1]},
+            "auth": {"disabled": True}, "web": {"disabled": False},
+        }, separators=(",", ":")).encode()
     files = {
         "/": "index.html",
         "/app.js": "app.js",
@@ -85,7 +94,7 @@ def expected_assets(release, origin):
         "/qr.js": "node_modules/qrcode-generator/dist/qrcode.js",
         "/auth.js": "node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js",
     }
-    return {path: (release / name).read_bytes() for path, name in files.items()} | {
+    return extra | {path: (release / name).read_bytes() for path, name in files.items()} | {
         "/channel.js": channel,
         "/guide": guide,
         "/waa-session.mjs": cli,

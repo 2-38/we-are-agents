@@ -39,7 +39,7 @@ function button(parent, label, fn) {
   b.onclick = run(fn);
   parent.append(b);
 }
-import { mountMedia } from "./channel.js";
+import { participant, mountMedia } from "./channel.js";
 import { newCode, vault, expire } from "./vault.js";
 let scope,
   opened,
@@ -521,21 +521,65 @@ function handoff(s, p, row, text) {
     reply.maxLength = 1024;
     const review = element(panel, "div");
     reply.oninput = () => review.replaceChildren();
+    const number = field("ブラウザ参加の公開番号（10桁）");
+    number.rows = 1;
+    number.maxLength = 10;
+    number.inputMode = "numeric";
+    const pairing = element(panel, "div");
+    let close;
+    exportText.oninput = number.oninput = () => close?.();
+    button(panel, "番号で申請", async () => {
+      close?.();
+      const value = exportText.value,
+        code = number.value;
+      if (!allowed(value) || !text.includes(value) || !/^\d{10}$/.test(code)) {
+        info.textContent = "受信した抜粋と10桁の公開番号を確認してください。";
+        return;
+      }
+      const active = () =>
+        live() &&
+        number.isConnected &&
+        number.value === code &&
+        exportText.value === value;
+      await current();
+      if (!active()) return;
+      close?.();
+      pairing.replaceChildren();
+      close = participant(pairing, {
+        active,
+        value,
+        claim: { ...s.auth, id: p.id, number: code },
+        draft: (v) => {
+          number.value = "";
+          reply.value = v;
+          reply.oninput();
+          info.textContent =
+            "返信案が届きました。宛先と内容を確認してください。";
+        },
+      });
+    });
+    let sending = false;
     button(panel, "返信を確認", async () => {
+      if (sending) return;
       const value = reply.value;
       if (!allowed(value)) return;
       review.replaceChildren();
       element(review, "strong", "送信先　" + p.name);
       element(review, "p", value);
       button(review, "この内容を送信", async () => {
-        if (!review.isConnected || value !== reply.value) return;
-        review.replaceChildren();
-        await current();
-        if (!reply.isConnected || value !== reply.value) return;
-        await row.send(value);
-        record(s, p.name, value, true);
-        element(row.log, "p", value).className = "mine";
-        panel.replaceChildren();
+        if (sending || !review.isConnected || value !== reply.value) return;
+        sending = true;
+        try {
+          review.replaceChildren();
+          await current();
+          if (!reply.isConnected || value !== reply.value) return;
+          await row.send(value);
+          record(s, p.name, value, true);
+          element(row.log, "p", value).className = "mine";
+          panel.replaceChildren();
+        } finally {
+          sending = false;
+        }
       });
     });
   } else element(panel, "p", "受信のみ。返信はできません。");

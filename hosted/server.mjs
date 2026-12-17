@@ -280,7 +280,7 @@ async function api(action, b, req, res, ip) {
     return {};
   }
   if (
-    action === "create" &&
+    (action === "create" || (action === "agent" && b.op === "start")) &&
     process.env.WAA_DRAIN_FILE &&
     existsSync(process.env.WAA_DRAIN_FILE)
   )
