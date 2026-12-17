@@ -119,6 +119,11 @@ test(
         );
     }
     await b.selectOption("#tool", "pickle");
+    assert.ok(await b.locator("#copyRoute").isHidden());
+    await b.selectOption("#route", "copy");
+    assert.ok(await b.locator("#browserRoute").isHidden());
+    assert.ok(await b.locator("#copyRoute").isVisible());
+    await b.selectOption("#route", "browser");
     assert.ok(await b.getByText("案内を共有", { exact: true }).isHidden());
     await b.getByText("参加案内をコピー").click();
     await b.waitForFunction(() => !!window.copySample);

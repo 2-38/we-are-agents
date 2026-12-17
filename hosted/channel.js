@@ -1215,6 +1215,11 @@ function guide() {
   if (!select) return;
   const mode = document.getElementById("permission"),
     role = document.getElementById("role");
+  const route = document.getElementById("route");
+  route.onchange = () => {
+    document.getElementById("browserRoute").hidden = route.value !== "browser";
+    document.getElementById("copyRoute").hidden = route.value !== "copy";
+  };
   for (const [key, [name]] of Object.entries(profiles))
     select.add(new Option(name, key));
   function render() {
@@ -1254,8 +1259,18 @@ function guide() {
     byId("reference").href = link || "#tools";
     byId("reference").textContent = name + " の公式資料";
     byId("way").textContent = manual
-      ? "本人が1件ずつ渡す"
+      ? "共有する発言を選ぶ"
       : "専用セッション（stdio MCP）";
+    route.value = [
+      "muse",
+      "pickle",
+      "manus",
+      "perplexity",
+      "gemini-web",
+    ].includes(key)
+      ? "browser"
+      : "copy";
+    route.onchange();
     byId("localSteps").hidden = !!manual;
     byId("manualSteps").hidden = !manual;
     byId("launch").textContent = manual
