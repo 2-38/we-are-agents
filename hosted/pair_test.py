@@ -12,11 +12,14 @@ import tempfile
 from pathlib import Path
 
 
+MEDIA=len(sys.argv)>3 and sys.argv[3]=="media"
+
 class Peer:
     def __init__(self, mode, stub=None):
         self.pid, self.fd = pty.fork()
         if not self.pid:
             env = {"WAA_TTY_SEND": "1"}
+            if MEDIA: env.update(WAA_MEDIA="1", WAA_MINUTES="120")
             if stub:
                 env.update(WAA_ORCA_NOTIFY="1", ORCA_CLI_COMMAND=str(stub))
             os.execve(sys.argv[2], [sys.argv[2], sys.argv[1], mode], env)
@@ -34,6 +37,12 @@ class Peer:
             assert len(self.buf) < 65536
         data, self.buf = self.buf.split(marker, 1)
         return data.decode()
+
+    def local_page(self):
+        self.read("ファイル専用画面 ")
+        url=self.read("\r\n")
+        self.read("端末連携コード ")
+        return [url,self.read("\r\n")]
 
     def type(self, text):
         os.write(self.fd, text.encode() + b"\n")
@@ -83,6 +92,7 @@ def run(stub=None, invalid=False):
         invite = host.read("\r\n")
         guest.read("非表示）: ")
         guest.type(invite)
+        if MEDIA: guest_page=guest.local_page()
         assert invite not in guest.read("照合コード ")
         code = guest.read("\r\n")
         host.read("照合コード ")
@@ -101,6 +111,7 @@ def run(stub=None, invalid=False):
             else:
                 host.read("NOTIFY と入力: ")
                 host.type("NOTIFY")
+        if MEDIA: host_page=host.local_page()
         host.attach()
         for _ in range(16):
             if guest.receive()["accepted"] and host.receive()["accepted"]:
@@ -108,6 +119,10 @@ def run(stub=None, invalid=False):
             time.sleep(0.5)
         else:
             raise RuntimeError()
+        if MEDIA:
+            os.write(3,json.dumps([host_page,guest_page]).encode()+b"\n")
+            assert input()=="done"
+            assert not host.receive()["messages"] and not guest.receive()["messages"]
         for sender, receiver in [(host, guest), (guest, host)]:
             assert "error" in sender.send("拒否", "no")
             assert "result" in sender.send("許可", "SEND")
@@ -134,7 +149,7 @@ def run(stub=None, invalid=False):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv)==3: run()
+        if len(sys.argv)==3 or MEDIA: run()
         if len(sys.argv)>3 and sys.argv[3]=="notice":
             with tempfile.TemporaryDirectory() as tmp:
                 stub=Path(tmp)/"synthetic"

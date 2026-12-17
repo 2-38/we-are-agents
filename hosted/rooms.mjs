@@ -226,7 +226,7 @@ export function rooms({
       limit("create" + ip, 10);
       check(
         rooms.size < 128 &&
-          [5, 15, 30, 60].includes(b.minutes) &&
+          [5, 15, 30, 60, 120].includes(b.minutes) &&
           Number.isInteger(b.max) &&
           b.max >= 1 &&
           b.max <= 8 &&
@@ -245,6 +245,7 @@ export function rooms({
         target,
         last: now(),
         revision: 0,
+        media: b.media === true,
         end,
         name: name(b.name),
         pub: key(b.pub),
@@ -282,6 +283,7 @@ export function rooms({
         ...person,
         last: now(),
         revision: 0,
+        media: b.media === true,
         id,
         pub: key(b.pub),
         access: hash(access),
@@ -329,16 +331,19 @@ export function rooms({
         canWrite: !r.target || !!r.target.can_write,
         peers: Array.from(r.peers.values())
           .filter(valid)
-          .map(({ id, name, human, bot, pub, write, accepted, inbox }) => ({
-            id,
-            name,
-            human,
-            bot,
-            pub,
-            write,
-            accepted,
-            messages: inbox.filter((m) => m.n > (b.seen?.[id] || 0)),
-          })),
+          .map(
+            ({ id, name, human, bot, pub, write, accepted, inbox, media }) => ({
+              id,
+              name,
+              human,
+              bot,
+              pub,
+              write,
+              accepted,
+              media: r.media && media && write,
+              messages: inbox.filter((m) => m.n > (b.seen?.[id] || 0)),
+            }),
+          ),
       };
     }
     const p = r.peers.get(b.id);
@@ -382,10 +387,12 @@ export function rooms({
         ...(pending === false ? { retry: true } : {}),
         write: p.write,
         accepted: p.accepted,
+        media: r.media && p.media && p.write,
         messages: p.outbox.filter((m) => m.n > (b.seen?.[p.id] || 0)),
       };
     }
     check(action === "send" && p.accepted && (host || p.write));
+    if (b.media === true) check(p.media && r.media && p.write);
     const field = host ? "down" : "up",
       queue = host ? p.outbox : p.inbox;
     check(
@@ -398,7 +405,11 @@ export function rooms({
     limit("messages", 1200);
     limit("send" + ip, 60);
     p[field] = b.n;
-    queue.push({ n: b.n, box: b.box });
+    queue.push({
+      n: b.n,
+      box: b.box,
+      ...(b.media === true ? { media: true } : {}),
+    });
     notify(host ? p : r);
     if (queue.length > 8) queue.shift();
     return {};
