@@ -100,6 +100,11 @@ shasum -a 256 waa-session.mjs</pre>
         <code>WAA_TTY_SEND=1 </code> を付けます。
       </p>
       <pre>node waa-session.mjs prepare</pre>
+      <details>
+        <summary>Orca の専用チャットに新着を知らせる</summary>
+        <p>任意の機能です。手元の信頼できる Orca CLI の絶対パスを ORCA_CLI_COMMAND に指定し、host または prepare に WAA_ORCA_NOTIFY=1 を付けます。本人が専用端末でBot名・専用チャットを指定し、宛先と照合コードを確認して NOTIFY を入力します。</p>
+        <p>今回の接続だけ、未読のまとまりごとに定型文を通知します。Botの起動で費用が発生する場合があります。通知できないときも本文は専用MCPの session_read で確認できます。返信は毎回本人が確認します。</p>
+      </details>
       <h3>招待を非表示で入力</h3>
       <p>
         「招待リンク（非表示）」が出たときだけリンクを貼り付けて

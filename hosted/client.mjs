@@ -233,6 +233,162 @@ async function join(mcp) {
   const link = await channel(self, pub, secret, room, id, false);
   return conversation({ room, id, access }, link, name, end, mcp, false);
 }
+import { execFile } from "node:child_process";
+import { isAbsolute } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+
+async function configureNotice(session) {
+  const cli = process.env.ORCA_CLI_COMMAND;
+  check(cli && isAbsolute(cli));
+  const file = realpathSync(cli);
+  const st = statSync(file);
+  check(
+    st.isFile() && [0, process.getuid()].includes(st.uid) && !(st.mode & 0o022),
+  );
+  const terminal = tty();
+  const bot = await terminal.ask("通知先のローカルBot名: ");
+  const target = await terminal.ask("専用チャットの orca_session_id: ");
+  check(/^[\p{L}\p{N}_.][\p{L}\p{N}_. -]{0,63}$/u.test(bot));
+  check(
+    /^orca_session_id:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(
+      target,
+    ),
+  );
+  const id = target.split(":")[1];
+  const env = { PATH: "/usr/bin:/bin" };
+  for (const key of ["HOME", "USER", "XDG_RUNTIME_DIR", "TMPDIR"])
+    if (process.env[key]) env[key] = process.env[key];
+  const abort = new AbortController();
+  const run = (...args) =>
+    new Promise((resolve, reject) => {
+      if (abort.signal.aborted) return reject(Error());
+      const current = statSync(file);
+      check(
+        current.dev === st.dev &&
+          current.ino === st.ino &&
+          current.ctimeMs === st.ctimeMs,
+      );
+      const processHandle = execFile(
+        file,
+        [...args, "--environment", "local", "--json"],
+        {
+          cwd: "/",
+          env,
+          timeout: 5000,
+          killSignal: "SIGKILL",
+          maxBuffer: 262144,
+          signal: abort.signal,
+        },
+        (err, out) => {
+          try {
+            check(!err);
+            const reply = JSON.parse(out);
+            check(reply.ok === true);
+            resolve(reply.result);
+          } catch {
+            reject(Error());
+          }
+        },
+      );
+      processHandle.stdin.end();
+    });
+  const match = async () => {
+    const list = await run("bot", "chats", "--bot", bot);
+    check(
+      list.bot === bot &&
+        Array.isArray(list.chats) &&
+        list.chats.some(
+          (c) => c.id === id && c.home === false && c.homeOf == null,
+        ),
+    );
+    const chat = await run("agent", "show", target);
+    check(
+      chat.kind === "chat" &&
+        chat.orcaSessionId === id &&
+        Array.isArray(chat.places) &&
+        chat.places.length === 1 &&
+        chat.places[0].kind === "chat" &&
+        chat.places[0].orcaSessionId === id,
+    );
+  };
+  await match();
+  terminal.print(
+    "通知先 " +
+      safe(bot) +
+      " " +
+      target +
+      "\n照合コード " +
+      session.code +
+      " の今回の接続だけ。新着通知でBotが起動し、費用が発生する場合があります。",
+  );
+  if (
+    (await terminal.ask("通知を許可する場合のみ NOTIFY と入力: ")) !== "NOTIFY"
+  )
+    return;
+  let sent = 0,
+    next = 0,
+    timer,
+    epoch = 0;
+  const reset = () => {
+    epoch++;
+    clearTimeout(timer);
+  };
+  const schedule = () => {
+    const batch = epoch;
+    const pending = () =>
+      batch === epoch && !abort.signal.aborted && Date.now() < session.end;
+    const send = async (attempt = 0) => {
+      if (!pending()) return;
+      if (sent >= 8) {
+        terminal.print(
+          "通知上限です。未読は session_read で確認してください。",
+        );
+        return;
+      }
+      try {
+        await match();
+        if (!pending() || !(await session.authorized()) || !pending()) return;
+      } catch {
+        if (!pending()) return;
+        if (attempt < 2)
+          timer = setTimeout(() => send(attempt + 1), 1500 * 2 ** attempt);
+        else
+          terminal.print(
+            "通知先を確認できません。未読は session_read で確認してください。",
+          );
+        return;
+      }
+      // Once invoked even a timeout may mean admission. Never repeat this batch.
+      sent++;
+      next = Date.now() + 60000;
+      try {
+        const result = await run(
+          "agent",
+          "send",
+          target,
+          "WAA に新着があります。専用セッションで確認してください。",
+        );
+        check(
+          result.status === "accepted" && result.receipt?.orcaSessionId === id,
+        );
+      } catch {
+        if (pending())
+          terminal.print("通知結果は不明です。再送せず、未読を保持します。");
+      }
+    };
+    timer = setTimeout(send, Math.max(150, next - Date.now()));
+  };
+  session.notice = {
+    reset,
+    schedule,
+    stop() {
+      reset();
+      abort.abort();
+    },
+  };
+  process.once("exit", () => abort.abort());
+}
+
 function conversation(auth, link, name, end, mcp, hosting) {
   const { id } = auth;
   let accepted = false,
@@ -240,9 +396,11 @@ function conversation(auth, link, name, end, mcp, hosting) {
     seen = 0,
     closed = false;
   const inbox = [];
+  let ready = false;
   const leave = async () => {
     if (closed) return;
     closed = true;
+    session.notice?.stop();
     await api(hosting ? "close" : "leave", auth).catch(() => {});
   };
   async function poll() {
@@ -272,7 +430,9 @@ function conversation(auth, link, name, end, mcp, hosting) {
         const message = { gap: m.n !== seen + 1, text: await link.open(m) };
         seen = m.n;
         if (mcp) {
+          if (closed || !accepted) return;
           inbox.push(message);
+          if (ready && inbox.length === 1) session.notice?.schedule();
           if (inbox.length > 32) {
             inbox.shift();
             inbox[0].gap = true;
@@ -295,19 +455,38 @@ function conversation(auth, link, name, end, mcp, hosting) {
     );
     await api("send", { ...auth, ...(await link.seal(text)) });
   }
-  return {
+  const session = {
+    ready() {
+      if (!ready && inbox.length) session.notice?.schedule();
+      ready = true;
+    },
+    async authorized() {
+      if (closed || !accepted || !inbox.length) return false;
+      const state = await api("poll", { ...auth, seen: { [id]: seen } });
+      return (
+        !closed &&
+        !!inbox.length &&
+        (hosting
+          ? state.peers.some((p) => p.id === id && p.accepted)
+          : state.accepted)
+      );
+    },
     poll,
     leave,
     send,
     code: link.code,
     name,
     end,
-    read: () => ({
-      accepted,
-      write,
-      messages: inbox.splice(0),
-    }),
+    read: () => {
+      session.notice?.reset();
+      return {
+        accepted,
+        write,
+        messages: inbox.splice(0),
+      };
+    },
   };
+  return session;
 }
 const tools = [
   {
@@ -419,6 +598,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
       check(req.jsonrpc === "2.0" && ["number", "string"].includes(typeof id));
       if (req.method === "initialize") {
         ready = true;
+        session.ready();
         const version = req.params?.protocolVersion;
         reply({
           id,
@@ -499,7 +679,16 @@ async function main() {
   ).unref();
   session.poll().catch(() => session.leave().finally(() => process.exit(1)));
   try {
-    if (mode === "prepare" || mode === "host") return await prepare(session);
+    if (mode === "prepare" || mode === "host") {
+      if (process.env.WAA_ORCA_NOTIFY === "1") {
+        try {
+          await configureNotice(session);
+        } catch {
+          tty().print("通知は無効です。専用チャットの設定を確認してください。");
+        }
+      }
+      return await prepare(session);
+    }
     if (mcp) return await serve(session);
     tty().print(
       "相手 " +
