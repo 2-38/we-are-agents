@@ -1,0 +1,9 @@
+# Opt-in standalone telemetry client configuration (chmod 600, keep out of Git).
+# By default telemetry is disabled (`enabled = false`).
+[telemetry]
+enabled = false
+collector_url = "http://10.0.0.1:19420"
+token_file = "telemetry-token"
+spool_file = "state/telemetry-spool.sqlite3"
+timeout_secs = 3
+max_spool_events = 2000

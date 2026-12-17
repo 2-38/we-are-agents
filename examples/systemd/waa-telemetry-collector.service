@@ -1,0 +1,25 @@
+[Unit]
+Description=We Are Agents private central operational telemetry collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace <PRIVATE_VPN_IP> with your private VPN interface IP (never 0.0.0.0).
+ExecStart=/usr/local/bin/waa telemetry serve \
+  --bind <PRIVATE_VPN_IP>:19420 \
+  --db /var/lib/we-are-agents-telemetry/telemetry.sqlite3 \
+  --token-file /etc/we-are-agents-telemetry/token \
+  --max-age-days 90 \
+  --max-rows 100000
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/we-are-agents-telemetry
+
+[Install]
+WantedBy=multi-user.target

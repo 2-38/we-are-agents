@@ -10,6 +10,7 @@ pub mod outbox;
 pub mod project_gate;
 pub mod projection;
 pub mod ratelimit;
+pub mod telemetry;
 
 pub use audit::{AuditEntry, AuditLog, sha256_hex, utc_now_iso8601};
 pub use config::{
@@ -44,3 +45,14 @@ pub use project_gate::{
 };
 pub use projection::ProjectionStore;
 pub use ratelimit::RateLimiter;
+pub use telemetry::{
+    CloudflaredSample, CollectorServerConfig, DEFAULT_CLIENT_TIMEOUT_SECS,
+    DEFAULT_RETENTION_MAX_AGE_DAYS, DEFAULT_RETENTION_MAX_ROWS, DEFAULT_SPOOL_MAX_EVENTS,
+    EventBatchRequest, IngestResult, PruneResult, QuarantineReasonCode, ResolvedTelemetryClient,
+    StandaloneTelemetryFile, TELEMETRY_SCHEMA_VERSION, TelemetryComponent, TelemetryConfig,
+    TelemetryDriver, TelemetryEvent, TelemetryEventKind, TelemetryLink, TelemetryOutcome,
+    TelemetrySpool, TelemetryStore, format_summary_text, generate_token_file,
+    is_private_or_loopback_ip, load_token_file, parse_cloudflared_prometheus_metrics,
+    run_collector_on_listener, run_collector_server, scrape_loopback_cloudflared_metrics,
+    validate_collector_bind_addr, validate_collector_url, validate_loopback_metrics_url,
+};

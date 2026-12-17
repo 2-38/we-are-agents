@@ -5,7 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -26,11 +26,12 @@ use waa_policy::{
     EvaluationKind, GroupGuardStore, GroupHistoryEntry, GroupHistoryStore, GuardDecision,
     JudgeConfidence, JudgeInput, JudgeVerdict, LlmDriver, NewOutboxDraft, OutboundDecision,
     OutboxRecord, OutboxStore, PolicyConfig, PolicyError, PolicyMode, ProjectTriageInput,
-    ProjectionStore, RateLimiter, ResponderAction, ResponderInput, ThreadStatus, TierName,
-    WorkerDispatchMode, WorkerSlotDecision, build_driver_from_policy, default_policy_toml,
-    default_project_collab_policy_toml, detect_installed_drivers, evaluate_outbound,
-    evaluate_project_action_gate, run_project_triage, run_responder, sanitize_summary,
-    utc_now_iso8601,
+    ProjectionStore, QuarantineReasonCode, RateLimiter, ResponderAction, ResponderInput,
+    TelemetryComponent, TelemetryDriver, TelemetryEvent, TelemetryEventKind, TelemetryLink,
+    TelemetryOutcome, ThreadStatus, TierName, WorkerDispatchMode, WorkerSlotDecision,
+    build_driver_from_policy, default_policy_toml, default_project_collab_policy_toml,
+    detect_installed_drivers, evaluate_outbound, evaluate_project_action_gate, run_project_triage,
+    run_responder, sanitize_summary, utc_now_iso8601,
 };
 
 pub const DEFAULT_ORCA_SESSION: &str = "orca-main";
@@ -502,6 +503,7 @@ pub fn run_policy_check(policy_path: &Path) -> Result<Value, OrcaError> {
         "escalation_mode": policy.escalation.mode.as_str(),
         "escalation_webhook_configured": webhook_configured,
         "worker_webhook_configured": worker_webhook_configured,
+        "telemetry_enabled": policy.telemetry.enabled,
         "detected_cli_drivers": detected,
         "active_llm_drivers": driver.driver_names(),
         "tiers": tiers,
@@ -540,7 +542,31 @@ pub async fn run_projection_write(
 
     let driver = build_driver_from_policy(&policy)?;
     let audit = AuditLog::open(&policy.audit_log_path())?;
-    let written = ProjectionStore::write_tier(&policy, tier, &content, &driver, &audit).await?;
+    let telemetry = policy.telemetry_client().ok().flatten();
+    let started = Instant::now();
+    let write_res = ProjectionStore::write_tier(&policy, tier, &content, &driver, &audit).await;
+
+    if let Some(tc) = telemetry {
+        let mut ev = TelemetryEvent::new(
+            TelemetryComponent::Projection,
+            TelemetryEventKind::JudgeEval,
+            if write_res.is_ok() {
+                TelemetryOutcome::Ok
+            } else {
+                TelemetryOutcome::Blocked
+            },
+        );
+        ev.duration_ms = started.elapsed().as_millis().min(3_600_000) as u64;
+        ev.driver = driver
+            .driver_names()
+            .first()
+            .map(|n| TelemetryDriver::from_driver_name(n))
+            .unwrap_or(TelemetryDriver::None);
+        tc.record_event_nonblocking(ev);
+        let _ = tc.flush_events_best_effort().await;
+    }
+
+    let written = write_res?;
 
     Ok(json!({
         "ok": true,
@@ -641,6 +667,35 @@ fn record_quarantine_audit_once(
     true
 }
 
+fn detect_transport_link<R: ReasonTransport>(
+    mailbox: &AgentMailbox<R>,
+    sender_addr: &str,
+) -> TelemetryLink {
+    let Ok(team) = mailbox.call("list_team", &Map::new()) else {
+        return TelemetryLink::Unknown;
+    };
+    let Some(machines) = team.get("machines").and_then(Value::as_array) else {
+        return TelemetryLink::Unknown;
+    };
+    let sender_machine = sender_addr.split_once('@').map(|(_, m)| m);
+    let sender_person = sender_addr.split('/').next();
+    for m in machines {
+        if m.get("is_me").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let m_name = m.get("machine").and_then(Value::as_str);
+        let m_person = m.get("person").and_then(Value::as_str);
+        let matched = match (sender_machine, m_name) {
+            (Some(sm), Some(mm)) => sm == mm,
+            _ => sender_person.is_some() && sender_person == m_person,
+        };
+        if matched {
+            return TelemetryLink::from_reason_link(m.get("link").and_then(Value::as_str));
+        }
+    }
+    TelemetryLink::Unknown
+}
+
 /// Full v0.4.0 daemon poll cycle supporting both `personal_projection` 1-to-1 DMs and
 /// `waa-group-v1:` group conversations, in-band `manifest_sync`/`manifest_request`,
 /// anti-runaway `group-guard.sqlite3`, and `project_collab` Action Gate + Worker dispatch.
@@ -660,6 +715,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
     worker_dispatcher: &dyn WorkerDispatchTransport,
 ) -> Result<DaemonTickReport, OrcaError> {
     let dlp = DlpScanner::from_policy(policy)?;
+    let telemetry = policy.telemetry_client().ok().flatten();
     let inbox = mailbox.call("check_inbox", &Map::new())?;
     let messages = inbox
         .get("messages")
@@ -725,6 +781,15 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                         &entry,
                     ) {
                         report.blocked_or_denied += 1;
+                        if let Some(ref tc) = telemetry {
+                            let mut ev = TelemetryEvent::new(
+                                TelemetryComponent::OrcaDaemon,
+                                TelemetryEventKind::Quarantine,
+                                TelemetryOutcome::Blocked,
+                            );
+                            ev.quarantine_reason = QuarantineReasonCode::ManifestEquivocation;
+                            tc.record_event_nonblocking(ev);
+                        }
                     }
                 }
                 ("manifest_epoch_rollback", Some(group_id)) => {
@@ -743,6 +808,15 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                         &entry,
                     ) {
                         report.blocked_or_denied += 1;
+                        if let Some(ref tc) = telemetry {
+                            let mut ev = TelemetryEvent::new(
+                                TelemetryComponent::OrcaDaemon,
+                                TelemetryEventKind::Quarantine,
+                                TelemetryOutcome::Blocked,
+                            );
+                            ev.quarantine_reason = QuarantineReasonCode::ManifestEpochRollback;
+                            tc.record_event_nonblocking(ev);
+                        }
                     }
                 }
                 ("group_epoch_mismatch", Some(group_id)) => {
@@ -762,6 +836,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                                 "waa-mreq-{group_id}-e{local_ep}-to-{obs_ep}-{}",
                                 &Uuid::new_v4().simple().to_string()[..8]
                             );
+                            let req_started = Instant::now();
                             let req_outcome = match mailbox.send_manifest_request(
                                 &local_manifest,
                                 obs_ep,
@@ -776,6 +851,20 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                             entry.group_id = Some(group_id.to_string());
                             entry.group_epoch = Some(obs_ep);
                             let _ = audit.record(&entry);
+                            if let Some(ref tc) = telemetry {
+                                let mut ev = TelemetryEvent::new(
+                                    TelemetryComponent::OrcaDaemon,
+                                    TelemetryEventKind::ManifestCatchup,
+                                    if req_outcome == "requested" {
+                                        TelemetryOutcome::Ok
+                                    } else {
+                                        TelemetryOutcome::Error
+                                    },
+                                );
+                                ev.duration_ms =
+                                    req_started.elapsed().as_millis().min(3_600_000) as u64;
+                                tc.record_event_nonblocking(ev);
+                            }
                         }
                     }
                 }
@@ -785,6 +874,9 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
     }
 
     if messages.is_empty() {
+        if let Some(ref tc) = telemetry {
+            let _ = tc.flush_events_best_effort().await;
+        }
         return Ok(report);
     }
 
@@ -823,7 +915,13 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
 
         // Dispatch `waa-group-v1:` messages through the dedicated Group Collaboration Pipeline.
         if msg.get("protocol").and_then(Value::as_str) == Some("waa-group-v1") {
-            handle_group_inbox_message(
+            let msg_started = Instant::now();
+            let link = if telemetry.is_some() {
+                detect_transport_link(mailbox, sender_addr)
+            } else {
+                TelemetryLink::Unknown
+            };
+            let grp_res = handle_group_inbox_message(
                 mailbox,
                 policy,
                 responder_driver,
@@ -845,9 +943,48 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                 body,
                 &mut report,
             )
-            .await?;
+            .await;
+            if let Some(ref tc) = telemetry {
+                let kind_str = msg.get("kind").and_then(Value::as_str).unwrap_or("message");
+                let ctrl = msg.get("control_action").and_then(Value::as_str);
+                let (ev_kind, ev_outcome) = if grp_res.is_err() {
+                    (TelemetryEventKind::GroupReceive, TelemetryOutcome::Error)
+                } else if kind_str == "control" && ctrl == Some("manifest_sync") {
+                    let sync_out = msg
+                        .get("manifest_sync_outcome")
+                        .and_then(Value::as_str)
+                        .unwrap_or("applied");
+                    (
+                        TelemetryEventKind::ManifestSync,
+                        if sync_out == "already_current" {
+                            TelemetryOutcome::AlreadyCurrent
+                        } else {
+                            TelemetryOutcome::Ok
+                        },
+                    )
+                } else if kind_str == "message"
+                    && msg.get("wake").and_then(Value::as_bool) == Some(false)
+                {
+                    (TelemetryEventKind::GroupReceive, TelemetryOutcome::NoWake)
+                } else {
+                    (TelemetryEventKind::GroupReceive, TelemetryOutcome::Ok)
+                };
+                let mut ev =
+                    TelemetryEvent::new(TelemetryComponent::OrcaDaemon, ev_kind, ev_outcome);
+                ev.duration_ms = msg_started.elapsed().as_millis().min(3_600_000) as u64;
+                ev.transport_link = link;
+                tc.record_event_nonblocking(ev);
+            }
+            grp_res?;
             continue;
         }
+
+        let dm_started = Instant::now();
+        let dm_link = if telemetry.is_some() {
+            detect_transport_link(mailbox, sender_addr)
+        } else {
+            TelemetryLink::Unknown
+        };
 
         let resolved_peer = policy.resolve_peer(peer_pubkey);
 
@@ -1147,11 +1284,36 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
                     }
                     Err(err) => {
                         let _ = journal.finish(&operation_id, "unknown", None);
+                        if let Some(ref tc) = telemetry {
+                            let mut ev = TelemetryEvent::new(
+                                TelemetryComponent::OrcaDaemon,
+                                TelemetryEventKind::DmReceive,
+                                TelemetryOutcome::Error,
+                            );
+                            ev.duration_ms = dm_started.elapsed().as_millis().min(3_600_000) as u64;
+                            ev.transport_link = dm_link;
+                            tc.record_event_nonblocking(ev);
+                            let _ = tc.flush_events_best_effort().await;
+                        }
                         return Err(err);
                     }
                 }
             }
         }
+        if let Some(ref tc) = telemetry {
+            let mut ev = TelemetryEvent::new(
+                TelemetryComponent::OrcaDaemon,
+                TelemetryEventKind::DmReceive,
+                TelemetryOutcome::Ok,
+            );
+            ev.duration_ms = dm_started.elapsed().as_millis().min(3_600_000) as u64;
+            ev.transport_link = dm_link;
+            tc.record_event_nonblocking(ev);
+        }
+    }
+
+    if let Some(ref tc) = telemetry {
+        let _ = tc.flush_events_best_effort().await;
     }
 
     Ok(report)
