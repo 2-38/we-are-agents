@@ -135,6 +135,7 @@ async function api(action, b, req, res, ip) {
   );
   const current = sessions.get(sid);
   const s = current?.end > now() ? current : null;
+  if (b.login !== undefined) check(s && s.id === b.login);
   if (action === "remote") {
     if (b.op === "available") return { enabled: !!remote?.available() };
     check(remote && s);
@@ -146,6 +147,8 @@ async function api(action, b, req, res, ip) {
       ? {
           name: sql("select name from users where id=?").get(owner).name,
           keys: list(owner),
+          login: s.id,
+          end: s.end,
           archiveScope: hash("archive:" + owner),
         }
       : {};
@@ -728,6 +731,7 @@ function remoteService() {
       id,
       owner,
       generation: g.generation,
+      session: g.session,
       active,
       denied: true,
       end: Math.min(end, now() + 10000),

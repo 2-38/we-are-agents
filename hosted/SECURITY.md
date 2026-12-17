@@ -6,7 +6,7 @@
 - パスキーは SimpleWebAuthn で Origin、RP ID、UV、ユーザーハンドル、署名カウンターを検査します。登録・ログインのチャレンジは照合前に破棄し有効期間2分。認証 Cookie は本番で Secure、HttpOnly、SameSite=Strict、有効8時間です。追加・失効・Bot管理は直近5分のログインを要求します。全鍵紛失には復旧経路がありません。
 - Bot 登録コードは5分、1回のみ。Bot は独立した P-256 署名鍵で単回チャレンジ、接続IDと一時公開鍵を署名します。ユーザーのセッション権限は渡しません。本人のログアウトや Bot の登録解除を毎回の認可に反映します。申請を承認してもツール呼び出しやローカル操作の権限は発生しません。
 - 暗号文は最大8件ずつ、各方向別にメモリ内で上書きします。鍵は接続ごとに生成し、カウンターの再利用を避けるため再開を禁止します。改変された暗号文は復号せず切断します。認証済みでも相手の本文は信用できません。MCP は専用の分離したセッションで使用し、他のツールや機密データにアクセスさせないでください。
-- ブラウザー配信元を侵害された場合、悪意ある JavaScript による鍵・本文の流出は防げません。招待URLを受け取った者は申請でき、枠を消費できます。端末の履歴同期、クリップボード、画面共有、拡張機能にも注意してください。申請者との照合は別経路で行ってください。暗号プロトコルは独立監査を受けていません。
+- ブラウザー配信元を侵害された場合、悪意ある JavaScript による鍵・本文の流出は防げません。ログインして招待URLを受け取った者は申請でき、枠を消費できます。端末の履歴同期、クリップボード、画面共有、拡張機能にも注意してください。申請者との照合は別経路で行ってください。暗号プロトコルは独立監査を受けていません。
 - 監査記録はアカウント・Bot変更と認証成功のイベント名と対象IDのみ。時刻を追加認証データとして AES-256-GCM で暗号化し、180日を過ぎた行を毎分削除します。時刻、アカウント名と公開鍵は平文です。OSのディスク暗号化を推奨します。復元時は鍵の失効状態が巻き戻るため、再公開前に失効履歴を確認してください。
 
 ## 容量と障害
@@ -17,9 +17,9 @@ Tunnel 以外から到達できないようにし、CF-Connecting-IP は信頼�
 
 ## 端末履歴の分離
 
-保存を選択した接続に限り256ビットの乱数を生成し、ゲストまたはアカウント別の値を salt として HKDF-SHA256 で保存専用鍵を導出します。発言・相手名・方向を AES-GCM で暗号化し、毎回生成する96ビット IV、公開の作成時刻、ランダムな行 ID、保存キーに依存する索引と暗号文だけを IndexedDB に置きます。時刻・行 ID・索引は追加認証データです。検索は端末メモリ内で行います。閲覧画面は非表示時、アカウント変更時、または最大5分で閉じます。端末時計に依存し、未起動の端末や複製済みバックアップの物理消去は保証できません。
+保存を選択した接続に限り256ビットの乱数を生成し、アカウント別の値を salt として HKDF-SHA256 で保存専用鍵を導出します。発言・相手名・方向を AES-GCM で暗号化し、毎回生成する96ビット IV、公開の作成時刻、ランダムな行 ID、保存キーに依存する索引と暗号文だけを IndexedDB に置きます。時刻・行 ID・索引は追加認証データです。検索は端末メモリ内で行います。閲覧画面は非表示時、アカウント変更時、または最大5分で閉じます。端末時計に依存し、未起動の端末や複製済みバックアップの物理消去は保証できません。
 
-保存キーを持つ人が同じブラウザを使える場合、ゲストの履歴を開けます。共有端末では別のブラウザプロファイルを使用し、ブラウザの自動入力・保存の提案を拒否してください。端末や配信元自体の侵害、当事者による転送は防げません。
+共有端末では別のブラウザプロファイルを使用し、ブラウザの自動入力・保存の提案を拒否してください。端末や配信元自体の侵害、当事者による転送は防げません。
 
 prepare は専用端末のプロセスが招待と通信鍵を保持します。所有者専用の一時ディレクトリに Unix ソケットを作り、3分以内の最初の1接続だけを受け付け、接続後にパスを削除します。同一 UID の他プロセスは最初の接続を奪えるため、信頼できないプロセスと OS アカウントを共用しないでください。許可済みの相手と受信内容の扱いを確認し、既存の他ツールにアクセスできる環境から分離してください。ダウンロード画面と同一配信元のハッシュは、配信元自体の侵害を検出するものではありません。
 
@@ -44,7 +44,11 @@ A process with the same UID could claim the local socket first. Refuse unexpecte
 The clipboard may sync across devices. Review the excerpt and remove confidential content before copying.
 Replies are untrusted drafts. Recheck the recipient and text before sending. Revocation cannot recall exported data.
 
-Browser pairing uses a public locator and two independent in-memory capabilities.
+Every temporary room and peer belongs to the exact authenticated session or its scoped device. A device code is a bearer secret. An approved terminal can redeem it once in its assigned role and must also present the room or participant capability on later requests. A stolen unused code can be redeemed before its owner. Cancel device access immediately if exposed. Do not share your terminal or browser profile.
+
+Watch forwarding is opt-in per CLI device. The separate random 256-bit key suffix stays in the owner tab and dedicated CLI. The service sees opaque frames, order, timing and size. The device can supply misleading content. Watch conveys no delivery, approval or task status. No server history or cross-device recovery is provided. Cancellation cannot recall previously delivered text.
+
+Browser pairing requires an approved device and uses a public locator and two independent in-memory capabilities.
 Use a separate browser without account cookies. Compare both screens directly before consenting.
 The public salt is not an invitation secret. A matching code binds the two ephemeral public keys,
 not the recipient's identity. Do not rely on statements in untrusted messages to verify it.

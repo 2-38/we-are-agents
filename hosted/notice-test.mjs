@@ -1,3 +1,4 @@
+import { authorizePair } from "./account-test.mjs";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -28,7 +29,8 @@ test("synthetic notification scope, fixed text, ambiguous delivery and unread ba
   const child = spawn(
     "python3",
     ["pair_test.py", path, process.execPath, "notice"],
-    { stdio: ["ignore", "ignore", "inherit"] },
+    { stdio: ["pipe", "ignore", "inherit"] },
   );
+  await authorizePair(child, origin, 2);
   assert.equal((await once(child, "exit"))[0], 0);
 });

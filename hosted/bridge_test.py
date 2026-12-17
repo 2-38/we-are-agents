@@ -12,6 +12,7 @@ import tomllib
 
 
 def run():
+    device = sys.stdin.readline().strip()
     invite = sys.stdin.readline().strip()
     path = sys.argv[1]
     pid, fd = pty.fork()
@@ -34,6 +35,8 @@ def run():
 
     child = None
     try:
+        until("端末コード（非表示）: ")
+        os.write(fd, device.encode() + b"\n")
         until("非表示）: ")
         os.write(fd, invite.encode() + b"\n")
         until("claude --strict-mcp-config --mcp-config ")

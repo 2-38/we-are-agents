@@ -1,3 +1,4 @@
+import { authorizePair } from "./account-test.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
@@ -62,6 +63,7 @@ for (const vpn of [false, true])
         ],
         { stdio: ["pipe", "ignore", "inherit", "pipe"] },
       );
+      await authorizePair(child, origin, 1);
       const result = once(child, "exit");
       const browser = await chromium.launch({
         executablePath: process.env.CHROME,

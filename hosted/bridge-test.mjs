@@ -1,3 +1,4 @@
+import { authorizePair, register, issue } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
 import { chromium } from "playwright";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -56,6 +57,7 @@ export async function bridgeTest(browser, origin) {
     const path = dir + "/waa-session.mjs";
     writeFileSync(path, source, { mode: 0o600 });
     await page.goto(origin);
+    await register(page, true);
     await page.fill("#nickname", "動作確認用");
     await page.selectOption("#duration", "5");
     await page.click("#start");
@@ -65,6 +67,7 @@ export async function bridgeTest(browser, origin) {
     });
     const result = once(child, "exit");
     child.stdin.on("error", () => {});
+    child.stdin.write((await issue(page, "join")) + "\n");
     child.stdin.write((await page.inputValue("#link")) + "\n");
     await page.getByText("承認する").click();
     await page.fill("textarea", "ブラウザからの動作確認");
@@ -75,8 +78,9 @@ export async function bridgeTest(browser, origin) {
     await page.click("#end");
     await page.getByText("最初に戻る").waitFor();
     child = spawn("python3", ["pair_test.py", path, process.execPath], {
-      stdio: ["ignore", "ignore", "inherit"],
+      stdio: ["pipe", "ignore", "inherit"],
     });
+    await authorizePair(child, origin, 1);
     assert.equal((await once(child, "exit"))[0], 0);
   } finally {
     child?.kill();

@@ -11,6 +11,9 @@ def pair(profile, write, allow):
     host = Peer("host", profile=profile, write=write)
     guest = Peer("prepare")
     try:
+        for peer in (host,guest):
+            peer.read("端末コード（非表示）: ")
+            peer.type(input())
         host.read("相手に直接渡してください。\r\n")
         link = host.read("\r\n")
         guest.read("非表示）: ")

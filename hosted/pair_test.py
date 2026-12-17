@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 
+WATCH=len(sys.argv)>3 and sys.argv[3]=="watch"
 CHECK=len(sys.argv)>3 and sys.argv[3]=="check"
 VPN=len(sys.argv)>3 and sys.argv[3]=="vpn"
 MEDIA=VPN or (len(sys.argv)>3 and sys.argv[3]=="media")
@@ -131,6 +132,9 @@ def run(stub=None, invalid=False):
                 peer.type(sys.argv[4])
                 peer.read("VPN と入力: ")
                 peer.type("VPN")
+        for peer in (host,guest):
+            peer.read("端末コード（非表示）: ")
+            peer.type(input())
         host.read("相手に直接渡してください。\r\n")
         invite = host.read("\r\n")
         guest.read("非表示）: ")
@@ -220,7 +224,8 @@ def run(stub=None, invalid=False):
             assert not host.receive()["messages"] and not guest.receive()["messages"]
         for sender, receiver in [(host, guest), (guest, host)]:
             assert "error" in sender.send("拒否", "no")
-            assert "result" in sender.send("許可", "SEND")
+            text = ("質問です" if sender is host else "返答です") if WATCH else "許可"
+            assert "result" in sender.send(text, "SEND")
             if stub and receiver is host and not invalid:
                 assert "result" in sender.send("許可", "SEND")
                 host.read("通知結果は不明です。")
@@ -228,12 +233,16 @@ def run(stub=None, invalid=False):
             for _ in range(16):
                 messages = receiver.receive()["messages"]
                 if messages:
-                    assert [m["text"] for m in messages] == ["許可"] * (2 if stub and receiver is host and not invalid else 1)
+                    assert [m["text"] for m in messages] == [text] * (2 if stub and receiver is host and not invalid else 1)
                     break
                 time.sleep(0.5)
             else:
                 raise RuntimeError()
             assert not sender.receive()["messages"]
+        if WATCH:
+            os.write(3,b"ready\n")
+            assert input()=="finish"
+            return
         host.client.stdin.close()
         assert host.client.wait(timeout=8) == 0
         guest.client.wait(timeout=10)
@@ -244,7 +253,7 @@ def run(stub=None, invalid=False):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv)==3 or MEDIA or CHECK: run()
+        if len(sys.argv)==3 or MEDIA or CHECK or WATCH: run()
         if len(sys.argv)>3 and sys.argv[3]=="notice":
             with tempfile.TemporaryDirectory() as tmp:
                 stub=Path(tmp)/"synthetic"

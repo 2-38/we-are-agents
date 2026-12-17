@@ -1,0 +1,50 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+export async function register(page, setup = false) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "usb",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await page.waitForSelector("#entry");
+  assert.ok(await page.isHidden("#setup"));
+  await page.fill("#display", "動作確認用");
+  await page.click("#register");
+  await page.waitForSelector("#navigation");
+  if (setup) await page.click('nav a[href="#setup"]');
+}
+export async function issue(page, role, watch = false) {
+  const origin = new URL(page.url()).origin;
+  const r = await page.request.post(origin + "/api/device", {
+    headers: { Origin: origin },
+    data: { role, watch },
+  });
+  assert.ok(r.ok());
+  return (await r.json()).code;
+}
+export async function authorizePair(child, origin, count = 1) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  try {
+    const pages = await Promise.all(
+      ["create", "join"].map(async (role) => {
+        const p = await browser.newPage();
+        p.setDefaultTimeout(6000);
+        await p.goto(origin);
+        await register(p);
+        return { p, role };
+      }),
+    );
+    for (let i = 0; i < count; i++)
+      for (const { p, role } of pages)
+        child.stdin.write((await issue(p, role)) + "\n");
+  } finally {
+    await browser.close();
+  }
+}

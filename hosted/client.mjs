@@ -1737,8 +1737,7 @@ async function serve(
         continue;
       }
       if (name === "session_read") {
-        if (tool && linked && session.connected())
-          check(await session.authorized(false));
+        if (session.connected()) check(await session.authorized(false));
         data = session.read();
         if (tool) {
           data.write = data.write && process.env.WAA_TTY_SEND === "1";

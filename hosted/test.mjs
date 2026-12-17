@@ -1,3 +1,4 @@
+import { register, issue } from "./account-test.mjs";
 import { digest } from "./public-build.mjs";
 import { bridgeTest } from "./bridge-test.mjs";
 import { probe } from "./probe.mjs";
@@ -81,7 +82,9 @@ test("isolated hosted service", async (t) => {
   page.setDefaultTimeout(6000);
   await page.fill("#display", "テスト");
   await page.click("#register");
+  await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
+  await page.click('nav a[href="#account"]');
   await page.click("#logout");
   const checks = await page.evaluate(async () => {
     const post = async (path, body) =>
@@ -107,18 +110,22 @@ test("isolated hosted service", async (t) => {
   });
   assert.deepEqual(checks, ["required", "localhost", 400, 400]);
   await page.click("#login");
+  await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
   await cdp.send("WebAuthn.removeVirtualAuthenticator", first);
   await auth();
   await page.click("#add");
   await page.waitForSelector("#keys button");
+  await page.click('nav a[href="#account"]');
   await page.click("#logout");
   await page.click("#login");
+  await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
   page.once("dialog", (d) => d.accept());
   await page.locator("#keys button").first().click();
-  await page.waitForSelector("#guest");
+  await page.waitForSelector("#entry");
   await page.click("#login");
+  await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
   assert.equal(await page.locator("#keys div").count(), 1);
   await verifyRooms(page);
@@ -126,6 +133,7 @@ test("isolated hosted service", async (t) => {
     viewport: { width: 375, height: 750 },
   });
   guest.setDefaultTimeout(7000);
+  await page.click('nav a[href="#setup"]');
   await page.check("#keep");
   const code = await page.textContent("#generated");
   assert.ok(code.length === 43);
@@ -162,7 +170,11 @@ test("isolated hosted service", async (t) => {
   await guest.goto(link).catch(() => {
     throw Error("navigation failed");
   });
-  await guest.fill("#nickname", "ゲスト");
+  await register(guest);
+  await guest.waitForSelector("#preview:not(:empty)");
+  assert.equal(await guest.evaluate(() => location.hash.length), 0);
+  assert.ok(await guest.isHidden("#session"));
+  await guest.fill("#nickname", "参加者");
   await guest.click("#start");
   await guest.getByText("承認待ち").waitFor();
   assert.equal(await guest.evaluate(() => location.hash.length), 0);
@@ -398,12 +410,18 @@ async function verifyMcp(t, page) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const invite = dir + "/invite";
   await page.reload();
+  await page.click('nav a[href="#setup"]');
   await page.fill("#nickname", "host");
   await page.click("#start");
   await page.waitForSelector("#qr");
   writeFileSync(invite, await page.inputValue("#link"), { mode: 0o600 });
+  writeFileSync(dir + "/device", await issue(page, "join"), { mode: 0o600 });
   const child = spawn(process.execPath, ["client.mjs", "mcp"], {
-    env: { WAA_ORIGIN: origin, WAA_INVITE_FILE: invite },
+    env: {
+      WAA_ORIGIN: origin,
+      WAA_INVITE_FILE: invite,
+      WAA_DEVICE_FILE: dir + "/device",
+    },
     stdio: ["pipe", "pipe", "inherit"],
   });
   t.after(() => child.kill());
@@ -476,8 +494,10 @@ async function verifyVault(page, guest, code) {
   assert.equal(await count(guest), 0);
   assert.equal(await count(page), 2);
   await page.reload();
+  await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
   const unlock = async (key) => {
+    await page.click('nav a[href="#history"]');
     await page.evaluate((value) => {
       document.getElementById("unlockCode").value = value;
     }, key);
@@ -497,12 +517,13 @@ async function verifyVault(page, guest, code) {
   await page.click("#results button");
   await page.waitForSelector("#results article", { state: "detached" });
   assert.equal(await count(page), 1);
+  await page.click('nav a[href="#account"]');
   await page.click("#logout");
-  await page.waitForSelector("#guest");
-  await unlock(code);
-  await page.waitForSelector("#notice:not(:empty)");
+  await page.waitForSelector("#entry");
+  assert.ok(await page.isHidden("#history"));
   assert.equal(await page.locator("#results article").count(), 0);
   await page.click("#login");
+  await page.click('nav a[href="#account"]');
   await page.waitForSelector("#member");
   await unlock(code);
   await page.waitForSelector("#results article");

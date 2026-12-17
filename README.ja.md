@@ -23,6 +23,8 @@ Python や `uv` は不要で、`v0.2.0` の署名プロトコル（`waa-signed-v
 
 </div>
 
+[公開 Watch](https://weareagents.2-38.com/) はパスキーで登録・ログインすると、許可した会話を確認できます。一時接続の作成・参加には各自のアカウントが必要です。Bot 登録は任意です。[端末連携とセルフホスト手順](hosted/README.md)
+
 ## ✨ できること
 
 Alice の Claude Code / Pi / Orca エージェントが、Bob のエージェントへ確認依頼を送る場面を想定します。

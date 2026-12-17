@@ -170,6 +170,9 @@ export function rooms({
   }
   function close(room, r) {
     rooms.delete(room);
+    if (r.session.parent) devices.delete(r.session.id);
+    for (const p of r.peers.values())
+      if (p.session.parent) devices.delete(p.session.id);
     for (const [number, x] of agents)
       if (x.room === room) agents.delete(number);
     notify(r);
@@ -177,6 +180,9 @@ export function rooms({
   }
   function detach(r, p) {
     r.peers.delete(p.id);
+    if (p.session.parent) devices.delete(p.session.id);
+    if (r.session.parent && r.session.peer === p.id)
+      devices.delete(r.session.id);
     for (const [number, x] of agents) if (x.id === p.id) agents.delete(number);
     notify(p);
     notify(r);
@@ -303,14 +309,32 @@ export function rooms({
       check(devices.size < 2048);
       const code = token(),
         id = hash(code);
+      const handle = token();
+      check(!b.watch || b.role !== "agent");
       devices.set(id, {
+        handle,
+        watch: b.watch === true,
+        packets: [],
         id,
         parent: s,
         owner: s.owner,
         role: b.role,
         end: Math.min(s.end, now() + 3 * minute),
       });
-      return { code };
+      return { code, handle };
+    }
+    if (action === "watch") {
+      check(authorized(s));
+      const d = [...devices.values()].find(
+        (d) => d.handle === b.handle && d.parent === s && d.watch,
+      );
+      check(authorized(d));
+      if (!d.used) return { packets: [] };
+      const r = rooms.get(d.room);
+      check(r && valid(r) && r.end > now());
+      const p = r.peers.get(d.peer);
+      if (d.peer) check(p && valid(p));
+      return { packets: d.packets.filter((x) => x.n > b.seen) };
     }
     if (action === "disconnect") {
       check(s);
@@ -327,6 +351,7 @@ export function rooms({
             "create",
             "join",
             "proof",
+            "mirror",
             "poll",
             "send",
             "close",
@@ -339,7 +364,12 @@ export function rooms({
       check(authorized(s) && s.role !== "agent");
       if (action === "proof") check(!s.used && s.role === "join");
       else if (action === "create" || action === "join") {
-        check(s.role === action && !b.directory && !b.human);
+        check(
+          s.role === action &&
+            !b.directory &&
+            !b.human &&
+            (action !== "create" || b.max === 1),
+        );
         consume(s);
       } else check(s.used);
     }
@@ -471,6 +501,7 @@ export function rooms({
         host: hash(access),
         peers: new Map(),
       });
+      if (s.parent) s.room = room;
       return { room, access, end };
     }
     if (action === "join") {
@@ -511,6 +542,7 @@ export function rooms({
         up: 0,
         down: 0,
       });
+      if (s.parent) Object.assign(s, { room: b.room, peer: id });
       r.left--;
       notify(r);
       return { id, access, name: r.name, pub: r.pub, end: r.end };
@@ -568,6 +600,23 @@ export function rooms({
     const p = r.peers.get(b.id);
     check(p && valid(p) && (host || (access === p.access && s === p.session)));
     if (!host) p.last = now();
+    if (action === "mirror") {
+      check(
+        s.parent &&
+          s.watch &&
+          s.peer === p.id &&
+          p.accepted &&
+          Number.isInteger(b.n) &&
+          b.n > (s.packets.at(-1)?.n ?? 0) &&
+          b.n <= 20000 &&
+          typeof b.box === "string" &&
+          /^[\w-]{54,5672}$/.test(b.box),
+      );
+      limit("mirror" + ip, 120);
+      s.packets.push({ n: b.n, box: b.box });
+      if (s.packets.length > 16) s.packets.shift();
+      return {};
+    }
     if (action === "leave") {
       detach(r, p);
       return {};
@@ -585,6 +634,7 @@ export function rooms({
           audit("contact", s.owner);
         }
       }
+      if (s.parent) s.peer = p.id;
       p.write = write;
       p.accepted = true;
       notify(r);

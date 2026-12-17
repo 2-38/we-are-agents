@@ -34,6 +34,11 @@ async function store(mode, operation) {
   }
 }
 export async function expire() {
+  if (
+    indexedDB.databases &&
+    !(await indexedDB.databases()).some((db) => db.name === "waa-local-v1")
+  )
+    return;
   await store("readwrite", (rows) => {
     const old = rows
       .index("at")

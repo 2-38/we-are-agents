@@ -1,3 +1,4 @@
+import { register } from "./account-test.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -195,10 +196,12 @@ for (const cache of [false, true])
         b = await (await browser.newContext()).newPage();
       for (const page of [a, b]) page.setDefaultTimeout(8000);
       await a.goto(origin);
+      await register(a, true);
       await a.fill("#nickname", "A");
       await a.click("#start");
       await a.waitForSelector("#qr");
       await b.goto(await a.inputValue("#link"));
+      await register(b);
       await b.fill("#nickname", "B");
       await b.click("#start");
       await a.getByText("承認する", { exact: true }).click();

@@ -12,7 +12,7 @@ async function api(action, body = {}) {
   const r = await fetch("/api/" + action, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(action === "me" ? {} : { ...body, login }),
     keepalive: action === "remote" && body.op === "cancel",
     signal:
       action === "poll"
@@ -56,6 +56,7 @@ function lockHistory() {
   epoch++;
   clearTimeout(lockTimer);
   opened = null;
+  drawWatch();
   $("unlockCode").value = "";
   $("query").value = "";
   $("results").replaceChildren();
@@ -85,15 +86,12 @@ $("keep").onchange = () => {
   if (!$("keep").checked) return resetSaving();
   $("generated").textContent = newCode();
   $("saving").hidden = false;
-  $("scope").textContent =
-    scope && scope !== "guest"
-      ? "再閲覧にはこのアカウントと保存キーが必要です。"
-      : "ゲスト保存です。このブラウザで保存キーを持つ人が閲覧できます。";
+  $("scope").textContent = "再閲覧にはこのアカウントと保存キーが必要です。";
 };
 async function currentScope() {
   const me = await api("me");
-  if (me.name && !me.archiveScope) throw Error();
-  const id = me.archiveScope || "guest";
+  if (!me.archiveScope) throw Error();
+  const id = me.archiveScope;
   if (id !== scope) {
     await refresh();
     throw Error();
@@ -103,6 +101,7 @@ async function currentScope() {
 function showResults() {
   const current = opened;
   if (!current) return;
+  drawWatch();
   const query = $("query").value.toLocaleLowerCase();
   const results = $("results");
   results.replaceChildren();
@@ -169,7 +168,13 @@ $("unlock").onclick = run(async () => {
     ),
   );
 });
-function record(s, name, text, sent) {
+function record(s, p, text, sent) {
+  const row = s.peers.get(p.id),
+    name = p.name;
+  if (s !== session || !row) return;
+  row.items.push({ name, text, sent, at: Date.now() });
+  if (row.items.length > 500) row.items.shift();
+  drawWatch();
   if (!s.archive) return;
   s.archive.save({ name, text, sent }).catch(() => {
     $("retention").textContent =
@@ -178,7 +183,28 @@ function record(s, name, text, sent) {
 }
 async function refresh() {
   const me = await api("me");
-  const next = me.archiveScope || "guest";
+  const next = me.archiveScope;
+  if (login && login !== me.login) {
+    if (session) stop();
+    fragment = "";
+    mirrors.clear();
+    $("pasteInvite").value =
+      $("filter").value =
+      $("nickname").value =
+      $("botname").value =
+      $("display").value =
+        "";
+    $("preview").textContent = "";
+    $("human").checked = $("mirror").checked = false;
+    panel = panel === "account" ? "account" : "watch";
+  }
+  login = me.login;
+  clearTimeout(expiration);
+  if (login)
+    expiration = setTimeout(
+      () => location.replace("/"),
+      Math.max(0, me.end - Date.now()),
+    );
   if (scope !== next) {
     lockHistory();
     resetSaving();
@@ -189,7 +215,33 @@ async function refresh() {
     }
     scope = next;
   }
-  $("guest").hidden = !!me.name;
+  $("deviceCode").textContent = "";
+  if (joining && !fragment && !session) return location.replace("/");
+  if (joining && login && fragment && !session) {
+    const [room, secret, pinned] = fragment.split(".");
+    $("start").disabled = true;
+    try {
+      if (!inviteFormat.test(fragment)) throw Error();
+      const preview = await api("preview", {
+        room,
+        ticket: await ticketHash(secret),
+        pinned,
+        consent: memberLink,
+      });
+      $("preview").textContent =
+        me.name +
+        " として参加します。招待者（自己申告）　" +
+        preview.name +
+        "　期限 " +
+        new Date(preview.end).toLocaleString("ja-JP") +
+        "。申請後に照合コードを確認してください。";
+      $("start").disabled = false;
+    } catch {
+      $("preview").textContent =
+        "この招待は期限切れ、失効済み、または対象外です。";
+    }
+  }
+  navigate(panel);
   $("member").hidden = !me.name;
   $("who").textContent = me.name || "";
   $("keys").replaceChildren();
@@ -248,8 +300,14 @@ $("logout").onclick = run(async () => {
   await api("logout");
   await refresh();
 });
-run(refresh)();
-import { identity, channel, encode, ticketHash, pollState } from "./channel.js";
+import {
+  watchCipher,
+  identity,
+  channel,
+  encode,
+  ticketHash,
+  pollState,
+} from "./channel.js";
 function destinationHelp() {
   const value = $("destination").value;
   $("directoryInfo").textContent = !value
@@ -315,19 +373,193 @@ $("cancelpair").onclick = run(async () => {
 button($("bots").parentNode, "Bot一覧を更新", showBots);
 let fragment = location.hash.slice(1);
 history.replaceState(null, "", "/");
-const joining = !!fragment && !["setup", "account"].includes(fragment);
-$("endpoint").textContent = location.host;
-const memberLink = joining && fragment.endsWith(".member");
-$("required").hidden = !memberLink;
-if (joining) {
-  $("options").hidden = true;
-  $("start").textContent = "参加を申請する";
+const panels = ["watch", "devices", "setup", "account", "history", "session"];
+let joining = !!fragment && !panels.includes(fragment);
+let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
+  login,
+  expiration,
+  selected,
+  codeTimer;
+const mirrors = new Map();
+if (joining)
+  $("intro").textContent =
+    "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。";
+function navigate(target) {
+  panel =
+    target === "setup" && session
+      ? "session"
+      : target === "session" && !session
+        ? "watch"
+        : target;
+  $("entry").hidden = !!login;
+  $("navigation").hidden = !login;
+  $("activeLink").hidden = !session;
+  for (const id of panels) $(id).hidden = !login || id !== panel;
+  for (const a of $("navigation").querySelectorAll("a")) {
+    if (a.hash === "#" + panel) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  if (panel !== "watch") $("pasteInvite").value = "";
+  if (panel !== "devices") $("deviceCode").textContent = "";
+  drawWatch();
 }
+document.addEventListener("click", (e) => {
+  const a = e.target.closest('a[href^="#"]');
+  if (!a || !panels.includes(a.hash.slice(1))) return;
+  e.preventDefault();
+  navigate(a.hash.slice(1));
+  scrollTo(0, 0);
+});
+function drawWatch() {
+  const list = $("threads"),
+    feed = $("feed");
+  list.replaceChildren();
+  feed.replaceChildren();
+  if (!login || panel !== "watch") return;
+  const threads = [];
+  for (const [id, row] of session?.peers ?? [])
+    if (row.log)
+      threads.push({
+        id,
+        name: row.name,
+        items: row.items,
+        source: "一時接続",
+      });
+  for (const [id, items] of mirrors)
+    if (items.length)
+      threads.push({ id, name: items[0].name, items, source: "端末連携" });
+  if (opened) {
+    const groups = new Map();
+    for (const m of opened.messages) {
+      const id = "saved:" + m.name;
+      if (!groups.has(id))
+        groups.set(id, { id, name: m.name, items: [], source: "端末の履歴" });
+      groups.get(id).items.push(m);
+    }
+    threads.push(...groups.values());
+  }
+  $("empty").hidden = !!threads.length;
+  const q = $("filter").value.trim().toLocaleLowerCase();
+  const visible = threads
+    .map((t) => ({
+      ...t,
+      items: t.name.toLocaleLowerCase().includes(q)
+        ? t.items
+        : t.items.filter((x) => x.text.toLocaleLowerCase().includes(q)),
+    }))
+    .filter((t) => !q || t.items.length);
+  const current = visible.find((t) => t.id === selected) ?? visible[0];
+  for (const t of visible) {
+    const b = button(list, t.name + " · " + t.source, () => {
+      selected = t.id;
+      drawWatch();
+    });
+    if (current === t) b.setAttribute("aria-current", "true");
+  }
+  if (!current) {
+    if (threads.length) element(feed, "p", "該当する会話はありません。");
+    return;
+  }
+  element(feed, "h2", current.name);
+  element(
+    feed,
+    "p",
+    "参加者　自分・" + current.name + "　／　" + current.source,
+  );
+  for (const m of current.items) {
+    element(feed, "strong", m.sent ? "自分" : m.name);
+    element(feed, "time", new Date(m.at).toLocaleTimeString("ja-JP"));
+    element(feed, "p", m.text);
+  }
+  feed.scrollTop = feed.scrollHeight;
+}
+$("filter").oninput = drawWatch;
+async function follow(handle, cipher) {
+  const items = [];
+  mirrors.set(handle, items);
+  let seen = 0;
+  try {
+    while (mirrors.has(handle)) {
+      const { packets } = await api("watch", { handle, seen });
+      for (const packet of packets) {
+        items.push(await cipher.open(packet));
+        seen = packet.n;
+        if (items.length > 500) items.shift();
+      }
+      if (packets.length) drawWatch();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  } catch {
+    mirrors.delete(handle);
+    drawWatch();
+  }
+}
+$("role").onchange = () => {
+  $("watchOption").hidden = $("role").value === "agent";
+  $("mirror").checked = false;
+  $("deviceCode").textContent = "";
+};
+$("issue").onclick = run(async () => {
+  const role = $("role").value,
+    watch = role !== "agent" && $("mirror").checked;
+  const key = watch ? newCode() : null;
+  const current = login;
+  const { code, handle } = await api("device", { role, watch });
+  if (current !== login || panel !== "devices" || role !== $("role").value)
+    return;
+  if (watch) void follow(handle, await watchCipher(key));
+  $("deviceCode").textContent = code + (watch ? "." + key : "");
+  clearTimeout(codeTimer);
+  codeTimer = setTimeout(() => ($("deviceCode").textContent = ""), 180000);
+});
+$("disconnect").onclick = run(async () => {
+  await api("disconnect");
+  mirrors.clear();
+  $("deviceCode").textContent = "";
+  drawWatch();
+  $("notice").textContent = "全端末の連携を取り消しました。";
+});
+$("endpoint").textContent = location.host;
+let memberLink;
+$("inspect").onclick = run(async () => {
+  const value = $("pasteInvite").value.trim();
+  $("pasteInvite").value = "";
+  if (!login || session || !value.startsWith(location.origin + "/#"))
+    throw Error();
+  fragment = value.slice(location.origin.length + 2);
+  if (!inviteFormat.test(fragment)) {
+    fragment = "";
+    throw Error();
+  }
+  joining = true;
+  panel = "setup";
+  configureInvite();
+  await refresh();
+});
+const inviteFormat = /^[\w-]{43}\.[\w-]{43}\.B[\w-]{86}(?:\.member)?$/;
+function configureInvite() {
+  memberLink = joining && fragment.endsWith(".member");
+  $("required").hidden = !memberLink;
+  if (joining) {
+    $("options").hidden = true;
+    $("start").textContent = "参加を申請する";
+  }
+}
+configureInvite();
 let session;
+run(refresh)();
+addEventListener("pageshow", (e) => {
+  if (e.persisted) location.replace("/");
+});
+setInterval(async () => {
+  if (login && (await api("me").catch(() => ({}))).login !== login)
+    location.replace("/");
+}, 15000);
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
 function stop() {
   for (const row of session?.peers.values() ?? []) row.media?.close();
   session = null;
+  $("activeLink").hidden = true;
   lockHistory();
   resetSaving();
   fragment = "";
@@ -339,11 +571,14 @@ function stop() {
   $("waiting").textContent =
     "接続が終了しました。再接続には新しい招待が必要です。";
   $("end").textContent = "最初に戻る";
+  $("preview").textContent = "";
+  if (panel !== "session") navigate("watch");
 }
 $("start").onclick = run(async () => {
-  if (session) return;
+  if (!login || session || (joining && !inviteFormat.test(fragment))) return;
   $("start").disabled = true;
   try {
+    const currentLogin = login;
     const saving = $("keep").checked;
     if (saving && !$("recorded").checked) {
       $("notice").textContent =
@@ -403,6 +638,7 @@ $("start").onclick = run(async () => {
       qr.make();
       $("qr").src = qr.createDataURL(4);
     }
+    if (login !== currentLogin) return location.replace("/");
     resetSaving();
     $("retention").textContent = archive
       ? "端末に暗号化保存中。終了後も最大180日間、保存キーで閲覧できます。"
@@ -418,8 +654,8 @@ $("start").onclick = run(async () => {
       seen: {},
       peers: new Map(),
     };
-    $("setup").hidden = true;
-    $("session").hidden = false;
+    fragment = "";
+    navigate("session");
     if (destination)
       $("session").querySelector("small").textContent = "継続利用・今回の接続";
     $("until").textContent =
@@ -791,7 +1027,7 @@ function handoff(s, p, row, text) {
           await current();
           if (!reply.isConnected || value !== reply.value) return;
           await row.send(value);
-          record(s, p.name, value, true);
+          record(s, p, value, true);
           element(row.log, "p", value).className = "mine";
           panel.replaceChildren();
         } finally {
@@ -827,7 +1063,7 @@ async function render(s, p) {
           ? "（本人 " + p.human.slice(0, 10) + "）"
           : p.bot
             ? "（登録Bot " + p.bot.slice(0, 10) + "）"
-            : "（ゲスト）"),
+            : "（一時接続）"),
     );
     element(card, "div", "会話の照合コード　" + link.code);
     const controls = element(card, "div", joining ? "承認待ち" : "");
@@ -859,7 +1095,7 @@ async function render(s, p) {
       chain = next.catch(() => {});
       return next;
     };
-    row = { card, link, controls, send };
+    row = { card, link, controls, send, name: p.name, items: [] };
     s.peers.set(p.id, row);
   }
   if (!p.accepted) return;
@@ -878,6 +1114,7 @@ async function render(s, p) {
         "ファイル転送には双方の対応版と双方向の承認が必要です。",
       );
     row.log = element(row.card, "div");
+    drawWatch();
     row.log.setAttribute("role", "log");
     row.handoff = element(row.card, "div");
     row.handoff.className = "handoff";
@@ -893,7 +1130,7 @@ async function render(s, p) {
         input.disabled = true;
         try {
           await row.send(text);
-          record(s, p.name, text, true);
+          record(s, p, text, true);
           element(row.log, "p", text).className = "mine";
           input.value = "";
           row.log.scrollTop = row.log.scrollHeight;
@@ -912,7 +1149,7 @@ async function render(s, p) {
       row.media?.receive(JSON.parse(text));
       continue;
     }
-    record(s, p.name, text, false);
+    record(s, p, text, false);
     element(row.log, "p", text);
     button(row.log, "この1件を別アプリへ", () => {
       if (row.handoff.childElementCount) {
@@ -957,6 +1194,7 @@ async function poll(s) {
         row.media?.close();
         row.card.remove();
         s.peers.delete(id);
+        drawWatch();
       }
     for (const p of peers) {
       try {

@@ -351,3 +351,44 @@ article .handoff, article .handoff div {max-height:none;overflow:visible}
   display: block;
   margin-bottom: 12px;
 }
+body:has(#watch){background:white;color:#18181b;font:15px/1.6 system-ui,sans-serif}
+body:has(#watch) header:before {display:none}
+header:has(svg){max-width:1200px;font-size:18px;border-bottom:1px solid #e9e9ec}
+header svg{width:32px;vertical-align:middle}
+header:has(svg) span{color:#6b6b74;font-weight:500;margin-left:10px}
+#navigation {display:flex;flex-wrap:wrap;gap:6px}
+#navigation a,#empty>a{font-size:14px;display:inline-block;color:#18181b;padding:7px 10px;border-radius:8px;background:#f5f5f6;text-decoration:none}
+#navigation a[aria-current],#empty>a:first-of-type{background:#18181b;color:white}
+#empty>a{margin:4px}
+main:has(#watch) section{border:0;border-radius:0}
+main:has(#watch) button:not(.sub){background:#18181b}
+main:has(#watch) .sub{background:#f0f0f2;color:#18181b}
+main:has(#watch) input,main:has(#watch) select{border:1px solid #dedee2;border-radius:9px}
+main:has(#watch) p{color:#52525b}
+#entry{max-width:440px;margin:3vh auto;text-align:center}
+#entry h1{font-size:27px}
+#entry h2{font-size:17px;margin-top:26px;border-top:1px solid #e9e9ec;padding-top:20px}
+#entry svg{width:62px}
+#entry button{width:100%;margin:6px 0}
+#entry label{display:block;text-align:left}
+main:has(#watch:not([hidden])){max-width:1200px}
+#watch{display:grid;grid-template-columns:280px minmax(0,1fr);padding:0;border-bottom:1px solid #e9e9ec;min-height:60vh}
+#watch aside{padding:10px 18px 12px 0;border-right:1px solid #e9e9ec}
+#watch h2{font-size:18px}
+#threads button{text-align:left;width:100%;background:white;color:#18181b;margin:2px 0;overflow-wrap:anywhere}
+#threads button[aria-current]{background:#eeeffe;color:#2a32e2}
+#reading{padding:18px 28px;min-width:0}
+#empty{max-width:480px;margin:10vh auto;text-align:center}
+#feed{max-height:65vh;overflow:auto}
+#feed p{white-space:pre-wrap;color:#18181b;margin:4px 0 19px}
+#feed strong{font-size:14px}
+#feed time{font-size:12px;color:#6b6b74}
+#deviceCode{display:block;overflow-wrap:anywhere;user-select:all;font-family:monospace}
+@media(max-width:680px){
+#watch{display:block}
+#watch aside{border-right:0;border-bottom:1px solid #e9e9ec;padding:0 0 10px}
+#reading{padding:16px 0}
+#empty{margin:4vh auto}
+#entry{padding:8px}
+#navigation a{font-size:13px;padding:5px 7px}
+}

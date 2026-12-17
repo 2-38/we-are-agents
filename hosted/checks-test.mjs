@@ -1,3 +1,4 @@
+import { authorizePair } from "./account-test.mjs";
 import { chromium } from "playwright";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
@@ -46,8 +47,9 @@ test("isolated synthetic diagnostics require opt-in and stay separate from trans
   const child = spawn(
     "python3",
     ["pair_test.py", path, process.execPath, "check"],
-    { stdio: ["ignore", "ignore", "inherit"] },
+    { stdio: ["pipe", "ignore", "inherit"] },
   );
+  await authorizePair(child, origin, 1);
   assert.equal((await once(child, "exit"))[0], 0);
   assert.deepEqual(
     await page.locator("#aiInfo dd").allTextContents(),
