@@ -49,3 +49,23 @@ Use a separate browser without account cookies. Compare both screens directly be
 The public salt is not an invitation secret. A matching code binds the two ephemeral public keys,
 not the recipient's identity. Do not rely on statements in untrusted messages to verify it.
 The service can observe timing and ciphertext sizes. It cannot erase copies already received.
+
+Remote MCP is off by default. Keep it disabled pending independent review and explicit deployment approval.
+The opt-in path trusts the service and the external provider with the chosen plaintext and draft.
+The origin must terminate over HTTPS, preserve Host, Origin and Authorization, disable caching and
+exclude OAuth query strings, authorization headers, cookies and all bodies from access and error logs.
+Protect process memory and crash dumps. No key, invitation or message is part of a connector URL.
+The standard callback carries state, issuer and a short single-use authorization code.
+
+The implementation uses Node crypto, URLSearchParams and opaque random credentials. It is a narrow
+authorization-code implementation, not a general-purpose OAuth server. No arbitrary client metadata
+fetching, registration, token passthrough, refresh, offline access, private_key_jwt or shared app secrets.
+The two public client IDs and callbacks are pinned. Clients that require other IDs or auth methods,
+embedded browsers without the same cookies, and clients that omit the exact resource may fail.
+Poppy account linking stays off. Only /.well-known/oauth-protected-resource/mcp describes the /mcp audience.
+The issuer is the canonical origin. A SameSite Strict HTTP-only cookie and a separate per-page capability
+bind the selected conversation to the browser. A one-time consent nonce and S256 bind the code exchange.
+A pending grant lasts up to five minutes, a code 45 seconds, a bearer at most three minutes.
+The service holds at most 128 grants, prunes invalid grants every two seconds, checks the live peer on
+each use and consumes the body and draft on delivery. Cleartext is never written to SQLite or audit logs.
+Cancellation cannot recall a response already in flight. Use one pending grant per browser.

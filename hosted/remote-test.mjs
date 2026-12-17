@@ -1,0 +1,315 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+
+import { setTimeout as wait } from "node:timers/promises";
+import { randomBytes, createHash } from "node:crypto";
+import { chromium } from "playwright";
+const origin = "http://localhost:18476",
+  resource = origin + "/mcp";
+const metadata = "/.well-known/oauth-protected-resource/mcp";
+const token = () => randomBytes(32).toString("base64url");
+const clients = [
+  [
+    "Claude",
+    "https://claude.ai/oauth/mcp-oauth-client-metadata",
+    "https://claude.ai/api/mcp/auth_callback",
+  ],
+  [
+    "ChatGPT",
+    "https://chatgpt.com/oauth/client.json",
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+  ],
+];
+test(
+  "isolated OAuth grants never acquire send or account permissions",
+  { timeout: 90000 },
+  async (t) => {
+    const clock =
+      "const now=Date.now;let shift=0;process.on('message',ms=>{shift+=ms;process.send(true)});Date.now=()=>now()+shift";
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(clock),
+        "server.mjs",
+      ],
+      {
+        env: { WAA_TEST: "1", WAA_REMOTE_MCP: "1" },
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      },
+    );
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(async () => {
+      child.kill();
+      await browser.close();
+    });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.on("data", (b) => (output += b));
+    for (let i = 0; i < 100; i++) {
+      if (child.exitCode !== null) throw Error();
+      if (await fetch(origin).catch(() => null)) break;
+      await wait(80);
+    }
+    const get = (path) => fetch(origin + path);
+    assert.equal(
+      (await get("/.well-known/oauth-protected-resource")).status,
+      404,
+    );
+    assert.equal((await (await get(metadata)).json()).resource, resource);
+    assert.equal(
+      (await (await get("/.well-known/poppy.json")).json()).auth.disabled,
+      true,
+    );
+    assert.equal(
+      (await (await get("/.well-known/oauth-authorization-server")).json())
+        .registration_endpoint,
+      undefined,
+    );
+    const a = await browser.newPage(),
+      b = await (await browser.newContext()).newPage();
+    for (const page of [a, b]) page.setDefaultTimeout(8000);
+    await a.goto(origin);
+    await a.fill("#nickname", "A");
+    await a.click("#start");
+    await a.waitForSelector("#qr");
+    await b.goto(await a.inputValue("#link"));
+    await b.fill("#nickname", "B");
+    await b.click("#start");
+    await a.getByText("承認する", { exact: true }).click();
+    const message = "合成の質問",
+      draft = "合成の下書き";
+    await a.fill("textarea", message);
+    await a.getByText("送信", { exact: true }).click();
+    await b.getByText(message, { exact: true }).waitFor();
+    const request = (path, body, headers) =>
+      fetch(origin + path, { method: "POST", body, headers });
+    const exchange = (q) => request("/oauth/token", new URLSearchParams(q), {});
+    const modern = "2026-07-28",
+      legacy = "2025-11-25";
+    async function grant([name, client_id, redirect_uri], mode) {
+      await b.getByText("この1件を別アプリへ").click();
+      await b.getByText(name + " と連携を始める").click();
+      await b.getByText(/まだ本文は共有されていません/).waitFor();
+      const verifier = token(),
+        state = token(),
+        challenge = createHash("sha256").update(verifier).digest("base64url");
+      const q = {
+        client_id,
+        redirect_uri,
+        response_type: "code",
+        state,
+        resource,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      };
+      const path = (args) =>
+        "/oauth/authorize?" + new URLSearchParams({ ...q, ...args });
+      if (mode === "deny")
+        for (const bad of [
+          { redirect_uri: redirect_uri + "/" },
+          { resource: origin },
+          { code_challenge_method: "plain" },
+          { client_id: "https://invalid.example/" },
+        ])
+          assert.equal((await get(path(bad))).status, 400);
+      const unrelated = await browser.newPage();
+      await unrelated.goto(origin + path({}));
+      await unrelated.getByText(/最初から/).waitFor({ timeout: 5000 });
+      await unrelated.close();
+      const popup = await b.context().newPage();
+      popup.setDefaultTimeout(6000);
+      let result;
+      await popup.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin === origin) return route.continue();
+        if (url.origin + url.pathname === redirect_uri)
+          result = url.searchParams;
+        return route.fulfill({ status: 200, body: "isolated callback" });
+      });
+      await popup.goto(origin + path({}));
+      await popup
+        .getByText(mode === "deny" ? "取り消す" : "この連携を許可", {
+          exact: true,
+        })
+        .click();
+      for (let i = 0; i < 80 && !result; i++) await wait(50);
+      assert.ok(result?.get("state") === state && result.get("iss") === origin);
+      await popup.close();
+      if (mode === "deny") {
+        assert.equal(result.get("error"), "access_denied");
+        await b.getByText(/連携終了/).waitFor();
+        await b.getByText("手渡しを終了").click();
+        return;
+      }
+      const data = {
+        client_id,
+        redirect_uri,
+        resource,
+        code: result.get("code"),
+        grant_type: "authorization_code",
+        code_verifier: verifier,
+      };
+      if (mode === "expire") {
+        await new Promise((resolve) => {
+          child.once("message", resolve);
+          child.send(46000);
+        });
+        assert.equal((await exchange(data)).status, 400);
+        await b.getByText("連携を取り消す").click();
+        await b.getByText("手渡しを終了").click();
+        await wait(100);
+        return;
+      }
+      for (const bad of [
+        { code_verifier: token() },
+        { client_id: clients[1][1] + "bad" },
+        { resource: origin },
+        { redirect_uri: redirect_uri + "/" },
+      ])
+        assert.equal((await exchange({ ...data, ...bad })).status, 400);
+      const r = await exchange(data);
+      assert.equal(r.status, 200);
+      const bearer = await r.json();
+      assert.ok(!bearer.refresh_token && bearer.expires_in <= 180);
+      assert.equal((await exchange(data)).status, 400);
+      const rpc = async (
+        method,
+        params = {},
+        headers = {},
+        version = modern,
+      ) => {
+        const modernRequest = version !== legacy;
+        const p = modernRequest
+          ? {
+              ...params,
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+              },
+            }
+          : params;
+        const h = {
+          "Content-Type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: "Bearer " + bearer.access_token,
+          "MCP-Protocol-Version": version,
+          ...(modernRequest
+            ? {
+                "Mcp-Method": method,
+                ...(params.name ? { "Mcp-Name": params.name } : {}),
+              }
+            : {}),
+          ...headers,
+        };
+        return request(
+          "/mcp",
+          JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: p }),
+          h,
+        );
+      };
+      const read = { name: "excerpt_read" },
+        write = { name: "reply_draft", arguments: { text: draft } };
+      const unauth = await rpc("tools/list", {}, { authorization: "" });
+      assert.ok(
+        unauth.status === 401 &&
+          unauth.headers.get("www-authenticate").includes(origin + metadata),
+      );
+      assert.equal(
+        (await rpc("tools/list", {}, { Origin: "https://invalid.example" }))
+          .status,
+        403,
+      );
+      for (const headers of [
+        { "Mcp-Method": "ping" },
+        { "Mcp-Name": "reply_draft" },
+        { "MCP-Protocol-Version": legacy },
+      ])
+        assert.equal(
+          (await (await rpc("tools/call", read, headers)).json()).error.code,
+          -32020,
+        );
+      assert.equal(
+        (await (await rpc("tools/list", {}, {}, "1900-01-01")).json()).error
+          .code,
+        -32022,
+      );
+      assert.equal(
+        (await (await rpc("server/discover")).json()).result.ttlMs,
+        0,
+      );
+      const list = (await (await rpc("tools/list")).json()).result;
+      assert.deepEqual(
+        list.tools.map((x) => x.name),
+        ["excerpt_read", "reply_draft"],
+      );
+      assert.equal(list.cacheScope, "private");
+      assert.equal((await rpc("tools/call", read)).status, 400);
+      assert.equal((await rpc("tools/call", write)).status, 400);
+      await b.getByText(/平文で扱うことに同意/).click();
+      await b.getByText("外部 AI の読み取り待ち").waitFor();
+      if (mode === "cancel") {
+        await b.getByText("連携を取り消す").click();
+        await b.getByText("手渡しを終了").click();
+        await wait(100);
+        assert.equal((await rpc("tools/call", read)).status, 401);
+        return;
+      }
+      if (mode === "end") {
+        await a.click("#end");
+        await b.locator(".handoff").waitFor({ state: "detached" });
+        assert.equal((await rpc("tools/call", read)).status, 401);
+        return;
+      }
+      assert.equal(
+        (await rpc("initialize", { protocolVersion: legacy }, {}, legacy))
+          .status,
+        200,
+      );
+      const calls = await Promise.all([
+        rpc("tools/call", read),
+        rpc("tools/call", read, {}, legacy),
+      ]);
+      assert.deepEqual(calls.map((x) => x.status).sort(), [200, 400]);
+      assert.ok((await calls.find((x) => x.ok).text()).includes(message));
+      assert.equal(
+        (await rpc("tools/call", { name: "session_send" })).status,
+        400,
+      );
+      assert.equal((await rpc("tools/call", write)).status, 200);
+      assert.equal((await rpc("tools/call", write)).status, 401);
+      await b.waitForFunction(() =>
+        [...document.querySelectorAll("textarea")].some(
+          (x) => x.value === "合成の下書き",
+        ),
+      );
+      await b.getByText("返信を確認").click();
+      assert.equal(await a.getByText(draft, { exact: true }).count(), 0);
+      await b.getByText("この内容を送信").click();
+      await a.getByText(draft, { exact: true }).waitFor();
+      for (const secret of [
+        data.code,
+        bearer.access_token,
+        verifier,
+        state,
+        message,
+        draft,
+      ])
+        assert.ok(!output.includes(secret));
+    }
+    try {
+      await grant(clients[0], "deny");
+      await grant(clients[1], "expire");
+      await grant(clients[1], "cancel");
+      await grant(clients[0], "ok");
+      await grant(clients[1], "end");
+    } catch (error) {
+      // Do not include authorization request URLs in Playwright diagnostics.
+      const line = error.stack?.match(/remote-test[.]mjs:(\d+):/)?.[1];
+      throw Error("Isolated authorization test failed at line " + line);
+    }
+  },
+);

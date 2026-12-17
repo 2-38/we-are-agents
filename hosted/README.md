@@ -260,3 +260,25 @@ For independent testing in an empty temporary profile use MCP Inspector CLI v2 w
 and arguments, and `--method tools/list`. Verify only the selected tools appear. Repeat
 with `--method tools/call --tool-name session_read` and approve LINK at the owner terminal.
 Use only synthetic text. Start a fresh session for each consuming call test.
+
+### 試験用リモート MCP（既定で無効）
+
+運用者の審査前には公開しないでください。隔離した試験用の単一プロセスだけで
+`WAA_REMOTE_MCP=1` を指定します。通常の接続・添付・Poppy とは別の権限です。
+対象は ChatGPT と Claude の Web 版に限ります。実サービスとの接続は未確認です。
+
+1. WAA の同じブラウザで、承認済みの双方向の会話から「この1件を別アプリへ」を開きます。
+   秘密を除いた連続した抜粋を残し、対象のサービスを選びます。
+2. そのサービスの専用環境から同じブラウザで固定の HTTPS 接続先 `/mcp` の認可を開始します。
+   自分で始めた認可画面でサービス名・権限を確認してください。これだけでは本文は渡りません。
+3. WAA に戻り相手と抜粋を確認します。共有すると WAA サーバーと外部 AI が抜粋と返信案を平文で扱います。
+   外部で保存・課金される場合があります。承諾する場合に限り共有を押してください。
+4. 読み取りは excerpt_read、返信案は reply_draft で各1回です。相手への送信は本人が宛先と内容を
+   再確認します。取消・切断・期限後は連携を最初からやり直してください。受領済みのコピーは回収できません。
+
+`node --test remote-test.mjs` は仮のコールバックで両社を模擬し、実際のログインを行いません。
+[ChatGPT の認可仕様](https://developers.openai.com/plugins/build/auth) と
+[Claude の接続条件](https://support.claude.com/en/articles/11175166) を参照。
+型式は [MCP の認可仕様](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) と
+[Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+のうち固定クライアント・同期 JSON 応答に限定します。

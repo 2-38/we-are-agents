@@ -1075,13 +1075,13 @@ export const profiles = {
   ],
   "chatgpt-web": [
     "ChatGPT（Web）",
-    "リモート接続は未提供です。ローカルの設定やアドレスは登録しません。",
+    "実アプリ未確認。リモート連携は既定で無効です。ローカルの設定やアドレスは登録しません。",
     "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",
     "manual",
   ],
   "claude-web": [
     "Claude（Web）",
-    "リモート接続は未提供です。デスクトップ版のローカル設定は使えません。",
+    "実アプリ未確認。リモート連携は既定で無効です。デスクトップ版のローカル設定は使えません。",
     "https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp",
     "manual",
   ],
@@ -1450,4 +1450,53 @@ export function complete(method, result, serverInfo) {
     ...cache,
     _meta: { "io.modelcontextprotocol/serverInfo": serverInfo },
   };
+}
+
+if (typeof document !== "undefined" && document.getElementById("authorize")) {
+  const panel = document.getElementById("authorize"),
+    query = location.search;
+  history.replaceState(null, "", "/oauth/authorize");
+  const status = document.createElement("p");
+  panel.append(status);
+  const post = async (data) => {
+    const r = await fetch("/api/remote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    if (!r.ok) throw Error();
+    return r.json();
+  };
+  const fail = () =>
+    (status.textContent =
+      "同じブラウザで WAA の抜粋を選び、接続を最初からやり直してください。");
+  post({ op: "match", query })
+    .then(({ nonce }) => {
+      for (const [op, label] of [
+        ["deny", "取り消す"],
+        ["approve", "この連携を許可"],
+      ]) {
+        const button = document.createElement("button");
+        button.textContent = label;
+        panel.append(button);
+        button.onclick = async () => {
+          for (const b of panel.querySelectorAll("button")) b.disabled = true;
+          try {
+            const { redirect } = await post({ op, nonce });
+            const url = new URL(redirect);
+            if (
+              ![
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+                "https://claude.ai/api/mcp/auth_callback",
+              ].includes(url.origin + url.pathname)
+            )
+              throw Error();
+            location.replace(redirect);
+          } catch {
+            fail();
+          }
+        };
+      }
+    })
+    .catch(fail);
 }
