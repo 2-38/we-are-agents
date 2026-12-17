@@ -199,12 +199,16 @@ pub(super) async fn receive<R: ReasonTransport>(
         }
     };
 
+    let group_entry = |event: &str, outcome: &str, content: &str| {
+        let mut entry = AuditEntry::new(event, outcome).with_body_hash(content);
+        entry.group_id = Some(group_id.to_string());
+        entry.thread_id = Some(thread_id.to_string());
+        entry
+    };
+
     match gate_decision {
         ActionGateDecision::NoAction { .. } => {
-            let mut entry =
-                AuditEntry::new("group_triage_no_action", "no_action").with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
+            let mut entry = group_entry("group_triage_no_action", "no_action", body);
             entry.turn_seq = Some(turn_seq);
             entry.sender_role = Some(sender_role.to_string());
             entry.peer_pubkey = Some(peer_pubkey.to_string());
@@ -253,10 +257,7 @@ pub(super) async fn receive<R: ReasonTransport>(
             };
             escalate(escalator, &esc, journal, operation_id).await?;
 
-            let mut entry = AuditEntry::new("group_action_gate_blocked", "escalated_needs_owner")
-                .with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
+            let mut entry = group_entry("group_action_gate_blocked", "escalated_needs_owner", body);
             entry.turn_seq = Some(turn_seq);
             entry.sender_role = Some(sender_role.to_string());
             entry.peer_pubkey = Some(peer_pubkey.to_string());
@@ -296,10 +297,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                     latency_ms,
                     ..
                 } => {
-                    let mut entry = AuditEntry::new("group_outbound_blocked", "blocked")
-                        .with_body_hash(&draft_reply);
-                    entry.group_id = Some(group_id.to_string());
-                    entry.thread_id = Some(thread_id.to_string());
+                    let mut entry = group_entry("group_outbound_blocked", "blocked", &draft_reply);
                     entry.peer_pubkey = Some(peer_pubkey.to_string());
                     entry.verdict = Some("BLOCK".to_string());
                     entry.rule_refs = violated_rules;
@@ -368,10 +366,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                     mailbox.address_snapshot().unwrap_or_default(),
                     &pc.bot_name,
                 ))?;
-                let mut entry = AuditEntry::new("group_outbound_auto_sent", "sent")
-                    .with_body_hash(&draft_reply);
-                entry.group_id = Some(group_id.to_string());
-                entry.thread_id = Some(thread_id.to_string());
+                let mut entry = group_entry("group_outbound_auto_sent", "sent", &draft_reply);
                 entry.turn_seq = Some(next_seq);
                 entry.auto_round = Some(auto_rounds);
                 entry.verdict = Some(verdict.as_str().to_string());
@@ -420,10 +415,8 @@ pub(super) async fn receive<R: ReasonTransport>(
                 judge_reason_ja: reason_ja,
             };
             escalate(escalator, &esc, journal, operation_id).await?;
-            let mut entry = AuditEntry::new("group_outbound_pending_approval", "escalated")
-                .with_body_hash(&draft_reply);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
+            let mut entry =
+                group_entry("group_outbound_pending_approval", "escalated", &draft_reply);
             entry.approval_id = Some(record.approval_id.clone());
             entry.verdict = Some(verdict.as_str().to_string());
             entry.confidence = Some(confidence.as_str().to_string());
@@ -454,13 +447,11 @@ pub(super) async fn receive<R: ReasonTransport>(
                 &sanitized_task_brief,
                 &safe_summary,
             ) {
-                let mut entry = AuditEntry::new(
+                let mut entry = group_entry(
                     "group_worker_blocked_manifest_changed",
                     "blocked_sender_revoked_or_paused",
-                )
-                .with_body_hash(body);
-                entry.group_id = Some(group_id.to_string());
-                entry.thread_id = Some(thread_id.to_string());
+                    body,
+                );
                 entry.peer_pubkey = Some(peer_pubkey.to_string());
                 let _ = audit.record(&entry);
                 accept(journal, json!({"outcome": "blocked_manifest_changed"}));
@@ -498,10 +489,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                         ),
                     };
                     escalate(escalator, &esc, journal, operation_id).await?;
-                    let mut entry = AuditEntry::new("group_worker_rate_limited", "escalated")
-                        .with_body_hash(body);
-                    entry.group_id = Some(group_id.to_string());
-                    entry.thread_id = Some(thread_id.to_string());
+                    let mut entry = group_entry("group_worker_rate_limited", "escalated", body);
                     entry.guard_event = Some(reason);
                     let _ = audit.record(&entry);
                     accept(journal, json!({"outcome": "worker_rate_limited"}));
@@ -561,10 +549,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                 return Err(err);
             }
 
-            let mut entry =
-                AuditEntry::new("group_worker_dispatched", "dispatched").with_body_hash(body);
-            entry.group_id = Some(group_id.to_string());
-            entry.thread_id = Some(thread_id.to_string());
+            let mut entry = group_entry("group_worker_dispatched", "dispatched", body);
             entry.turn_seq = Some(turn_seq);
             entry.auto_round = Some(auto_rounds);
             entry.sender_role = Some(sender_role.to_string());
