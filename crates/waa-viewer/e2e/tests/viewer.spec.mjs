@@ -180,6 +180,30 @@ test("speaks English and keeps the choice in the URL", async ({ browser }) => {
 test.describe("mobile", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
+  test("swipes once and discards cancelled touches", async ({ page }) => {
+    await login(page);
+    const app = page.locator("#app");
+    const touch = (type, x) => page.locator("#flow .msg").first().evaluate((target, [type, x]) => {
+      const point = new Touch({ identifier: 1, target, clientX: x, clientY: 100 });
+      target.dispatchEvent(new TouchEvent(type, {
+        bubbles: true, touches: type === "touchstart" ? [point] : [], changedTouches: [point],
+      }));
+    }, [type, x]);
+    await touch("touchstart", 20);
+    await touch("touchcancel", 20);
+    await touch("touchend", 170);
+    await expect(app).not.toHaveClass(/\bopen\b/);
+    await touch("touchstart", 20);
+    await touch("touchend", 170);
+    await expect(app).toHaveClass(/\bopen\b/);
+    await touch("touchstart", 200);
+    await touch("touchend", 40);
+    await expect(app).not.toHaveClass(/\bopen\b/);
+    await page.locator("#drawer").tap();
+    await touch("touchend", 40);
+    await expect(app).toHaveClass(/\bopen\b/);
+  });
+
   test("navigates rooms through the drawer", async ({ page }) => {
     await login(page);
     await page.locator("#drawer").click();

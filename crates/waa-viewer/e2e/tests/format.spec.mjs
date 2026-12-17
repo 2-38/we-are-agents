@@ -51,3 +51,44 @@ test("serves the icon the page links to", async ({ request, page }) => {
   await page.goto("/");
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/favicon.svg");
 });
+
+test("renders normal and out-of-range times and advances the revision after rendering", async ({ page }) => {
+  const errors = watchErrors(page);
+  const seen = [];
+  await page.route("**/history", async (route) => {
+    const headers = { ...route.request().headers() };
+    seen.push(headers["x-revision"]);
+    if (headers["x-revision"] === "mixed") return route.fulfill({ status: 204 });
+    const { rooms } = await (await route.fetch()).json();
+    const first = rooms[0].messages;
+    first[0].time = -8640000000000001;
+    first.at(-1).time = 8640000000000001;
+    await route.fulfill({ json: { rooms, revision: "mixed" } });
+  });
+  await login(page);
+  await expect(page.locator("#flow .msg")).toHaveCount(9);
+  await expect(page.locator("#flow time:not([datetime])")).toHaveCount(2);
+  await expect(page.locator("#flow time[datetime]")).toHaveCount(7);
+  await expect(page.locator("#rooms .room time").first()).toHaveText("—");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => seen.at(-1)).toBe("mixed");
+  expect(errors).toEqual([]);
+});
+
+test("retries a snapshot that failed to render without acknowledging it", async ({ page }) => {
+  await login(page);
+  const seen = [];
+  await page.route("**/history", async (route) => {
+    const headers = { ...route.request().headers() };
+    seen.push(headers["x-revision"]);
+    delete headers["x-revision"];
+    const { rooms } = await (await route.fetch({ headers })).json();
+    rooms[0].messages.at(-1).body = seen.length === 1 ? null : "再取得が完了しました";
+    await route.fulfill({ json: { rooms, revision: "retry" } });
+  });
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => seen.length).toBeGreaterThan(0);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#flow")).toContainText("再取得が完了しました");
+  expect(seen[1]).not.toBe("retry");
+});

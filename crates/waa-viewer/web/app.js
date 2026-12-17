@@ -354,9 +354,11 @@ function formats() {
   };
 }
 const DAY = 864e5;
+const validTime = (ts) => Number.isFinite(ts) && Math.abs(ts) <= 8640000000000000;
 const dayKey = (ts) => new Date(ts).toDateString();
 const thisYear = (ts) => new Date(ts).getFullYear() === new Date().getFullYear();
 function dayLabel(ts) {
+  if (!validTime(ts)) return "—";
   const k = dayKey(ts),
     now = Date.now();
   if (k === dayKey(now)) return t.today;
@@ -364,6 +366,7 @@ function dayLabel(ts) {
   return (thisYear(ts) ? F.day : F.dayY).format(ts);
 }
 function recent(ts) {
+  if (!validTime(ts)) return "—";
   const now = Date.now(),
     k = dayKey(ts);
   if (k === dayKey(now)) return F.clock.format(ts);
@@ -371,8 +374,9 @@ function recent(ts) {
   if (now - ts < 6 * DAY) return F.wd.format(ts);
   return (thisYear(ts) ? F.md : F.ymd).format(ts);
 }
-const stamp = (ts, text, cls) => {
-  const n = el("time", text, cls);
+const stamp = (ts, format, cls) => {
+  if (!validTime(ts)) return el("time", "—", cls);
+  const n = el("time", format(ts), cls);
   n.dateTime = new Date(ts).toISOString();
   return n;
 };
@@ -526,7 +530,7 @@ function list() {
       else if (r.kind !== "direct") pv.append(name(last) + ": ");
       marked(pv, preview(last.body), re);
     } else pv.textContent = subText(r);
-    row.append(badge(r), el("span", r.name, "nm"), last ? stamp(last.time, recent(last.time)) : el("time"), pv);
+    row.append(badge(r), el("span", r.name, "nm"), last ? stamp(last.time, recent) : el("time"), pv);
     frag.append(row);
     n++;
   }
@@ -624,9 +628,9 @@ function render(jump = false) {
       pick.append(avatar(m, who));
       meta.append(el("b", who));
       if (m.mine && m.label) meta.append(el("span", t.you, "tag"));
-      meta.append(stamp(m.time, F.clock.format(m.time)));
+      meta.append(stamp(m.time, F.clock.format));
       node.append(pick, meta);
-    } else node.append(stamp(m.time, F.clock.format(m.time), "gt"));
+    } else node.append(stamp(m.time, F.clock.format, "gt"));
     const body = content(m.body, re);
     if (i === index) body.classList.add("target"), (focus = body);
     node.append(body);
@@ -788,12 +792,18 @@ mobile.onchange = () => drawer(false);
 $("drawer").onclick = () => drawer(true);
 $("shade").onclick = () => drawer(false);
 let touch;
-app.addEventListener("touchstart", (e) => (touch = e.touches[0]), { passive: true });
+app.addEventListener("touchstart", (e) => {
+  const point = e.touches.length === 1 && e.touches[0];
+  touch = point ? { x: point.clientX, y: point.clientY } : null;
+}, { passive: true });
+app.addEventListener("touchcancel", () => { touch = null; });
 app.addEventListener("touchend", (e) => {
-  if (!touch || !mobile.matches) return;
+  const start = touch;
+  touch = null;
+  if (!start || !mobile.matches || !e.changedTouches.length) return;
   const end = e.changedTouches[0],
-    dx = end.clientX - touch.clientX;
-  if (Math.abs(dx) > 65 && Math.abs(dx) > 2 * Math.abs(end.clientY - touch.clientY) && (touch.clientX < 55 || dx < 0)) drawer(dx > 0);
+    dx = end.clientX - start.x;
+  if (Math.abs(dx) > 65 && Math.abs(dx) > 2 * Math.abs(end.clientY - start.y) && (start.x < 55 || dx < 0)) drawer(dx > 0);
 });
 document.addEventListener("click", (e) => menu(!!e.target.closest?.("#more") && $("menu").hidden));
 document.addEventListener("keydown", (e) => {
@@ -839,6 +849,7 @@ function request(path, body, keepalive = false) {
   });
 }
 function reset() {
+  touch = null;
   clearTimeout(expiry);
   token = revision = "";
   live = [];
@@ -873,13 +884,15 @@ async function update() {
     if (res.status === 204) return;
     const data = await res.json();
     if (token !== before) return;
-    live = data.rooms;
-    revision = data.revision;
     if (!isSample) {
+      // Only acknowledge a revision after the room list, feed and dialog are current.
+      revision = "";
+      live = data.rooms;
       const current = live.find((r) => r.id === room?.id);
       if (!current && dialog.open) dialog.close();
       select(current || live[0], !!current);
       refreshDetails();
+      revision = data.revision;
     }
   } catch {
     if (before === token && !isSample) {
