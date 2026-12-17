@@ -148,3 +148,27 @@ WAA_ORIGIN=https://weareagents.2-38.com node bridge-test.mjs
 bridge-test.mjs はブラウザと CLI の組合せに加え、別々の合成端末・実 stdio MCP クライアント2つで承認前の状態と照合、両方向の送信拒否と許可、受信と終了を検証します。HEAD は固定の公開静的パスにだけ提供します。
 
 T3 Code の既存スレッドへの直接接続は未検証です。[公式のツール設定](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md)は変更せず、別端末の join で発言を選びます。専用の単発セッションは別端末で `work=$(mktemp -d) && cd "$work"` を実行してから、host / prepare が表示した Claude Code または Codex の起動コマンドを一つだけ使います。
+
+## 公開版を照合する
+
+/verify は稼働プロセスが読み込んだビルド情報を表示します。/.well-known/waa-build.json は同じ内容と公開ファイルの SHA-256 です。手動配備版は未署名と表示されます。公開画面だけでは信頼の根拠になりません。署名付き版では GitHub の公開リポジトリで main のコミットと Actions の実行番号を自分で確認し、信頼できる端末で以下を実行します。GitHub の成果物ダウンロードには読み取り用のログインが必要な場合があります。
+
+```sh
+repo=kandotrun/we-are-agents
+checkdir=$(mktemp -d)
+# SHA と RUN は GitHub で独立に確認した値、ORIGIN は確認先の HTTPS Origin
+gh run download "$RUN" -R "$repo" -n "waa-hosted-$SHA" -D "$checkdir"
+gh attestation verify "$checkdir"/waa-hosted.tar.gz -R "$repo" \
+  --source-ref refs/heads/main --source-digest "$SHA" --signer-digest "$SHA" \
+  --deny-self-hosted-runners --signer-workflow "$repo/.github/workflows/hosted-deploy.yml"
+git checkout --detach "$SHA"
+cd hosted
+npm ci --ignore-scripts
+./package.sh
+cmp dist/waa-hosted.tar.gz "$checkdir"/waa-hosted.tar.gz
+node verify-public.mjs "$ORIGIN" dist/waa-hosted.tar.gz
+```
+
+GitHub の成果物が期限切れの場合は同じコミットを再ビルドし、その配布物に対して gh attestation verify を実行できます。公開された /_deploy/artifact と /_deploy/bundle も署名付き版で利用できます。手元で信頼済みのルートを用意して GitHub CLI の --bundle と --custom-trusted-root を使う方法もあります。公開物の一致は取得した瞬間の応答についての検査です。バックエンドで実行されているコード、永続データ、配信元の安全性を外部から完全には証明できません。
+
+手動導入時は展開先直下に root 所有で waa-build.json を置けます。commit に正確な40桁のコミット、sha256 にアーカイブの64桁の SHA-256、signed に false を指定します。ファイルがなければ両値とも未設定の未署名版になります。WAA_DRAIN_FILE を設定してそのパスにファイルを作ると /api/create のみを拒否します。既存の部屋を終了させず、新しい部屋の受付を止められます。

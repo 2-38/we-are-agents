@@ -1,3 +1,4 @@
+import { digest } from "./public-build.mjs";
 import { bridgeTest } from "./bridge-test.mjs";
 import { probe } from "./probe.mjs";
 import { test } from "node:test";
@@ -12,7 +13,11 @@ test("isolated hosted service", async (t) => {
   t.after(() => rmSync(statusDir, { recursive: true, force: true }));
   const statusFile = statusDir + "/rooms";
   const child = spawn(process.execPath, ["server.mjs"], {
-    env: { WAA_TEST: "1", WAA_STATUS_FILE: statusFile },
+    env: {
+      WAA_TEST: "1",
+      WAA_STATUS_FILE: statusFile,
+      WAA_DRAIN_FILE: statusDir + "/drain",
+    },
     stdio: "inherit",
   });
   t.after(() => child.kill());
@@ -39,6 +44,14 @@ test("isolated hosted service", async (t) => {
     (await fetch(origin + "/api/me", { method: "HEAD" })).status,
     400,
   );
+  const manifest = await (
+    await fetch(origin + "/.well-known/waa-build.json")
+  ).json();
+  assert.equal(manifest.signed, false);
+  for (const [path, sha] of Object.entries(manifest.files)) {
+    const bytes = await (await fetch(origin + path)).arrayBuffer();
+    assert.ok(digest(Buffer.from(bytes)) === sha);
+  }
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -118,6 +131,25 @@ test("isolated hosted service", async (t) => {
   assert.ok(status.rooms >= 1);
   assert.deepEqual(Object.keys(status).sort(), ["rooms", "timestamp"]);
   assert.equal(statSync(statusFile).mode & 0o777, 0o600);
+  writeFileSync(statusDir + "/drain", "1");
+  const body = JSON.stringify({
+    minutes: 5,
+    max: 1,
+    name: "test",
+    pub: (await identity()).pub,
+    ticket: encode(crypto.getRandomValues(new Uint8Array(32))),
+  });
+  assert.equal(
+    (
+      await fetch(origin + "/api/create", {
+        method: "POST",
+        headers: { Origin: origin, "content-type": "application/json" },
+        body,
+      })
+    ).status,
+    400,
+  );
+  rmSync(statusDir + "/drain");
   const link = await page.inputValue("#link");
   await guest.goto(link).catch(() => {
     throw Error("navigation failed");
