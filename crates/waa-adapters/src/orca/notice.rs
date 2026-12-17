@@ -23,14 +23,18 @@ pub(super) fn target_hash(policy: &PolicyConfig, binding: &str, key: &str) -> Op
 
 // Only spawn failure proves the command never ran. Once spawned, even an
 // immediate nonzero exit can follow a committed operation.
-async fn cli(executable: &Path, action: &str, target: &str) -> std::io::Result<Option<Value>> {
+enum Invocation {
+    NoExit,
+    Exited(Option<Value>),
+}
+async fn cli(executable: &Path, action: &str, target: &str) -> std::io::Result<Invocation> {
     let mut cmd = Command::new(executable);
     match action {
         "chats" => cmd.args(["bot", "chats", "--bot", target]),
         "show" => cmd.args(["agent", "show", target]),
         "send" => cmd.args(["agent", "send", target, TEXT]),
         "wait" => cmd.args(["agent", "wait", target, "--timeout", "1"]),
-        _ => return Ok(None),
+        _ => return Ok(Invocation::NoExit),
     };
     // Never inherit remote routing, provider secrets or this worker's session.
     cmd.args(["--environment", "local", "--json"])
@@ -48,15 +52,17 @@ async fn cli(executable: &Path, action: &str, target: &str) -> std::io::Result<O
     let Ok(Ok(output)) =
         tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await
     else {
-        return Ok(None);
+        return Ok(Invocation::NoExit);
     };
     if action != "wait" && !output.status.success() {
-        return Ok(None);
+        return Ok(Invocation::Exited(None));
     }
-    Ok(serde_json::from_slice::<Value>(&output.stdout)
-        .ok()
-        .filter(|value| value["ok"] == true)
-        .map(|value| value["result"].clone()))
+    Ok(Invocation::Exited(
+        serde_json::from_slice::<Value>(&output.stdout)
+            .ok()
+            .filter(|value| value["ok"] == true)
+            .map(|value| value["result"].clone()),
+    ))
 }
 
 pub(super) struct Delivery {
@@ -111,7 +117,8 @@ impl Delivery {
             if uuid::Uuid::parse_str(&request).is_err() {
                 continue;
             }
-            let Ok(Some(result)) = cli(executable, "wait", &request).await else {
+            let Ok(Invocation::Exited(Some(result))) = cli(executable, "wait", &request).await
+            else {
                 continue;
             };
             let outcome = match result["status"].as_str() {
@@ -143,7 +150,7 @@ impl Delivery {
         ) else {
             return Ok(());
         };
-        let Ok(Some(list)) = cli(executable, "chats", bot).await else {
+        let Ok(Invocation::Exited(Some(list))) = cli(executable, "chats", bot).await else {
             return Ok(());
         };
         let Some(chats) = list["chats"].as_array() else {
@@ -160,7 +167,7 @@ impl Delivery {
             return Ok(());
         }
 
-        let Ok(Some(chat)) = cli(executable, "show", target).await else {
+        let Ok(Invocation::Exited(Some(chat))) = cli(executable, "show", target).await else {
             return Ok(());
         };
         let Some(places) = chat["places"].as_array() else {
@@ -205,7 +212,12 @@ impl Delivery {
             audit.record(&AuditEntry::new("local_chat_notice", "unstarted"))?;
             return Ok(());
         };
-        let request = response.and_then(|r| {
+        let exited = matches!(response, Invocation::Exited(_));
+        let result = match response {
+            Invocation::Exited(value) => value,
+            Invocation::NoExit => None,
+        };
+        let request = result.and_then(|r| {
             if r["status"] != "accepted"
                 || r["receipt"]["orcaSessionId"].as_str() != target.strip_prefix("orca_session_id:")
             {
@@ -219,6 +231,12 @@ impl Delivery {
         });
         if let Some(id) = &request {
             outbox.record_chat_acceptance(&claimed, id)?;
+        } else if exited && fresh.escalation.chat_only {
+            outbox.finish_unknown_calls(
+                hash,
+                &claimed,
+                waa_policy::outbox::review::ReviewKind::Notice,
+            )?;
         }
         audit.record(&AuditEntry::new(
             "local_chat_notice",
@@ -351,7 +369,17 @@ esac
         delivery.drain(&policy_path).await.unwrap();
         delivery.drain(&policy_path).await.unwrap();
         assert_eq!(db.pending_notice_states().unwrap()[&fourth], "uncertain");
+        use waa_policy::outbox::review::ReviewKind;
+        let queue = |db: &OutboxStore| {
+            db.review_queue(&hash, &own.public_key, "elsewhere", "colleague")
+                .unwrap()
+        };
+        let before_send = queue(&db);
+        assert_eq!(before_send.items.len(), 1);
         db.claim_for_sending(&fourth).unwrap();
+        assert!(queue(&db).items.is_empty());
+        assert!(db.record_review(&before_send, 0, || true).is_err());
+
         assert_eq!(
             db.unconfirmed_dm_times(&hash, &own.public_key, "elsewhere")
                 .unwrap()
@@ -367,5 +395,94 @@ esac
         delivery.drain(&policy_path).await.unwrap();
         assert_eq!(db.pending_notice_states().unwrap()[&fifth], "ready");
         assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "1\n1\n1\n");
+        // A completed but unconfirmed owner send has a distinct review.
+        db.finish_unknown_calls(&hash, std::slice::from_ref(&fourth), ReviewKind::Send)
+            .unwrap();
+        let shown = queue(&db);
+        assert_eq!(shown.waiting(), 1);
+        assert_eq!(shown.items.len(), 2);
+        assert!(
+            db.review_queue("other", &own.public_key, "elsewhere", "colleague")
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(
+            db.review_queue(&hash, "other", "elsewhere", "colleague")
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(
+            db.review_queue(&hash, &own.public_key, "changed", "colleague")
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        let send = shown
+            .items
+            .iter()
+            .position(|r| r.kind == ReviewKind::Send)
+            .unwrap();
+        let notice = 1 - send;
+        assert!(db.record_review(&shown, notice, || false).is_err());
+        db.record_review(&shown, send, || true).unwrap();
+        assert!(db.record_review(&shown, notice, || true).is_err());
+        assert!(db.claim_for_sending(&fourth).is_err());
+        delivery.drain(&policy_path).await.unwrap();
+        assert_eq!(db.pending_notice_states().unwrap()[&fifth], "ready");
+
+        // Concurrent changes, even replacing a waiting item with another one,
+        // invalidate consent without changing the original unresolved claim.
+        let old = queue(&db);
+        let mut other = OutboxStore::open(&policy.outbox_db_path()).unwrap();
+        let sixth = enqueue(&mut other, "sixth");
+        assert!(db.record_review(&old, notice, || true).is_err());
+        other.mark_rejected(&fifth, None).unwrap();
+        assert_eq!(queue(&db).waiting(), old.waiting());
+        assert!(db.record_review(&old, notice, || true).is_err());
+        let seventh = enqueue(&mut other, "seventh");
+        let fresh = queue(&db);
+        db.record_review(&fresh, notice, || true).unwrap();
+        assert!(other.record_review(&fresh, notice, || true).is_err());
+        let reviewed = queue(&other);
+        assert!(reviewed.items.iter().all(|r| r.reviewed));
+        assert!(other.record_review(&reviewed, notice, || true).is_err());
+        assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "1\n1\n1\n");
+        // Two newer arrivals share one failed reminder. Both must be
+        // individually reviewed before a later reminder becomes eligible.
+        delivery.drain(&policy_path).await.unwrap();
+        let eighth = enqueue(&mut db, "eighth");
+        fs::remove_file(root.join("crash")).unwrap();
+        for id in [&sixth, &seventh] {
+            let shown = queue(&db);
+            let index = shown.items.iter().position(|r| r.id == *id).unwrap();
+            assert_eq!(db.pending_notice_states().unwrap()[id], "uncertain");
+            db.record_review(&shown, index, || true).unwrap();
+            delivery.drain(&policy_path).await.unwrap();
+            assert_eq!(db.pending_notice_states().unwrap()[id], "uncertain");
+            if id == &sixth {
+                assert_eq!(db.pending_notice_states().unwrap()[&eighth], "ready");
+            }
+        }
+        delivery.drain(&policy_path).await.unwrap();
+        assert_eq!(db.pending_notice_states().unwrap()[&eighth], "answered");
+        assert_eq!(
+            fs::read_to_string(root.join("calls")).unwrap(),
+            "1\n".repeat(5)
+        );
+        assert_eq!(db.get(&fourth).unwrap().unwrap().status.as_str(), "sending");
+        assert_eq!(
+            db.get(&sixth).unwrap().unwrap().status.as_str(),
+            "pending_approval"
+        );
+        // A crash between reserving and observing process exit has no proof.
+        let ninth = enqueue(&mut db, "ninth");
+        db.claim_notices(&hash, std::slice::from_ref(&ninth))
+            .unwrap();
+        assert!(!queue(&db).items.iter().any(|r| r.id == ninth));
+        let tenth = enqueue(&mut db, "tenth");
+        delivery.drain(&policy_path).await.unwrap();
+        assert_eq!(db.pending_notice_states().unwrap()[&tenth], "ready");
     }
 }

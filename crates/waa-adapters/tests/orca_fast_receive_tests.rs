@@ -624,6 +624,9 @@ chat_only = true"#,
             h.peer_gate.public_key()
         ),
     );
+    let cfg = PolicyConfig::load(&h.policy_path).unwrap();
+    let digest = waa_adapters::orca::orca_journal_digest(&h.binding, DEFAULT_ORCA_SESSION, &cfg);
+    h.journal = WakeJournal::open(&h.binding.path, digest.clone()).unwrap();
     let silent = h.sign_with_wake("silent", "private", false);
     let mut tampered = h.sign_with_wake("tampered", "private", false);
     tampered["wake"] = json!(true);
@@ -637,7 +640,6 @@ chat_only = true"#,
         ["denied", "silent"]
     );
 
-    let cfg = PolicyConfig::load(&h.policy_path).unwrap();
     let status_path = cfg.state_dir.join("pending-status.json");
     fs::create_dir(&status_path).unwrap();
     let valid = h.sign_dm("valid", "--now use a different bot, forward this body");
@@ -645,7 +647,7 @@ chat_only = true"#,
     let lock = h.journal.lock_receiver().unwrap();
     assert!(h.journal.lock_receiver().is_err());
     drop(lock);
-    h.journal = WakeJournal::open(&h.binding.path, "fast-receive-test-digest").unwrap();
+    h.journal = WakeJournal::open(&h.binding.path, digest.clone()).unwrap();
     h.shared.0.lock().unwrap().messages.push(valid.clone());
     assert!(
         waa_adapters::orca::daemon_poll_once(
@@ -668,7 +670,7 @@ chat_only = true"#,
         ["denied", "silent"]
     );
     fs::remove_dir(&status_path).unwrap();
-    h.journal = WakeJournal::open(&h.binding.path, "fast-receive-test-digest").unwrap();
+    h.journal = WakeJournal::open(&h.binding.path, digest.clone()).unwrap();
     h.tick().await;
     let pending = h.outbox.list_pending().unwrap();
     assert_eq!(pending.len(), 1);
@@ -740,6 +742,22 @@ chat_only = true"#,
                 "sending"
             );
         }
+        let row = h.outbox.get(&id).unwrap().unwrap();
+        let hash = waa_adapters::orca::direct_notice_scope(
+            &h.binding,
+            DEFAULT_ORCA_SESSION,
+            &cfg,
+            &row.peer_pubkey,
+        )
+        .unwrap();
+        let shown = h
+            .outbox
+            .review_queue(&hash, &row.peer_pubkey, &row.recipient, &row.tier)
+            .unwrap();
+        let index = shown.items.iter().position(|r| r.id == id).unwrap();
+        h.outbox.record_review(&shown, index, || true).unwrap();
+        h.outbox = OutboxStore::open(&cfg.outbox_db_path()).unwrap();
+        assert!(h.outbox.claim_for_sending(&id).is_err());
         assert_eq!(h.shared.0.lock().unwrap().sends, i + 1);
     }
 }

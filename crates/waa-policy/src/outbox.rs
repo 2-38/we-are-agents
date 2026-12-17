@@ -1,3 +1,4 @@
+pub mod review;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -152,6 +153,14 @@ impl OutboxStore {
                  target_hash TEXT,
                  request_id TEXT,
                  status TEXT NOT NULL DEFAULT 'ready'
+             );
+             CREATE TABLE IF NOT EXISTS dm_reviews (
+                 approval_id TEXT NOT NULL REFERENCES outbox(approval_id),
+                 kind TEXT NOT NULL CHECK(kind IN ('notice','send')),
+                 target_hash TEXT NOT NULL,
+                 finished_at TEXT NOT NULL,
+                 reviewed_at TEXT,
+                 PRIMARY KEY (approval_id,kind)
              );
              CREATE INDEX IF NOT EXISTS chat_ready ON chat_notices(target_hash, status);",
         )
@@ -391,7 +400,9 @@ impl OutboxStore {
         let active = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_notices n JOIN outbox o USING(approval_id)
-             WHERE n.target_hash=?1 AND n.status IN ('accepted','uncertain')
+             WHERE n.target_hash=?1 AND (n.status='accepted' OR (n.status='uncertain'
+                AND NOT EXISTS (SELECT 1 FROM dm_reviews r WHERE r.approval_id=n.approval_id
+                    AND r.kind='notice' AND r.target_hash=n.target_hash AND r.reviewed_at IS NOT NULL)))
              AND o.status IN ('pending_approval','sending'))",
                 [hash],
                 |r| r.get::<_, bool>(0),

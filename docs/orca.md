@@ -145,6 +145,16 @@ Run `waa orca direct-status --dir "$PAIR"` for a dedicated pair with its outbox 
 * `send_unknown` includes in-flight submissions, interrupted claims, legacy pending markers and historical sends without usable receipts. Wait for active operations to finish and check again. The active console shows scoped unresolved submission times and distinguishes new messages from replies. Compare with the other owner before composing anything further. Never delete a marker, reset a claim or replay a message to test delivery.
 * Only one direct console per directory can hold a prompt. An interrupted local status-file replacement can resume from the saved approval. Notification attempts with uncertain outcomes stay held. No diagnostic command starts a receiver or retries a send.
 
+#### Record one unresolved outcome
+
+On an active dedicated chat-only pair, run `waa orca direct --dir "$PAIR"` in the owner's private terminal and enter `review`. Compare the peer, type, timestamps and short reference with the case you checked. Select **one** row. Enter cancels. Type the fresh confirmation code only if the effect shown is intended.
+
+* **Notification** — Check the local Bot destination and number of waiting items. Confirming removes this item's hold on later notifications. If no other hold remains, the receiver can send a fixed reminder for waiting or future arrivals and **start a Bot turn**, even immediately after confirmation. Each unresolved row in a combined notification requires its own decision. The old notification stays uncertain and cannot be retried. The pending message still needs separate owner action.
+* **New message or reply** — Record that you checked the case. The send remains unconfirmed and locked against replay. This action cannot release a notification hold. If both calls are uncertain, their reviews are separate.
+* A changed queue, connection or permission can invalidate the prompt. Reopen the console and check again. Calls without proof of local completion, including older claims and interrupted processes, cannot be released by age. Never edit the ledger or resend to test the outcome.
+
+The console marks a recorded check as `照合記録あり`. Offline counts include unresolved records even after review. The receiver and console must both support this feature for notice holds to be lifted. There is no MCP or unattended review command.
+
 #### Optional offline draft for one received message
 
 On Linux x86-64, run `waa orca direct --dir <private-pair-directory> --draft-only` from a private terminal without recording or shared scrollback. Select one pending number. Compare the peer, quotation and local model. Only confirm a non-sensitive quotation that may be processed locally. Enter cancels while processing. On compatible terminals the preview uses the alternate screen and closes before inference. The draft closes on Enter or after 30 seconds. A confirmed attempt consumes that one drafting opportunity even if the model fails. The request stays pending for manual review. This mode has no send action. A draft can be wrong or contain unsafe suggestions. Never execute its contents.

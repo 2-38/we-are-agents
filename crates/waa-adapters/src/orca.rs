@@ -4061,6 +4061,20 @@ where
             if record.group_id.is_some() || !attempted {
                 outbox.revert_sending_to_pending(approval_id)?;
             } else {
+                if policy.escalation.chat_only
+                    && let Some(hash) = direct_notice_scope(
+                        mailbox.binding(),
+                        mailbox.session(),
+                        policy,
+                        &record.peer_pubkey,
+                    )
+                {
+                    outbox.finish_unknown_calls(
+                        &hash,
+                        std::slice::from_ref(&record.approval_id),
+                        waa_policy::outbox::review::ReviewKind::Send,
+                    )?;
+                }
                 return Err(OrcaError::recoverable(
                     "DM submission unconfirmed. Check with the recipient before any new send.",
                 ));

@@ -118,6 +118,7 @@ fn console_lock(dir: &Path) -> Result<fs::File> {
     Ok(file)
 }
 
+mod review;
 mod status;
 pub(crate) use status::summary;
 
@@ -205,11 +206,35 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
     let choice = line(if draft_only {
         "手元で下書きを試す1件の番号、終了は Enter"
     } else {
-        "1件を読むには番号、新規作成は new、終了は Enter"
+        "1件を読むには番号、新規作成は new、結果不明の照合は review、終了は Enter"
     })?;
     require(!draft_only || choice != "new")?;
     if choice.is_empty() {
         return Ok(());
+    }
+    if choice == "review" {
+        require(!draft_only)?;
+        check()?;
+        let queue = out.review_queue(&hash, &t.key, &t.address, peer.tier.as_str())?;
+        let bot = p.escalation.local_bot.as_deref().ok_or("bot")?;
+        return review::run(&mut out, &queue, t, bot, check, |id| {
+            // Do not hold SQLite's write lock over a network probe or a prompt.
+            // Recheck local authority and the exact connection generation at commit.
+            let verify = || -> Result<()> {
+                let fresh = waa_identity::IdentityGate::from_file(gate.profile_path())?;
+                require(
+                    fresh.public_key() == gate.public_key()
+                        && fresh.network_id()? == t.network
+                        && fresh.registered_keys()?.len() == 2
+                        && fresh.registered_owner(&t.key)? == t.owner
+                        && fresh.registered_owner(fresh.public_key())? != t.owner
+                        && !legacy_claim(&dir, id).try_exists()?
+                        && config(&dir)? == initial
+                        && started.elapsed().as_secs() < 300,
+                )
+            };
+            verify().is_ok()
+        });
     }
     let id = if choice == "new" {
         None
