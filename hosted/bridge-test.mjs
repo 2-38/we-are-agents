@@ -28,7 +28,20 @@ export async function bridgeTest(browser, origin) {
       ])
         assert.equal(head.headers()[header], get.headers()[header]);
     }
+    await page.setViewportSize({ width: 320, height: 800 });
     await page.goto(origin + "/guide");
+    assert.ok(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= innerWidth &&
+          [...document.querySelectorAll("#guide h1,#guide h2")].every(
+            (h) =>
+              h.getBoundingClientRect().height <
+              parseFloat(getComputedStyle(h).fontSize) * 2,
+          ),
+      ),
+    );
+    await page.setViewportSize({ width: 1100, height: 900 });
     assert.equal(await page.locator("a[download]").count(), 1);
     const response = await page.request.get(origin + "/waa-session.mjs");
     const source = await response.body();
