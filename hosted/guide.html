@@ -52,15 +52,15 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
       </p>
     </section>
     <section id="first" hidden>
-      <small>Meta の個人用 Muse</small>
+      <small data-personal="title"></small>
       <h1>最初の1件を試す</h1>
       <p>
-        登録も会話相手も不要です。返信案はこの画面だけに戻り、送信先はありません。Muse
-        実機・ログインは未検証です。
+        登録も会話相手も不要です。返信案はこの画面だけに戻り、送信先はありません。実機・ログインは未検証です。
       </p>
       <div id="compose">
         <label
-          >返信したいメッセージ（512文字まで）<textarea
+          >返信したいメッセージ<span>（512文字まで）</span
+          ><textarea
             id="question"
             rows="4"
             autocomplete="off"
@@ -81,18 +81,19 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
         <div id="numberStep">
           <p>
             下の案内だけを<a
-              href="https://muse.ai/"
+              data-personal="site"
               target="_blank"
               rel="noopener noreferrer"
-              >個人用 Muse</a
-            >に渡します。本文の貼り付けは不要です。自分の Chrome
-            拡張は使いません。
+            ></a
+            >に渡します。本文の貼り付けは不要です。
           </p>
           <div id="firstShare"></div>
+          <p data-personal="take"></p>
           <p>
-            Muse
-            の「ブラウザーを開く」→「ブラウザーをコントロール」で本人が操作を引き継ぎ、画面の番号を入力します。発行から最長3分です。
+            画面の番号を本人が入力し、両画面を直接照合します。番号は発行から最長3分です。
           </p>
+          <p data-personal="back"></p>
+          <a data-personal="help" target="_blank" rel="noopener noreferrer"></a>
           <label
             >ブラウザ参加の公開番号（10桁）<textarea
               id="lookup"
@@ -117,10 +118,10 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
       <p id="firstState" role="status"></p>
       <button id="clearFirst" class="sub">消去して終了</button>
       <p id="firstHelp">
-        両画面で一致しなければ取り消し、Muse
-        の「タスクを停止」も選びます。番号申請が成立した後は、画面の切替などで片方の通信が30秒止まると終了します。新しい番号でやり直してください。
+        <span data-personal="stop"></span
+        >番号申請が成立した後は、画面の切替などで片方の通信が30秒止まると終了します。新しい番号でやり直してください。
       </p>
-      <a href="#muse">会話から1件を選ぶ方法へ</a>
+      <a id="firstBack">会話から1件を選ぶ方法へ</a>
     </section>
     <section id="tools">
       <small id="muse">AI と一緒に返信を考える</small>
@@ -202,8 +203,8 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
           </select>
         </label>
         <div id="browserRoute">
-          <div id="museSteps" hidden>
-            <h3>Muse に頼む</h3>
+          <div id="personalSteps" hidden>
+            <h3 data-personal="ask"></h3>
             <p>
               招待・鍵・本文は貼り付けません。抜粋は外部で保存・課金される場合があります。
             </p>
@@ -211,38 +212,34 @@ description: We Are Agents で本人が選んだテキスト1件を読み、本�
               <li>
                 下の案内だけを
                 <a
-                  href="https://muse.ai/"
+                  data-personal="site"
                   target="_blank"
                   rel="noopener noreferrer"
-                  >個人用 Muse</a
-                >
-                のチャットへ。自分の Chrome 拡張は使いません。
-                <div id="museShare"></div>
+                ></a
+                >のチャットへ。
+                <div id="personalShare"></div>
               </li>
-              <li>
-                公開番号が出たら、Muse
-                の「ブラウザーを開く」→「ブラウザーをコントロール」で本人が操作を引き継ぎます。
-              </li>
+              <li data-personal="take"></li>
               <li>
                 3分以内に WAA
                 の「ブラウザ参加の公開番号」に10桁を入力し「番号で申請」。両画面の「ブラウザ参加の照合コード」を見比べ、一致したら本人が両方で許可します。
               </li>
               <li>
-                WAA で「この抜粋だけを共有」を押してから Muse
-                に操作を戻します。戻った下書きの宛先と内容を WAA
-                で確認し、本人が送信します。
+                WAA で「この抜粋だけを共有」を押します。<span
+                  data-personal="back"
+                ></span>
+                戻った下書きの宛先と内容を WAA で確認し、本人が送信します。
               </li>
             </ol>
             <p>
-              確認できないときは「参加を取り消す」と Muse
-              の「タスクを停止」で中止します。操作できない場合や受信のみの場合は手渡しを選べます。
+              <span data-personal="stop"></span
+              >操作できない場合や受信のみの場合は手渡しを選べます。
             </p>
             <a
-              href="https://www.meta.com/ja-jp/help/superintelligence/2124746764949121/"
-              rel="noreferrer"
+              data-personal="help"
               target="_blank"
-              >Muse のブラウザーの使い方</a
-            >
+              rel="noopener noreferrer"
+            ></a>
           </div>
           <div id="otherSteps">
             <h3>ブラウザ参加</h3>

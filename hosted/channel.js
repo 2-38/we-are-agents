@@ -1014,7 +1014,7 @@ export const profiles = {
   ],
   pickle: [
     "ピクル（Pickle）",
-    "pickle.com の個人用エージェントです。ローカル接続は未確認です。",
+    "選んだ1件だけで返信案を作ります。送信は本人だけです。ピクル実機・ログインは未検証です。",
     "https://pickle.com/ja",
     "manual",
   ],
@@ -1210,6 +1210,43 @@ export function clientConfig(profile, command, args, write = false) {
     });
   return JSON.stringify({ mcpServers: { waa } });
 }
+// These are display choices only. No product identity is sent to the other browser.
+const personalApps = {
+  muse: {
+    first: "#first",
+    title: "Meta の個人用 Muse",
+    label: "個人用 Muse",
+    site: "https://muse.ai/",
+    help: "https://www.meta.com/ja-jp/help/superintelligence/2124746764949121/",
+    take: "自分の Chrome 拡張は使いません。Muse の「ブラウザーを開く」→「ブラウザーをコントロール」で本人が操作を引き継ぎます。",
+    back: "照合・許可・共有の後だけ Muse に操作を戻してください。",
+    stop: "操作を引き継げない場合や不一致の場合は中止し、Muse の「タスクを停止」も選びます。",
+  },
+  pickle: {
+    first: "#first-pickle",
+    title: "ピクル（Pickle）",
+    label: "ピクル",
+    site: "https://pickle.com/ja",
+    help: "https://www.pickle.com/help/tasks/take-over-browser",
+    take: "ピクルのチャット内のブラウザーカードで「Open Browser」を押し、本人が操作を引き継ぎます。",
+    back: "照合・許可・共有の後だけ「I’m done」を押してピクルに操作を戻してください。",
+    stop: "本人が操作を引き継げない場合や照合できない場合は、共有せずに中止します。",
+  },
+};
+function showPersonal(key) {
+  const app = personalApps[key];
+  document.querySelector("#tryFirst a").href = app.first;
+  document.getElementById("firstBack").href = "#" + key;
+  for (const node of document.querySelectorAll("[data-personal]")) {
+    const field = node.dataset.personal;
+    if (field === "site" || field === "help") {
+      node.href = app[field];
+      node.textContent =
+        app.label + (field === "help" ? " のブラウザーの使い方" : "");
+    } else
+      node.textContent = field === "ask" ? app.label + "に頼む" : app[field];
+  }
+}
 function firstDraft() {
   const get = (id) => document.getElementById(id);
   const question = get("question"),
@@ -1227,6 +1264,7 @@ function firstDraft() {
       get("draftFirst").textContent =
       state.textContent =
         "";
+    get("firstBack").hidden = false;
     get("reviewFirst").hidden = get("firstResult").hidden = true;
     get("compose").hidden =
       get("numberStep").hidden =
@@ -1259,6 +1297,10 @@ function firstDraft() {
     get("reviewFirst").hidden = false;
   };
   get("connectFirst").onclick = () => {
+    const app = Object.values(personalApps).find(
+      (a) => a.first === location.hash,
+    );
+    if (!app) return clear();
     const code = number.value,
       value = get("questionPreview").textContent;
     if (!value || close || !/^\d{10}$/.test(code) || value.includes(code)) {
@@ -1267,13 +1309,15 @@ function firstDraft() {
       return;
     }
     state.textContent = number.value = "";
+    get("firstBack").hidden = true;
     get("numberStep").hidden = true;
     close = participant(panel, {
       personal: true,
+      handBack: app.back,
       claim: { number: code },
       value,
       active: () =>
-        location.hash === "#first" &&
+        location.hash === app.first &&
         get("questionPreview").textContent === value,
       reset: (reason) => {
         close = undefined;
@@ -1305,7 +1349,7 @@ function guide() {
   const route = document.getElementById("route");
   route.onchange = () => {
     document.getElementById("manualWarning").hidden =
-      select.value === "muse" && route.value === "browser";
+      Object.hasOwn(personalApps, select.value) && route.value === "browser";
     document.getElementById("browserRoute").hidden = route.value !== "browser";
     document.getElementById("copyRoute").hidden = route.value !== "copy";
   };
@@ -1316,18 +1360,19 @@ function guide() {
     if (!Object.hasOwn(profiles, key)) return;
     const [name, note, link, manual] = profiles[key];
     const byId = (id) => document.getElementById(id);
-    const muse = key === "muse";
-    byId("tryFirst").hidden = !muse;
-    byId("museSteps").hidden = !muse;
-    byId("otherSteps").hidden = muse;
-    byId(muse ? "museShare" : "otherShare").append(
+    const personal = Object.hasOwn(personalApps, key);
+    if (personal) showPersonal(key);
+    byId("tryFirst").hidden = !personal;
+    byId("personalSteps").hidden = !personal;
+    byId("otherSteps").hidden = personal;
+    byId(personal ? "personalShare" : "otherShare").append(
       document.querySelector(".shareAgent"),
     );
 
     for (const section of document.querySelectorAll(
       "#guide > section:not(#tools)",
     ))
-      section.hidden = muse || section.id === "first";
+      section.hidden = personal || section.id === "first";
     byId("toolNote").textContent = note;
     byId("summaryNote").textContent = ["roo-code", "windsurf"].includes(key)
       ? note
@@ -1361,7 +1406,7 @@ function guide() {
     byId("reference").hidden = !link;
     byId("reference").href = link || "#tools";
     byId("reference").textContent = name + " の公式資料";
-    byId("way").textContent = muse
+    byId("way").textContent = personal
       ? "会話から選ぶ場合"
       : manual
         ? "共有する発言を選ぶ"
@@ -1389,18 +1434,27 @@ function guide() {
   select.onchange = mode.onchange = role.onchange = render;
   const navigate = () => {
     resetFirst();
-    const first = location.hash === "#first";
-    document.getElementById("tools").hidden = first;
+    const first = Object.keys(personalApps).find(
+      (key) => personalApps[key].first === location.hash,
+    );
+    const share = document.querySelector(".shareAgent");
+    share.querySelector("p").textContent = "";
+    share.querySelector("textarea").hidden = true;
+    document.getElementById("tools").hidden = !!first;
     if (first) {
+      showPersonal(first);
       for (const section of document.querySelectorAll("#guide > section"))
         section.hidden = section.id !== "first";
       document
         .getElementById("firstShare")
         .append(document.querySelector(".shareAgent"));
+      document.getElementById("first").scrollIntoView();
       return;
     }
-    if (location.hash === "#muse") select.value = "muse";
-    if (!["#muse", "#tools"].includes(location.hash) && select.value === "muse")
+    const selected = location.hash.slice(1);
+    if (Object.hasOwn(personalApps, selected)) select.value = selected;
+    else if (location.hash === "#tools") select.value = "muse";
+    else if (Object.hasOwn(personalApps, select.value))
       select.value = "t3-code";
     render();
   };
@@ -1557,7 +1611,7 @@ export function participant(panel, owner) {
               await call("put", packet);
               submitted = true;
               state.textContent = x.personal
-                ? "下書き待ち。Muse に操作を戻してください。"
+                ? "下書き待ち。" + owner.handBack
                 : "下書き待ち";
             },
             x.personal,
