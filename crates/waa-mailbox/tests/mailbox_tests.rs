@@ -499,3 +499,39 @@ fn reregisters_automatically_when_engine_reports_unregistered_session() {
         vec!["register", "inbox", "register", "inbox", "who"]
     );
 }
+
+#[test]
+fn receiver_recovers_after_same_address_owner_console_exits() {
+    struct Handoff(Arc<Mutex<Vec<String>>>);
+    impl ReasonTransport for Handoff {
+        fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+            let mut calls = self.0.lock().unwrap();
+            calls.push(op.into());
+            match op {
+                "register"=>Ok(json!({"address":"owner/one"})),
+                "inbox" if calls.len()>2=>{
+                    assert_eq!(fields["peek"],true);
+                    Ok(json!({"messages":[],"text":""}))
+                },
+                _=>Err(ReasonError::Protocol("this session isn't registered with Reason Network; restart the agent session, or use the reason-network tools".into()))
+            }
+        }
+    }
+    for wait in [true, false] {
+        let (_dir, binding, _peer) = setup_signed_env();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mb = AgentMailbox::new(binding, "direct", Handoff(calls.clone()), AdapterKind::Orca)
+            .unwrap();
+        mb.register().unwrap();
+        if wait {
+            mb.wait_for_inbox_activity(2).unwrap();
+            assert_eq!(
+                *calls.lock().unwrap(),
+                ["register", "inbox", "register", "inbox"]
+            );
+        } else {
+            assert!(mb.call("list_team", &Map::new()).is_err());
+            assert_eq!(*calls.lock().unwrap(), ["register", "who"]);
+        }
+    }
+}

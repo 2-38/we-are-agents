@@ -252,7 +252,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         req.insert("key".to_string(), Value::from(self.key.as_str()));
         req.insert("peek".to_string(), Value::Bool(true));
         req.insert("wait_secs".to_string(), Value::from(bounded_wait));
-        let result = guard.reason.request("inbox", req)?;
+        let result = self.request_checked_locked(&mut guard, "inbox", req)?;
         let messages = result
             .as_object()
             .and_then(|o| o.get("messages"))
@@ -328,7 +328,12 @@ impl<R: ReasonTransport> AgentMailbox<R> {
     ) -> Result<Value, MailboxError> {
         match state.reason.request(op, fields.clone()) {
             Ok(val) => Ok(val),
-            Err(ReasonError::Protocol(msg)) if is_unregistered_session_error(&msg) => {
+            Err(ReasonError::Protocol(msg))
+                if is_unregistered_session_error(&msg)
+                    || (op == "inbox"
+                        && msg
+                            .starts_with("this session isn't registered with Reason Network;")) =>
+            {
                 state.registered = false;
                 state.machine = None;
                 self.register_locked(state)?;
