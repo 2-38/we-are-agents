@@ -18,6 +18,7 @@ const NAMES: &[&str] = &[
     "orca",
     "openclaw",
     "devin-local",
+    "devin-cli",
     "windsurf",
     "cline",
     "roo-code",
@@ -69,20 +70,21 @@ pub fn list() -> Value {
         };
         let scope = match *name {
             "muse" | "pickle" | "manual" | "gemini-web" | "perplexity" | "manus"
-            | "chatgpt-web" | "claude-web" | "windsurf" | "roo-code" | "opencode-v1"
-            | "generic-toml" | "generic-stdio" => "未確認",
-            "codex" | "t3-code" | "muse-code-user" | "muse-code" | "copilot-cli" => "設定読込確認",
+            | "chatgpt-web" | "claude-web" | "windsurf" | "roo-code" | "generic-toml"
+            | "generic-stdio" => "未確認",
+            "claude-code" | "gemini-cli" | "opencode-v1" | "codex" | "t3-code"
+            | "muse-code-user" | "muse-code" | "copilot-cli" => "設定読込確認",
             _ => "公式仕様",
         };
         let note = match *name {
             "github-copilot" => "VS Code の別名。Copilot CLI は copilot-cli",
             "copilot-cli" => "VS Code とは別の単発 CLI 設定",
             "windsurf" => "旧版用・未確認。現行は devin-local を確認",
-            "devin-local" => "v3000.3 以降の .devin/mcp_config.local.json",
+            "devin-local" | "devin-cli" => "v3000.3 以降の .devin/mcp_config.local.json",
             "roo-code" => "旧環境のみ。2026年5月にアーカイブ済み、新規利用非推奨",
-            "opencode-v1" => "旧 1.x 用・未確認",
+            "opencode-v1" => "旧 1.x 用。1.19.6 で接続まで確認",
             "muse-code-user" => "Muse Code の settings.json 専用。個人用 Muse は対象外",
-            "muse-code" => "Muse Code の信頼済み専用プロジェクト .mcp.json 用",
+            "muse-code" => "Muse Code の .mcp.json 用。信頼済みの空の専用 Git プロジェクトで確認",
             "muse" | "pickle" | "manual" | "gemini-web" | "perplexity" | "manus" => {
                 "公開版 /agent でのブラウザ参加または本人による手渡し。実製品での自動接続は未確認"
             }

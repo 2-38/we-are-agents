@@ -101,17 +101,17 @@ waa connect reply --dir "$link" --message-id ID_FROM_LAST_READ
 | [`vscode`](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | VS Code / GitHub Copilot（別名 `github-copilot`）の mcp.json、`servers` と `type: stdio` |
 | [`copilot-cli`](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) | `type: local` と 2 ツール限定。専用の新規ファイルに保存して [単発オプション](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) `--additional-mcp-config=@/absolute/path/to/fragment.json` を使う。Copilot CLI 1.0.128 で設定読込確認 |
 | [`qwen-code`](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/)、[`zed`](https://zed.dev/docs/reference/all-settings#context-servers) | Qwen Code は `mcpServers` で trust 指定なし。Zed は `context_servers` |
-| [`opencode`](https://opencode.ai/docs/mcp-servers) | v2 は `mcp.servers` とコマンド配列。旧 `opencode-v1` の `mcp` 直下は未確認 |
+| [`opencode`](https://opencode.ai/docs/mcp-servers) | v2 は `mcp.servers` とコマンド配列。旧 `opencode-v1` の `mcp` 直下は 1.19.6 で接続まで確認 |
 | [`orca`](https://orca.dev/docs/agents/mcp-servers)、[`openclaw`](https://docs.openclaw.ai/tools/mcp) | Orca の `mcpServers` インポート用、OpenClaw の `mcp.servers` 用。専用環境でのみ使用。共有設定や既存 Bot に登録しない |
 | [`cline`](https://docs.cline.bot/mcp/mcp-overview)、[`kiro`](https://kiro.dev/docs/mcp/configuration/)、[`antigravity`](https://antigravity.google/docs/cli/mcp/) | `mcpServers`。自動承認設定は出力しない |
-| [`devin-local`](https://docs.devin.ai/desktop/devin-local/customizations) | [v3000.3 以降](https://docs.devin.ai/cli/extensibility/mcp/configuration) の専用作業場所の `.devin/mcp_config.local.json` 内の `mcpServers`。旧設定と共有設定には追加しない |
+| [`devin-local`](https://docs.devin.ai/desktop/devin-local/customizations)、`devin-cli` | [v3000.3 以降](https://docs.devin.ai/cli/extensibility/mcp/configuration) の専用作業場所の `.devin/mcp_config.local.json` 内の `mcpServers`。旧設定と共有設定には追加しない |
 | [`windsurf`](https://docs.windsurf.com/windsurf/cascade/mcp) | 旧 Windsurf の参考例。資料は現在 Devin Local に転送されます。旧環境での動作は未確認 |
 | [`roo-code`](https://github.com/RooCodeInc/Roo-Code) | 2026年5月15日にアーカイブ済み。旧環境向けの参考例で動作未確認、新規利用非推奨 |
 | [`muse-code-user`](https://dev.meta.ai/docs/muse-code/configuration) | 単体版の専用 HOME の `~/.config/muse/settings.json`。既存の `schema_version: 1` はそのままにし、[ユーザー用の記法](https://dev.meta.ai/docs/muse-code/extending) `mcp_servers` と `transport: stdio` を使用 |
 | [`muse-code`](https://meta-models.github.io/muse-code-sdk/1.4/guides/extend/mcp-servers/) | 信頼済みの専用空プロジェクトの `.mcp.json` 用。`mcpServers` と `type: stdio`。他の利用者と共有しない |
 | `generic-stdio`、`generic-toml` | 汎用 JSON または TOML。個々のクライアントでの利用は未確認 |
 
-Muse Code は上記のどちらか一つを選びます。公開版と共通の `muse-code` は専用プロジェクト向けです。設定ファイルに両方の記法を混在させると無効になる場合があります。専用環境で [`muse mcp list --user` または `muse mcp list --project`、`muse mcp get <サーバー名>`](https://dev.meta.ai/docs/muse-code/changelog) で確認します。プロジェクトを信頼する前には設定の内容を確認してください。自動許可は有効にしません。
+Muse Code は上記のどちらか一つを選びます。公開版と共通の `muse-code` は専用プロジェクト向けです。設定ファイルに両方の記法を混在させると無効になる場合があります。専用環境で [`muse mcp list --user` または `muse mcp list --project`、`muse mcp get <サーバー名>`](https://dev.meta.ai/docs/muse-code/changelog) で確認します。独立試験では、新しく用意した空の専用 Git プロジェクトで内容を確認してから信頼し、`muse mcp list --project` で読み込みを確認しました。同じ試験環境の Git 管理外フォルダでは表示されませんでした。バージョンや環境により条件が異なる可能性があります。自動許可は有効にしません。
 
 [Meta の個人用 Muse](https://ai.meta.com/muse/)（`muse`）、[Pickle](https://pickle.com/ja)（`pickle`）、`gemini-web`、`perplexity`、`manus` は実製品での自動連携が未確認です。`manual` と同様に、公開版で「この1件を別アプリへ」を選び、本人が抜粋を確認して手渡せます。公開版の `/agent` を使うブラウザ参加では、本人が番号を照合し両画面で許可します。元の会話には参加せず、選んだ1件だけを渡します。返答は下書きとして本人が宛先・内容を確認します。`chatgpt-web` と `claude-web` へのリモート接続はこの Rust CLI では未提供です。これらの案内のみの項目にはローカル設定を生成しません。
 
@@ -119,6 +119,7 @@ Muse Code は上記のどちらか一つを選びます。公開版と共通の 
 
 - **送受信確認**　合成の 2 台分の Reason デーモンとループバックリレー、実 WAA stdio、模擬 Judge、隔離端末で署名付き読取と 1 通の返信を確認しました。拒否、期限切れ、再起動、誤った ID、重複、切断も確認しました。外部の実 AI は使用していません。
 - **設定読込確認**　隔離した Muse Code 1.5.0 の両形式、Copilot CLI の単発設定、独立した Codex CLI の `mcp list`、ネットワークを分離した T3 0.1.16 のヘッドレスサーバーで確認しました。別途同タグの設定変換と [ツール選択](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/mcp/resolveAgentTools.ts) を合成プロバイダーで試し、指定プロジェクトだけで WAA の `tools/list` が通りました。実チャットへの注入と Mac Nightly の実読込は未確認です。
+- **承認前の表示**　Claude Code 2.1.351 の `mcp list` では専用プロジェクトの `.mcp.json` が承認待ち、Gemini CLI 0.74.0 では未信頼のフォルダで設定が無効と表示されました。OpenCode 1.19.6 は `mcp list` で WAA の起動と接続まで確認しました。いずれも受信本文を読ませていません。
 - **ローカル AI での受信**　外部通信を遮断し、[Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/) 0.30.5 と [Qwen3-4B Q4_K_M](https://huggingface.co/Qwen/Qwen3-4B-GGUF) を CPU で試験しました。モデルに見せるツールを受信だけに絞る試験用の仲介処理と模擬 Reason を使用しました。実 WAA の署名検証と受信に成功し、モデルと CLI の回答には合成メッセージのランダムな語が含まれました。語以外も含むため完全一致は未達です。最初の試行は読取後の補助要求でタイムアウトし、再試行では補助要求を即時拒否して終了を確認しました。標準設定での一括動作や他の課題の合格を保証しません。
 - **通信方式**　専用接続のみ [新旧 MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) を扱います。[Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/cli) 2.19.0 の legacy / modern で `tools/list --strict` と `connection_status` を確認しました。従来の `initialize`、2026-07-28 の [発見](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) と毎要求の `params._meta` に対応します。新版は初期化なしでも要求できます。発見と一覧は [即時失効・非共有](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)（`ttlMs=0`、`cacheScope=private`）で承認枠を取りません。旧版との切替で権限は変わりません。
 - **対象外**　[stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) のみで、HTTP、購読、サーバー起点の要求には対応しません。取消済みの要求は応答を抑止します。処理中のローカル照会は終了まで走り得ます。入力は 1 行 64 KiB までで、待機キューは 32 件です。超過時は入力を終了します。
