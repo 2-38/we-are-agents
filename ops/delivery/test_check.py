@@ -28,7 +28,7 @@ def probe(data, end=None, body=BODY, main=COMMIT, expected=ARCHIVE):
     raw = data if isinstance(data, bytes) else json.dumps(data).encode()
     responses = iter([raw, raw if end is None else end])
 
-    def fetch(path):
+    def fetch(path, *, named=False):
         if path == check.MANIFEST:
             return next(responses)
         if path not in check.CURRENT:
@@ -45,7 +45,7 @@ class Delivery(unittest.TestCase):
     def test_generations(self):
         for paths, n in [(check.OLD, 10), (check.INTERMEDIATE, 12), (check.CURRENT, 14)]:
             result, code, count = probe(manifest(paths))
-            self.assertEqual((result["status"], count), ("consistent", n + 2))
+            self.assertEqual((result["status"], count), ("consistent", n * 2 + 2))
             self.assertEqual(code, int(n != 14))
             self.assertFalse(result["signature_verified"])
 
@@ -72,6 +72,35 @@ class Delivery(unittest.TestCase):
                      b"null", b"\xff"]:
             result, code, count = probe(data)
             self.assertEqual((result["status"], code, count), ("invalid_manifest", 2, 1))
+
+    def test_header_dependent_html_is_not_success(self):
+        html = {"/", "/guide", "/verify"}
+
+        def fetch(path, *, named=False):
+            if path == check.MANIFEST:
+                return json.dumps(manifest(check.OLD)).encode()
+            return b"changed" if not named and path in html else BODY
+
+        with patch("check.get", side_effect=fetch):
+            result = check.delivery(COMMIT, ARCHIVE)
+        self.assertEqual(result["status"], "mismatch")
+        self.assertEqual(result["generation"], "legacy")
+        self.assertTrue(result["main_match"] and result["archive_claim_match"])
+        self.assertEqual(result["profiles"]["release"], {"matched": 10, "issues": {}})
+        self.assertEqual(result["profiles"]["identity"],
+                         {"matched": 7, "issues": dict.fromkeys(html, "sha256_mismatch")})
+        self.assertEqual(check.outcome(result, check.tunnel(None)), 2)
+
+    @patch("check.http.client.HTTPSConnection")
+    def test_release_headers(self, https):
+        conn = https.return_value
+        response = io.BytesIO(BODY)
+        response.status, response.headers = 200, Message()
+        conn.getresponse.return_value = response
+        self.assertEqual(check.get("/", named=True), BODY)
+        conn.putrequest.assert_called_once_with("GET", "/", skip_accept_encoding=True)
+        self.assertEqual([call.args for call in conn.putheader.call_args_list],
+                         [("User-Agent", "WAA-Release-Check/1.0"), ("Accept", "*/*")])
 
     def test_switch_and_partial(self):
         self.assertEqual(probe(manifest(), end=b"changed")[0]["status"], "changed")
@@ -118,6 +147,8 @@ class Tunnel(unittest.TestCase):
         self.db.execute("""CREATE TABLE cloudflared_samples(
             ts_epoch_secs INTEGER, total_requests INTEGER, request_errors INTEGER,
             ha_connections INTEGER, sample_id TEXT PRIMARY KEY, concurrent_requests INTEGER)""")
+
+        self.db.execute("CREATE INDEX idx_cloudflared_samples_ts ON cloudflared_samples(ts_epoch_secs)")
 
     def read(self, *rows):
         self.db.executemany("""INSERT INTO cloudflared_samples
@@ -182,7 +213,7 @@ class Latest(unittest.TestCase):
             calls[changes[0]] = changes[1]
         responses = iter(calls)
 
-        def fetch(path):
+        def fetch(path, *, named=False):
             if path in (check.PROJECT, check.REF):
                 obj = next(responses)
                 if isinstance(obj, Exception):
@@ -233,6 +264,7 @@ class Live(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name).resolve() / "sample"
         self.write("CREATE TABLE cloudflared_samples(ts_epoch_secs,total_requests,request_errors,ha_connections)")
+        self.write("CREATE INDEX idx_cloudflared_samples_ts ON cloudflared_samples(ts_epoch_secs)")
         self.write("INSERT INTO cloudflared_samples VALUES (900,3,0,1)")
 
     def write(self, sql):
@@ -312,3 +344,45 @@ db.close()
             writer.communicate(input=b"done\n", timeout=3)
         self.assertEqual(self.interval(lambda: self.write(
             "INSERT INTO cloudflared_samples VALUES (960,4,0,1)"))["observation"], "added")
+
+    def fill(self, n):
+        self.write(f"""
+          DELETE FROM cloudflared_samples;
+          WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<{n})
+          INSERT INTO cloudflared_samples SELECT i*60,i,0,1 FROM seq;
+        """)
+
+    def test_large_history(self):
+        for n in (50001, 259200):
+            self.fill(n)
+            with patch("check.WINDOW", 512):
+                result = self.interval(lambda: self.write(
+                    f"INSERT INTO cloudflared_samples VALUES ({60*n+60},{n+1},0,1)"))
+            self.assertTrue(result["windowed"])
+            self.assertFalse(result["removed"])
+            self.assertEqual(result["observation"], "added")
+            # Deleting a recent row brings an older row into this window.
+            result = self.interval(lambda: self.write(
+                f"DELETE FROM cloudflared_samples WHERE ts_epoch_secs={60*n}"))
+            self.assertEqual(result["observation"], "ambiguous")
+            self.assertTrue(result["removed"])
+
+    def test_boundary_ties_and_missing_index(self):
+        self.fill(600)
+        self.write("UPDATE cloudflared_samples SET ts_epoch_secs=600")
+        result = self.interval(lambda: self.write("INSERT INTO cloudflared_samples VALUES (600,901,0,1)"))
+        self.assertEqual(result["observation"], "ambiguous")
+        self.write("DROP INDEX idx_cloudflared_samples_ts")
+        self.assertEqual(check.tunnel(self.path, 1)["reason"], "index_missing")
+
+    @patch("check.delivery", side_effect=AssertionError)
+    @patch("check.http.client.HTTPSConnection", side_effect=AssertionError)
+    @patch("sys.stdout", new_callable=io.StringIO)
+    def test_tunnel_only(self, stdout, *_):
+        args = ["check", "--tunnel-only", "--db", str(self.path), "--observe", "1", "--json"]
+        with patch("sys.argv", args), patch("check.time.sleep"):
+            self.assertEqual(check.main(), 3)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["delivery"], {"status": "skipped"})
+        self.assertEqual(result["tunnel"]["observation"], "no_addition")
+        self.assertNotIn(str(self.path), stdout.getvalue())

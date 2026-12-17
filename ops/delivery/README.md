@@ -6,6 +6,7 @@ Linux と Python 3.10 以降の標準ライブラリを使う。リポジトリ�
 ```sh
 python3 -B ops/delivery/check.py --latest
 python3 -B ops/delivery/check.py --latest --db "$DB" --observe 75 --json
+python3 -B ops/delivery/check.py --tunnel-only --db "$DB" --observe 75 --json
 ```
 
 `--latest` は公開照合の前後に api.github.com の固定リポジトリと
@@ -40,9 +41,18 @@ python3 -B ops/delivery/check.py --main "$MAIN" --sha256 "$SHA256" --db "$DB" --
   [署名、再ビルド、verify-public.mjs による独立検証](../../hosted/README.md)
   を引き続き実施する。申告内容を信頼の起点にしない。
 - 公式 HTTPS の固定パスに匿名 GET のみ。既知の 10、12、14 件の完全な組だけを受理し、
-  マニフェストを前後 2 回取得する。最大 16 回、各静的ファイル 2 MiB、
+  generation は順に legacy、intermediate、current。旧形式とハッシュ不一致は別判定。
+  マニフェストを前後 2 回取得する。公開先に最大 30 回、各静的ファイル 2 MiB、
   マニフェスト 16 KiB、GitHub を含む通信合計 45 秒。切替を検出した場合は再試行する。
   同一応答に戻る切替、キャッシュや他の配信地点、バックエンドの状態までは保証できない。
+
+静的ファイルは各 2 回確認する。`profiles.identity` は UA なし、Accept-Encoding が
+identity、Cache-Control が no-cache（マニフェストも同条件）。
+`profiles.release` は UA が WAA-Release-Check/1.0、Accept が */*、
+Accept-Encoding と Cache-Control は省略。各 matched は一致件数、issues は
+許可パスごとの失敗理由。片方でもハッシュが違えば mismatch とし、両方の結果を残す。
+圧縮された応答は受理しない。条件によって結果が違う場合、配信経路での HTML 変換、
+キャッシュや部分更新を調べる。この比較だけでは個々のヘッダーの影響を分離できない。
 
 | 終了値（上から優先） | 意味 |
 |---|---|
@@ -53,6 +63,9 @@ python3 -B ops/delivery/check.py --main "$MAIN" --sha256 "$SHA256" --db "$DB" --
 
 ## トンネル計測の範囲
 
+`--tunnel-only` は公開先と GitHub に通信しない。delivery は skipped、
+計測だけで終了値 0 または 3 を返す。引数不正は 2。
+
 ### 稼働中の DB を 2 回比較する
 
 `--db "$DB" --observe 75` を併用する。待ち時間は 1〜300 秒。
@@ -61,10 +74,17 @@ python3 -B ops/delivery/check.py --main "$MAIN" --sha256 "$SHA256" --db "$DB" --
 ファイルシステムは使わない。単体の別プロセスとして実行し、他の DB 接続を持つ
 プロセスに組み込まない。各読み取りでは SQLite のロック領域に非待機の共有ロックを
 取り、ヘッダーと副ファイルを確認し、mode=ro、待ち時間ゼロ、メモリ内一時領域で
-許可した 4 数値列だけを読む。各回 250 ms のタイマーと 5 万件の上限を設ける。
+許可した 4 数値列だけを読む。各回のタイマーは 250 ms。
 待機中はファイルの同一性のため読み取り用記述子だけを保持する。
 接続、トランザクション、ロックは解放する。WAL、競合、ファイル交換、
-上限超過は確認不能。観測中に形式やファイルを切り替えない。
+時間超過、既存の時刻索引がない場合は確認不能。観測中に形式やファイルを切り替えない。
+
+既存の idx_cloudflared_samples_ts を降順に各回最大 513 件だけ読む。
+比較するのは直近 512 件まで。513 件目がある場合は前後のその時刻のうち
+新しい方を境界とし、境界と同じ秒とそれ以前は両方から除外する。
+削除で繰り上がった過去の行や境界付近の重複を追加と誤認しないためである。
+`windowed=true` なら範囲外の遅延到着や削除は検出できない。
+比較範囲が不足する場合は ambiguous とする。
 
 `tunnel.observation` は次のように読む。
 

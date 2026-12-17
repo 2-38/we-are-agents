@@ -27,6 +27,7 @@ OLD = ("/", "/vault.js", "/app.js", "/channel.js", "/qr.js", "/style.css",
        "/auth.js", "/waa-session.mjs", "/guide", "/verify")
 INTERMEDIATE = OLD + ("/agent", "/.well-known/poppy.json")
 CURRENT = INTERMEDIATE + ("/poppy/tasks.json", "/poppy/waa-reply-draft/SKILL.md")
+WINDOW = 512
 LIMIT = 2 * 1024 * 1024
 
 
@@ -78,7 +79,7 @@ class RateLimit(Exception):
     pass
 
 
-def get(path):
+def get(path, *, named=False):
     api = path in (PROJECT, REF)
     require(api or path in CURRENT or path == MANIFEST)
     limit = 65536 if api else 16384 if path == MANIFEST else LIMIT
@@ -91,7 +92,15 @@ def get(path):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_default_certs()
     with closing(http.client.HTTPSConnection(host, timeout=5, context=context)) as conn:
-        conn.request("GET", path, headers=headers)
+        if named:
+            require(not api)
+            # http.client otherwise inserts Accept-Encoding: identity.
+            conn.putrequest("GET", path, skip_accept_encoding=True)
+            conn.putheader("User-Agent", "WAA-Release-Check/1.0")
+            conn.putheader("Accept", "*/*")
+            conn.endheaders()
+        else:
+            conn.request("GET", path, headers=headers)
         with conn.getresponse() as res:
             if api and res.status in (403, 429):
                 raise RateLimit
@@ -113,6 +122,25 @@ def deadline(*_):
     raise TimeoutError
 
 
+def verify_files(paths, hashes, named, report):
+    for path in paths:
+        try:
+            body = get(path, named=True) if named else get(path)
+        except TimeoutError:
+            report["issues"][path] = "timeout"
+            raise
+        except Invalid:
+            report["issues"][path] = "invalid_response"
+            raise
+        except (OSError, http.client.HTTPException, ValueError):
+            report["issues"][path] = "fetch_failed"
+            raise
+        if hashlib.sha256(body).hexdigest() == hashes[path]:
+            report["matched"] += 1
+        else:
+            report["issues"][path] = "sha256_mismatch"
+
+
 def inspect_public(expected):
     result = {"status": "fetch_failed", "signature_verified": False}
     try:
@@ -124,10 +152,12 @@ def inspect_public(expected):
             return result
         result.update(commit=data["commit"], files=len(paths), signed_claim=data["signed"],
                       archive_claim_match=None if expected is None else data["sha256"] == expected)
-        mismatch = False
-        for path in paths:
-            if hashlib.sha256(get(path)).hexdigest() != data["files"][path]:
-                mismatch = True
+        result["generation"] = {10: "legacy", 12: "intermediate", 14: "current"}[len(paths)]
+        profiles = result["profiles"] = {}
+        for name in ("identity", "release"):
+            report = profiles[name] = {"matched": 0, "issues": {}}
+            verify_files(paths, data["files"], name == "release", report)
+        mismatch = any(report["issues"] for report in profiles.values())
         if get(MANIFEST) != raw:
             result["status"] = "changed"
         else:
@@ -201,13 +231,14 @@ def read_rows(path, live):
         table = db.execute("SELECT type FROM sqlite_schema WHERE name='cloudflared_samples'").fetchone()
         require(table == ("table",))
         columns = "SELECT ts_epoch_secs,total_requests,request_errors,ha_connections FROM cloudflared_samples "
-        # Never infer insertion from a moving LIMIT window.
-        suffix = "LIMIT 50001" if live else "ORDER BY ts_epoch_secs DESC LIMIT 61"
-        rows = db.execute(columns + suffix).fetchall()
+        # Require the collector's time index. Never fall back to sorting history.
+        indexed = "INDEXED BY idx_cloudflared_samples_ts ORDER BY ts_epoch_secs DESC LIMIT ?"
+        names = [r[2] for r in db.execute("PRAGMA index_info(idx_cloudflared_samples_ts)")]
+        if names != ["ts_epoch_secs"]:
+            raise Unstable("index_missing")
+        rows = db.execute(columns + indexed, (WINDOW + 1 if live else 61,)).fetchall()
     if snapshot(path) != before:
         raise Unstable("file_changed")
-    if len(rows) > 50000:
-        raise Unstable("too_many_rows")
     return rows
 
 
@@ -236,7 +267,7 @@ def live_read(path, handle):
         fcntl.lockf(fd, fcntl.LOCK_UN, 512, 1 << 30)
     require(all(type(n) is int and n >= 0 for row in rows for n in row))
     require(all(row[0] > 0 for row in rows))
-    return Counter(rows)
+    return rows
 
 
 def observe(path, seconds):
@@ -247,14 +278,21 @@ def observe(path, seconds):
         first = live_read(path, handle)
         time.sleep(seconds)
         last = live_read(path, handle)
-    if first == last:
-        state = "no_addition"
-    elif last.keys() - first.keys():
+    # Strictly exclude both truncation timestamps. A row revealed by
+    # pruning, or one of many ties straddling LIMIT, is not a new sample.
+    cutoff = max((r[-1][0] for r in (first, last) if len(r) > WINDOW), default=0)
+    old = Counter(row for row in first if row[0] > cutoff)
+    new = Counter(row for row in last if row[0] > cutoff)
+    if cutoff and (not old or not new):
+        state = "ambiguous"
+    elif new.keys() - old.keys():
         state = "added"
+    elif old == new and first == last:
+        state = "no_addition"
     else:
         state = "ambiguous"
-    rows = sorted(last.elements())[-61:]
-    return rows, {"observation": state, "seconds": seconds, "removed": bool(first - last)}
+    return last[:61][::-1], {"observation": state, "seconds": seconds,
+                             "windowed": bool(cutoff), "removed": bool(old - new)}
 
 
 def tunnel(filename, seconds=None):
@@ -303,11 +341,23 @@ def summary(rows):
 
 
 def outcome(public, metrics):
+    if public["status"] != "skipped":
+        code = delivery_code(public)
+        if code:
+            return code
+    return tunnel_code(metrics)
+
+
+def delivery_code(public):
     if public["status"] != "consistent" or "main_match" not in public:
         return 2
     if (not public["main_match"] or public["archive_claim_match"] is False
             or not public["signed_claim"] or public["files"] != len(CURRENT)):
         return 1
+    return 0
+
+
+def tunnel_code(metrics):
     if metrics["status"] == "skipped":
         return 0
     if (metrics.get("observation") == "added" and metrics.get("reported_time") == "recent"
@@ -317,7 +367,7 @@ def outcome(public, metrics):
     return 3
 
 
-def explain(public, metrics):
+def explain_delivery(public):
     if "main" in public:
         print("main", public["main"])
     else:
@@ -331,23 +381,35 @@ def explain(public, metrics):
         "timeout": "取得時間を超過。接続を確認して再試行。",
         "fetch_failed": "取得失敗。HTTPS 応答と容量制限を確認。",
         "changed": "照合中に版が変化。配信が落ち着いてから再試行。",
-        "mismatch": "ファイルのハッシュに差異。部分更新やキャッシュを確認。",
+        "mismatch": "ハッシュに差異。要求条件ごとの応答、部分更新、キャッシュを確認。",
     }[public["status"]])
     if "commit" in public:
         print(f'公開申告 {public["commit"]} ({public["files"]} 件)',
               {None: "版差保留", True: "main 一致", False: "main と別版。Deploy hosted の進捗を確認。"}[public.get("main_match")],
               "署名ありの申告" if public["signed_claim"] else "署名なし")
+        for name, report in public["profiles"].items():
+            print(f'{name} 一致 {report["matched"]}/{public["files"]}')
+            for path, reason in report["issues"].items():
+                print(path, {"sha256_mismatch": "SHA-256 不一致", "timeout": "時間超過",
+                             "invalid_response": "HTTP 応答が制限外", "fetch_failed": "取得失敗"}[reason])
         if public["files"] != len(CURRENT):
             print("旧形式。期待する配備版とファイル構成を確認。")
         print("配布物 SHA-256 の申告", {None: "比較なし", True: "一致", False: "相違"}[
             public["archive_claim_match"]])
     print("署名未検証。hosted/README.md の署名検証と verify-public.mjs で確認。")
+
+
+def explain(public, metrics):
+    if public["status"] != "skipped":
+        explain_delivery(public)
+    if metrics.get("windowed"):
+        print("直近 512 件以内の共通範囲を比較。範囲外の遅延到着は判定対象外。")
     if metrics.get("removed"):
         print("既存の計測が減少。保存期間と削除を確認。")
     if "observation" in metrics:
         print({"added": "観測中に新しい計測を確認。遅延到着の可能性あり。",
                "no_addition": "観測中の追加を確認できず。停止とは断定できない。",
-               "ambiguous": "削除や重複を検出。新しい計測の有無は確認不能。",
+               "ambiguous": "削除、重複、比較範囲の不足などにより新しい計測の有無は確認不能。",
                "unavailable": "観測中の追加は確認不能。"}[metrics["observation"]])
     if metrics["status"] == "observed":
         print("トンネルの正確な受信日時は不明。送信側時刻と収集状況を確認。")
@@ -364,7 +426,7 @@ def explain(public, metrics):
                    "ambiguous": "同一時刻の観測があり順序不明。"}[metrics["counters"]])
     elif metrics["status"] == "unavailable":
         print({"busy": "DB 競合または読み取り時間超過。時間を置いて再試行。",
-               "too_many_rows": "観測の上限 5 万件を超過。判定保留。",
+               "index_missing": "既存の計測時刻索引を確認できず。全件走査を中止。",
                "wal_present": "WAL または共有メモリあり。未反映の観測があり得るため照会を中止。",
                "journal_present": "ジャーナルあり。更新の確定を確認できないため照会を中止。",
                "file_changed": "読み取り中に DB が変化。結果を破棄。",
@@ -383,17 +445,22 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--main", help="trusted full main commit")
     target.add_argument("--latest", action="store_true", help="check main via anonymous GitHub API")
+    target.add_argument("--tunnel-only", action="store_true", help="check only the local DB, no network")
     parser.add_argument("--sha256", help="trusted archive digest")
     parser.add_argument("--db", help="collector database")
     parser.add_argument("--observe", type=int, help="compare two live reads 1 to 300 seconds apart")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    if (not args.latest and not hexadecimal(args.main, 40)) or (args.sha256 is not None and not hexadecimal(args.sha256, 64)):
+    if args.tunnel_only and (not args.db or args.sha256 is not None):
+        parser.error("")
+    if args.main is not None and not hexadecimal(args.main, 40):
+        parser.error("")
+    if args.sha256 is not None and not hexadecimal(args.sha256, 64):
         parser.error("")
     if args.observe is not None and (not args.db or not 1 <= args.observe <= 300):
         parser.error("")
     signal.signal(signal.SIGALRM, deadline)
-    public = delivery(args.main, args.sha256)
+    public = {"status": "skipped"} if args.tunnel_only else delivery(args.main, args.sha256)
     metrics = tunnel(args.db, args.observe)
     code = outcome(public, metrics)
     if args.json:
