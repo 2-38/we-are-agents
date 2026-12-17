@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for a submitted hosted release
+After=waa-receiver.service waa-hosted.service
+
+[Path]
+PathExists=/var/lib/waa-receiver/request
+PathExists=/var/lib/waa-publish/switch.json
+PathExists=/var/lib/waa-publish/drain
+Unit=waa-activate.service
+
+[Install]
+WantedBy=multi-user.target

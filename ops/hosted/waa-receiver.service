@@ -1,0 +1,28 @@
+[Unit]
+Description=Hosted release ingress
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/waa-deploy/entry.py receive
+User=waa-receiver
+Group=waa-receiver
+StateDirectory=waa-receiver
+StateDirectoryMode=0700
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateDevices=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=320M
+TasksMax=16
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

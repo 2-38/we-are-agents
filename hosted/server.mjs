@@ -316,7 +316,16 @@ if (process.env.WAA_STATUS_FILE)
     }
   });
 const assets = publicFiles(origin);
-attachManifest(assets, metadata());
+let manifestInfo = metadata();
+attachManifest(assets, manifestInfo);
+function refreshManifest() {
+  const info = metadata();
+  if (JSON.stringify(info) === JSON.stringify(manifestInfo)) return;
+  check(info.sha256 === manifestInfo.sha256);
+  assets.delete("/.well-known/waa-build.json");
+  attachManifest(assets, info);
+  manifestInfo = info;
+}
 const server = http.createServer(
   { requestTimeout: 10000, headersTimeout: 5000 },
   async (req, res) => {
@@ -333,6 +342,8 @@ const server = http.createServer(
       check(typeof ip === "string" && ip.length <= 64);
       limit("all", 12000);
       limit("ip" + ip, 600);
+      if (req.url === "/verify" || req.url === "/.well-known/waa-build.json")
+        refreshManifest();
       const asset = assets.get(req.url);
       if ((req.method === "GET" || req.method === "HEAD") && asset) {
         if (req.url === "/waa-session.mjs")
