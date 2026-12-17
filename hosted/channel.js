@@ -1239,16 +1239,22 @@ export function participant(panel, owner) {
     if (!response.ok) throw Error();
     return response.json();
   };
-  function close() {
+  function close(result) {
     if (done) return;
     done = true;
     clearTimeout(timer);
     window.removeEventListener("pagehide", close);
     if (auth.control) void call("cancel").catch(() => {});
     panel.replaceChildren();
+    if (result === "draft") return;
+    owner?.reset();
     el(
       "p",
-      "参加終了。期限切れ・取消・通信エラーの場合は新しい番号からやり直してください。",
+      !owner && submitted
+        ? "本人向けの下書きを預けました。相手への送信は本人が判断します。"
+        : result === "cancel"
+          ? "参加を取り消しました。"
+          : "参加終了。期限切れ・取消・通信エラーの場合は新しい番号からやり直してください。",
     );
   }
   const active = () => !done && panel.isConnected && (!owner || owner.active());
@@ -1260,6 +1266,7 @@ export function participant(panel, owner) {
       button.disabled = true;
       try {
         await fn();
+        button.remove();
       } catch {
         close();
       }
@@ -1267,7 +1274,7 @@ export function participant(panel, owner) {
     return button;
   }
   window.addEventListener("pagehide", close);
-  action("参加を取り消す", close);
+  action("参加を取り消す", () => close("cancel"));
   async function start() {
     const self = await identity();
     if (!active()) return close();
@@ -1299,7 +1306,8 @@ export function participant(panel, owner) {
           !!owner,
         );
         if (!active()) return close();
-        el("strong", "照合コード　" + link.code).className = "comparison";
+        el("strong", "ブラウザ参加の照合コード　" + link.code).className =
+          "comparison";
         state.textContent =
           "本人が両画面のコードを直接確認してください。不一致や確認できない場合は取り消します。";
         action("一致を確認して許可", async () => {
@@ -1328,7 +1336,7 @@ export function participant(panel, owner) {
         if (!active()) return close();
         if (owner) {
           owner.draft(value);
-          close();
+          close("draft");
           return;
         }
         state.textContent =
@@ -1342,6 +1350,7 @@ export function participant(panel, owner) {
           const packet = await link.seal(input.value);
           if (!active()) return close();
           await call("put", packet);
+          submitted = true;
           input.remove();
           state.textContent =
             "下書きを返しました。相手には送信されていません。";

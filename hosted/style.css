@@ -314,3 +314,4 @@ pre {
 .handoff textarea{min-height:92px}
 .handoff p {white-space:pre-wrap;unicode-bidi:plaintext}
 article .handoff, article .handoff div {max-height:none;overflow:visible}
+.handoff label,.handoff strong,#participant strong{display:block;margin-top:12px}
