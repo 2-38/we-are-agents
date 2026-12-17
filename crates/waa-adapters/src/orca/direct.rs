@@ -176,53 +176,26 @@ pub(super) async fn receive<R: ReasonTransport>(
             return Ok(());
         }
     };
-    let resp_out = if policy.escalation.chat_only
-        || !responder_driver.verified(policy)
-        || !judge_driver.verified(policy)
-    {
-        waa_policy::ResponderOutput {
-            action: ResponderAction::NeedsOwner,
-            draft_reply: None,
-            safe_summary: "署名確認済みの新着通知です。".to_string(),
-        }
-    } else {
-        // Load ONLY this peer's tier projection (other tiers are physically excluded).
-        let projection_json = ProjectionStore::load_tier(policy, resolved_peer.tier)?;
 
-        // Layer 2a: Tool-Zero Responder / Triage LLM.
-        let responder_input = ResponderInput {
-            peer_label: resolved_peer.label.clone(),
-            peer_owner_id: sender_owner_id.to_string(),
-            tier_name: resolved_peer.tier,
-            tier_description: tier_cfg.description.clone(),
-            projection_json,
-            allowed_topics: resolved_peer.allowed_topics.clone(),
-            peer_rules: resolved_peer.rules.clone(),
-            peer_message: body.to_string(),
-        };
-        let timeout = Duration::from_secs(policy.llm.timeout_secs);
-        run_responder(responder_driver, &responder_input, dlp, timeout).await
-    };
+    let resp_out = respond(
+        policy,
+        &resolved_peer,
+        &tier_cfg,
+        inbound,
+        responder_driver,
+        judge_driver,
+        dlp,
+    )
+    .await?;
     let idempotency_key = format!("waa-orca-reply-{msg_id}");
-
-    // A local status can be replaced after interruption. An external submission
-    // must remain unknown on failure, preventing automatic replay.
-    let finish_escalation = |journal: &mut WakeJournal,
-                             approval_id: &str,
-                             outcome: &str,
-                             success: bool|
-     -> Result<(), OrcaError> {
-        if success {
-            accept(
-                journal,
-                json!({"outcome":outcome,"approval_id":approval_id}),
-            )?;
-        } else if !resume_local {
-            journal.finish(operation_id, "unknown", None)?;
-        }
-        Ok(())
+    let peer_entry = |event: &str, outcome: &str, text: &str| {
+        let mut entry = AuditEntry::new(event, outcome).with_body_hash(text);
+        entry.peer_pubkey = Some(peer_pubkey.into());
+        entry.peer_label = Some(resolved_peer.label.clone());
+        entry.tier = Some(resolved_peer.tier.as_str().into());
+        entry
     };
-    match resp_out.action {
+    let review = match resp_out.action {
         ResponderAction::Reply => {
             let draft_text = resp_out.draft_reply.unwrap_or_default();
             let judge_input = JudgeInput {
@@ -252,17 +225,14 @@ pub(super) async fn receive<R: ReasonTransport>(
                     reason_ja: _,
                     latency_ms,
                 } => {
-                    let mut entry =
-                        AuditEntry::new("outbound_blocked", "blocked").with_body_hash(&draft_text);
-                    entry.peer_pubkey = Some(peer_pubkey.to_string());
-                    entry.peer_label = Some(resolved_peer.label.clone());
-                    entry.tier = Some(resolved_peer.tier.as_str().to_string());
+                    let mut entry = peer_entry("outbound_blocked", "blocked", &draft_text);
                     entry.verdict = Some("BLOCK".to_string());
                     entry.rule_refs = violated_rules;
                     entry.latency_ms = Some(latency_ms);
                     let _ = audit.record(&entry);
                     accept(journal, json!({"outcome": "blocked"}))?;
                     report.blocked_or_denied += 1;
+                    None
                 }
                 OutboundDecision::AutoSend {
                     verdict,
@@ -275,16 +245,15 @@ pub(super) async fn receive<R: ReasonTransport>(
                     send_args.insert("message".into(), Value::from(draft_text.as_str()));
                     send_args.insert("reply_to".into(), Value::from(msg_id));
                     send_args.insert("wake".into(), Value::Bool(true));
-                    send_args.insert("idempotency_key".into(), Value::from(idempotency_key));
+                    send_args.insert(
+                        "idempotency_key".into(),
+                        Value::from(idempotency_key.as_str()),
+                    );
 
                     journal.finish(operation_id, "submitted", None)?;
                     match mailbox.call("send_message", &send_args) {
                         Ok(_) => {
-                            let mut entry = AuditEntry::new("outbound_auto_sent", "sent")
-                                .with_body_hash(&draft_text);
-                            entry.peer_pubkey = Some(peer_pubkey.to_string());
-                            entry.peer_label = Some(resolved_peer.label.clone());
-                            entry.tier = Some(resolved_peer.tier.as_str().to_string());
+                            let mut entry = peer_entry("outbound_auto_sent", "sent", &draft_text);
                             entry.verdict = Some(verdict.as_str().to_string());
                             entry.confidence = Some(confidence.as_str().to_string());
                             entry.latency_ms = Some(latency_ms);
@@ -297,6 +266,7 @@ pub(super) async fn receive<R: ReasonTransport>(
                             return Err(OrcaError::from(err));
                         }
                     }
+                    None
                 }
                 OutboundDecision::AskOwner {
                     verdict,
@@ -304,147 +274,116 @@ pub(super) async fn receive<R: ReasonTransport>(
                     violated_rules,
                     reason_ja,
                     latency_ms,
-                } => {
-                    let record = outbox.create_inbound_pending(
-                        NewOutboxDraft {
-                            peer_pubkey: peer_pubkey.to_string(),
-                            peer_label: resolved_peer.label.clone(),
-                            tier: resolved_peer.tier.as_str().to_string(),
-                            recipient: sender_addr.to_string(),
-                            reply_to: Some(msg_id.to_string()),
-                            wake: true,
-                            idempotency_key,
-                            safe_summary: resp_out.safe_summary.clone(),
-                            draft_body: Some(draft_text.clone()),
-                            judge_verdict: verdict.as_str().to_string(),
-                            judge_confidence: confidence.as_str().to_string(),
-                            judge_reason_ja: reason_ja.clone(),
-                            violated_rules: violated_rules.clone(),
-                        },
-                        operation_id,
-                        notice_target.as_deref(),
-                    )?;
-
-                    let preview: String = sanitize_summary(&draft_text, &resolved_peer.label, dlp)
-                        .chars()
-                        .take(240)
-                        .collect();
-                    let escalation = EscalationPayload {
-                        schema: ESCALATION_SCHEMA.to_string(),
-                        approval_id: record.approval_id.clone(),
-                        sender_owner_id: sender_owner_id.to_string(),
-                        sender_label: resolved_peer.label.clone(),
-                        tier: resolved_peer.tier.as_str().to_string(),
-                        action: "REPLY".to_string(),
-                        safe_summary: record.safe_summary.clone(),
-                        draft_preview: Some(preview),
-                        judge_verdict: verdict.as_str().to_string(),
-                        judge_reason_ja: reason_ja,
-                    };
-
-                    if !resume_local {
-                        journal.finish(operation_id, "submitted", None)?;
-                    }
-                    let esc_res = escalator.escalate(&escalation).await;
-                    let mut entry = AuditEntry::new(
-                        "outbound_pending_approval",
-                        if esc_res.is_ok() {
-                            "escalated"
-                        } else {
-                            "error"
-                        },
-                    )
-                    .with_body_hash(&draft_text);
-                    entry.peer_pubkey = Some(peer_pubkey.to_string());
-                    entry.peer_label = Some(resolved_peer.label.clone());
-                    entry.tier = Some(resolved_peer.tier.as_str().to_string());
-                    entry.approval_id = Some(record.approval_id.clone());
-                    entry.verdict = Some(verdict.as_str().to_string());
-                    entry.confidence = Some(confidence.as_str().to_string());
-                    entry.rule_refs = violated_rules;
-                    entry.latency_ms = Some(latency_ms);
-                    let _ = audit.record(&entry);
-
-                    finish_escalation(journal, &record.approval_id, "escalated", esc_res.is_ok())?;
-                    esc_res?;
-                    report.escalated += 1;
-                }
+                } => Some(Review {
+                    draft: Some(draft_text),
+                    verdict: verdict.as_str(),
+                    confidence,
+                    reason_ja,
+                    violated_rules,
+                    latency_ms: Some(latency_ms),
+                }),
             }
         }
-        ResponderAction::NeedsOwner => {
-            let record = outbox.create_inbound_pending(
-                NewOutboxDraft {
-                    peer_pubkey: peer_pubkey.to_string(),
-                    peer_label: resolved_peer.label.clone(),
-                    tier: resolved_peer.tier.as_str().to_string(),
-                    recipient: sender_addr.to_string(),
-                    reply_to: Some(msg_id.to_string()),
-                    wake: true,
-                    idempotency_key,
-                    safe_summary: resp_out.safe_summary.clone(),
-                    draft_body: None,
-                    judge_verdict: "NEEDS_OWNER".to_string(),
-                    judge_confidence: JudgeConfidence::High.as_str().to_string(),
-                    judge_reason_ja: "公開スナップショット範囲外のためオーナー確認が必要です。"
-                        .to_string(),
-                    violated_rules: Vec::new(),
-                },
-                operation_id,
-                notice_target.as_deref(),
-            )?;
-
-            let escalation = EscalationPayload {
-                schema: ESCALATION_SCHEMA.to_string(),
-                approval_id: record.approval_id.clone(),
-                sender_owner_id: sender_owner_id.to_string(),
-                sender_label: resolved_peer.label.clone(),
+        ResponderAction::NeedsOwner => Some(Review {
+            draft: None,
+            verdict: "NEEDS_OWNER",
+            confidence: JudgeConfidence::High,
+            reason_ja: "公開スナップショット範囲外のためオーナー確認が必要です。".into(),
+            violated_rules: Vec::new(),
+            latency_ms: None,
+        }),
+    };
+    if let Some(review) = review {
+        let (action, event, outcome) = if review.draft.is_some() {
+            ("REPLY", "outbound_pending_approval", "escalated")
+        } else {
+            ("NEEDS_OWNER", "inbound_needs_owner", "needs_owner")
+        };
+        let record = outbox.create_inbound_pending(
+            NewOutboxDraft {
+                peer_pubkey: peer_pubkey.to_string(),
+                peer_label: resolved_peer.label.clone(),
                 tier: resolved_peer.tier.as_str().to_string(),
-                action: "NEEDS_OWNER".to_string(),
-                safe_summary: record.safe_summary.clone(),
-                draft_preview: None,
-                judge_verdict: "NEEDS_OWNER".to_string(),
-                judge_reason_ja: record.judge_reason_ja.clone(),
-            };
+                recipient: sender_addr.to_string(),
+                reply_to: Some(msg_id.to_string()),
+                wake: true,
+                idempotency_key,
+                safe_summary: resp_out.safe_summary,
+                draft_body: review.draft.clone(),
+                judge_verdict: review.verdict.into(),
+                judge_confidence: review.confidence.as_str().into(),
+                judge_reason_ja: review.reason_ja.clone(),
+                violated_rules: review.violated_rules.clone(),
+            },
+            operation_id,
+            notice_target.as_deref(),
+        )?;
 
-            if !resume_local {
-                journal.finish(operation_id, "submitted", None)?;
-            }
-            let esc_res = escalator.escalate(&escalation).await;
-            let mut entry = AuditEntry::new(
-                "inbound_needs_owner",
-                if esc_res.is_ok() {
-                    "escalated"
-                } else {
-                    "error"
-                },
-            )
-            .with_body_hash(body);
-            entry.peer_pubkey = Some(peer_pubkey.to_string());
-            entry.peer_label = Some(resolved_peer.label.clone());
-            entry.tier = Some(resolved_peer.tier.as_str().to_string());
-            entry.approval_id = Some(record.approval_id.clone());
-            entry.verdict = Some("NEEDS_OWNER".to_string());
-            let _ = audit.record(&entry);
-
-            finish_escalation(journal, &record.approval_id, "needs_owner", esc_res.is_ok())?;
-            match esc_res {
-                Ok(()) => report.escalated += 1,
-                Err(err) => {
-                    if let Some(tc) = telemetry {
-                        let mut ev = TelemetryEvent::new(
-                            TelemetryComponent::OrcaDaemon,
-                            TelemetryEventKind::DmReceive,
-                            TelemetryOutcome::Error,
-                        );
-                        ev.duration_ms = dm_started.elapsed().as_millis().min(3_600_000) as u64;
-                        ev.transport_link = dm_link;
-                        tc.record_event_nonblocking(ev);
-                        let _ = tc.flush_events_best_effort().await;
-                    }
-                    return Err(err);
-                }
-            }
+        let escalation = EscalationPayload {
+            schema: ESCALATION_SCHEMA.to_string(),
+            approval_id: record.approval_id.clone(),
+            sender_owner_id: sender_owner_id.to_string(),
+            sender_label: resolved_peer.label.clone(),
+            tier: resolved_peer.tier.as_str().to_string(),
+            action: action.into(),
+            safe_summary: record.safe_summary,
+            draft_preview: review.draft.as_deref().map(|draft| {
+                sanitize_summary(draft, &resolved_peer.label, dlp)
+                    .chars()
+                    .take(240)
+                    .collect()
+            }),
+            judge_verdict: review.verdict.into(),
+            judge_reason_ja: review.reason_ja,
+        };
+        if !resume_local {
+            journal.finish(operation_id, "submitted", None)?;
         }
+        let esc_res = escalator.escalate(&escalation).await;
+
+        let mut entry = peer_entry(
+            event,
+            if esc_res.is_ok() {
+                "escalated"
+            } else {
+                "error"
+            },
+            review.draft.as_deref().unwrap_or(body),
+        );
+        entry.approval_id = Some(record.approval_id.clone());
+        entry.verdict = Some(review.verdict.into());
+        if review.draft.is_some() {
+            entry.confidence = Some(review.confidence.as_str().into());
+            entry.rule_refs = review.violated_rules;
+            entry.latency_ms = review.latency_ms;
+        }
+        let _ = audit.record(&entry);
+        if let Err(err) = esc_res {
+            // Replacing local status is safe to retry. External submissions stay unknown.
+            if !resume_local {
+                journal.finish(operation_id, "unknown", None)?;
+            }
+            if review.draft.is_none()
+                && let Some(tc) = telemetry
+            {
+                let mut ev = TelemetryEvent::new(
+                    TelemetryComponent::OrcaDaemon,
+                    TelemetryEventKind::DmReceive,
+                    TelemetryOutcome::Error,
+                );
+                ev.duration_ms = dm_started.elapsed().as_millis().min(3_600_000) as u64;
+                ev.transport_link = dm_link;
+                tc.record_event_nonblocking(ev);
+                let _ = tc.flush_events_best_effort().await;
+            }
+            return Err(err);
+        }
+
+        accept(
+            journal,
+            json!({"outcome":outcome,"approval_id":record.approval_id}),
+        )?;
+        report.escalated += 1;
     }
     if let Some(tc) = telemetry {
         let mut ev = TelemetryEvent::new(
@@ -458,4 +397,58 @@ pub(super) async fn receive<R: ReasonTransport>(
     }
 
     Ok(())
+}
+
+struct Review {
+    draft: Option<String>,
+    verdict: &'static str,
+    confidence: JudgeConfidence,
+    reason_ja: String,
+    violated_rules: Vec<String>,
+    latency_ms: Option<u64>,
+}
+
+async fn respond(
+    policy: &PolicyConfig,
+    resolved_peer: &ResolvedPeer,
+    tier_cfg: &TierConfig,
+    inbound: &VerifiedInbound<'_>,
+    responder_driver: &dyn LlmDriver,
+    judge_driver: &dyn LlmDriver,
+    dlp: &DlpScanner,
+) -> Result<waa_policy::ResponderOutput, OrcaError> {
+    let VerifiedInbound {
+        sender_owner_id,
+        body,
+        ..
+    } = *inbound;
+    let resp_out = if policy.escalation.chat_only
+        || !responder_driver.verified(policy)
+        || !judge_driver.verified(policy)
+    {
+        waa_policy::ResponderOutput {
+            action: ResponderAction::NeedsOwner,
+            draft_reply: None,
+            safe_summary: "署名確認済みの新着通知です。".to_string(),
+        }
+    } else {
+        // Load ONLY this peer's tier projection (other tiers are physically excluded).
+        let projection_json = ProjectionStore::load_tier(policy, resolved_peer.tier)?;
+
+        // Layer 2a: Tool-Zero Responder / Triage LLM.
+        let responder_input = ResponderInput {
+            peer_label: resolved_peer.label.clone(),
+            peer_owner_id: sender_owner_id.to_string(),
+            tier_name: resolved_peer.tier,
+            tier_description: tier_cfg.description.clone(),
+            projection_json,
+            allowed_topics: resolved_peer.allowed_topics.clone(),
+            peer_rules: resolved_peer.rules.clone(),
+            peer_message: body.to_string(),
+        };
+        let timeout = Duration::from_secs(policy.llm.timeout_secs);
+        run_responder(responder_driver, &responder_input, dlp, timeout).await
+    };
+
+    Ok(resp_out)
 }
