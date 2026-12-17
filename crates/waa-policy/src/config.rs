@@ -11,6 +11,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use waa_core::validation::{expand_tilde, resolve_local_path, resolve_path};
 
 use crate::error::PolicyError;
+use crate::telemetry::{ResolvedTelemetryClient, TelemetryConfig};
 
 pub const POLICY_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_MAX_INBOUND_BYTES: usize = 16384;
@@ -473,6 +474,8 @@ struct RawPolicyConfig {
     #[serde(default)]
     escalation: EscalationConfig,
     #[serde(default)]
+    telemetry: TelemetryConfig,
+    #[serde(default)]
     never_share: Vec<String>,
     #[serde(default)]
     project_collab: Option<ProjectCollabConfig>,
@@ -532,6 +535,7 @@ pub struct PolicyConfig {
     pub global_wake_limit_per_hour: u32,
     pub dlp: DlpConfig,
     pub escalation: EscalationConfig,
+    pub telemetry: TelemetryConfig,
     pub never_share: Vec<String>,
     pub project_collab: Option<ProjectCollabConfig>,
     pub groups: BTreeMap<String, GroupPolicyConfig>,
@@ -725,6 +729,7 @@ impl PolicyConfig {
             global_wake_limit_per_hour: raw.global_wake_limit_per_hour,
             dlp: raw.dlp,
             escalation: raw.escalation,
+            telemetry: raw.telemetry,
             never_share: raw.never_share,
             project_collab: raw.project_collab,
             groups: raw.groups,
@@ -978,6 +983,9 @@ impl PolicyConfig {
             }
         }
 
+        if self.telemetry.enabled {
+            let _ = self.telemetry_client()?;
+        }
         Ok(())
     }
 
@@ -1125,6 +1133,11 @@ impl PolicyConfig {
                 .map_err(|_| PolicyError::config("Invalid group manifest_file path"));
         }
         Ok(self.groups_dir().join(format!("{group_id}.json")))
+    }
+
+    /// Resolves the opt-in telemetry client (returns `Ok(None)` when `telemetry.enabled = false`).
+    pub fn telemetry_client(&self) -> Result<Option<ResolvedTelemetryClient>, PolicyError> {
+        ResolvedTelemetryClient::from_config(&self.base_dir, &self.state_dir, &self.telemetry)
     }
 }
 

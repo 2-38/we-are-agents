@@ -1,0 +1,27 @@
+[Unit]
+Description=We Are Agents local loopback cloudflared metrics telemetry forwarder
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Scrapes ONLY the 4 allowlisted cloudflared_tunnel_* metrics from local loopback
+# (redirects disabled) and forwards them over your private VPN to the central collector.
+# Replace <METRICS_PORT> and <PRIVATE_VPN_IP> with your local values.
+ExecStart=/usr/local/bin/waa telemetry scrape-cloudflared \
+  --metrics-url http://127.0.0.1:<METRICS_PORT>/metrics \
+  --collector-url http://<PRIVATE_VPN_IP>:19420 \
+  --token-file /etc/we-are-agents-telemetry/token \
+  --spool /var/lib/we-are-agents-telemetry/cloudflared-spool.sqlite3 \
+  --interval-secs 60
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/we-are-agents-telemetry
+
+[Install]
+WantedBy=multi-user.target

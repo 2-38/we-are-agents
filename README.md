@@ -259,6 +259,7 @@ Rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 | --- | --- | --- |
 | [docs/orca.md](docs/orca.md) | Orca Bot (Knowledge Projections, Tool-Zero LLM, Judge, Outbox, `project_collab`) | English |
 | [docs/groups.md](docs/groups.md) | Group protocol (`waa-group-v1:`), in-band manifest auto-sync, `project_collab`, partner onboarding | Japanese |
+| [docs/telemetry.md](docs/telemetry.md) | Opt-in private central operational telemetry (`waa telemetry`) and local `cloudflared` metrics scraper | Japanese |
 | [docs/architecture.md](docs/architecture.md) | Ownership, the relay, and delivery states | Japanese |
 | [docs/public-relay.md](docs/public-relay.md) | A public relay behind Cloudflare Tunnel | Japanese |
 | [docs/identity.md](docs/identity.md) | Owners, signing keys, and policies | Japanese |

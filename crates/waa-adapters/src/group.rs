@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -12,7 +13,8 @@ use waa_identity::{GroupManifest, GroupMember, GroupRole, IdentityError, Identit
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, MailboxError};
 use waa_policy::{
     GroupHistoryEntry, GroupHistoryStore, PolicyConfig, PolicyError, PostReservationRequest,
-    utc_now_iso8601,
+    ResolvedTelemetryClient, TelemetryComponent, TelemetryEvent, TelemetryEventKind,
+    TelemetryOutcome, utc_now_iso8601,
 };
 
 pub const DEFAULT_GROUP_SESSION: &str = "group-cli";
@@ -603,6 +605,22 @@ fn validate_post_permission(
     Ok((manifest, self_member))
 }
 
+fn optional_sibling_telemetry_client(gate: &IdentityGate) -> Option<ResolvedTelemetryClient> {
+    let groups_dir = gate.groups_dir();
+    if groups_dir.file_name() == Some(OsStr::new("groups"))
+        && let Some(parent) = groups_dir.parent()
+    {
+        let policy_path = parent.join("policy.toml");
+        if policy_path.is_file()
+            && let Ok(policy) = PolicyConfig::load(&policy_path)
+            && let Ok(Some(tc)) = policy.telemetry_client()
+        {
+            return Some(tc);
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_post(
     group_id: &str,
@@ -620,8 +638,10 @@ pub fn run_post(
     let b = binding.ok_or_else(|| GroupCliError::new("--binding is required for post"))?;
     // Enforce local manifest/archived/membership/role rejections BEFORE connecting to Reason.
     let _ = validate_post_permission(&gate, group_id)?;
+    let telemetry = optional_sibling_telemetry_client(&gate);
+    let started = Instant::now();
     let mb = connect_group_mailbox(&b, gate.groups_dir(), session)?;
-    run_post_with_mailbox(
+    let res = run_post_with_mailbox(
         &gate,
         &mb,
         group_id,
@@ -631,7 +651,30 @@ pub fn run_post(
         wake,
         history_path,
         idempotency_key,
-    )
+    );
+    if let Some(tc) = telemetry {
+        let outcome = match &res {
+            Ok(v) if v.get("partial_failure").and_then(Value::as_bool) == Some(true) => {
+                TelemetryOutcome::Partial
+            }
+            Ok(_) => TelemetryOutcome::Ok,
+            Err(_) => TelemetryOutcome::Error,
+        };
+        let mut ev = TelemetryEvent::new(
+            TelemetryComponent::GroupCli,
+            TelemetryEventKind::GroupPost,
+            outcome,
+        );
+        ev.duration_ms = started.elapsed().as_millis().min(3_600_000) as u64;
+        tc.record_event_nonblocking(ev);
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            let _ = rt.block_on(tc.flush_events_best_effort());
+        }
+    }
+    res
 }
 
 #[allow(clippy::too_many_arguments)]
