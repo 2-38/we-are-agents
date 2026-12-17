@@ -12,6 +12,10 @@ import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  versionRequest,
+  modernVersion,
+  oldVersions,
+  complete,
   identity,
   channel,
   encode,
@@ -1446,30 +1450,61 @@ async function prepare(session) {
     tty().print("codex -c " + quote(clientConfig("codex", command, args)));
   if (tool && !["claude-code", "codex"].includes(tool)) {
     tty().print("今回の設定（JSON）");
-    tty().print(clientConfig(tool, command, args));
+    tty().print(
+      clientConfig(tool, command, args, process.env.WAA_TTY_SEND === "1"),
+    );
   }
   tty().print("終了するにはこの端末で Ctrl+C を押してください。");
-  const timer = setTimeout(() => listener.close(), 180000);
-  const [socket] = await Promise.race([
-    once(listener, "connection"),
-    once(listener, "close").then(() => {
-      throw Error();
-    }),
-  ]);
-  clearTimeout(timer);
-  listener.close();
-  process.removeListener("exit", cleanup);
-  cleanup();
-  tty().print(
-    tool
-      ? "MCP 起動・本人の許可待ち。session_read を呼び出してください。"
-      : "接続しました。",
-  );
+  listener.maxConnections = 1;
+  let claimed = false,
+    current;
+  const timer = setTimeout(() => {
+    listener.close();
+    current?.destroy();
+  }, 180000);
+  function claim() {
+    if (claimed) return;
+    claimed = true;
+    clearTimeout(timer);
+    listener.close();
+    process.removeListener("exit", cleanup);
+    cleanup();
+  }
   try {
-    await serve(session, socket, socket);
+    for await (const [socket] of connections(listener)) {
+      current = socket;
+      if (!tool) claim();
+      tty().print(
+        tool
+          ? "MCP 起動・本人の許可待ち。session_read を呼び出してください。"
+          : "接続しました。",
+      );
+      try {
+        await serve(session, socket, socket, claim);
+      } finally {
+        socket.destroy();
+      }
+      if (claimed || !listener.listening) break;
+    }
   } finally {
-    socket.destroy();
+    clearTimeout(timer);
+    if (listener.listening) listener.close();
     tty().print("切断済み。専用環境の一時設定を削除してください。");
+  }
+}
+async function* connections(listener) {
+  while (listener.listening) {
+    const next = await new Promise((resolve) => {
+      const finish = (socket) => {
+        listener.off("connection", finish);
+        listener.off("close", finish);
+        resolve(socket);
+      };
+      listener.once("connection", finish);
+      listener.once("close", finish);
+    });
+    if (!next) return;
+    yield [next];
   }
 }
 async function attach(path) {
@@ -1487,14 +1522,25 @@ async function attach(path) {
   await once(socket, "close");
 }
 
-async function serve(session, input = process.stdin, output = process.stdout) {
-  const reply = (data) =>
+async function serve(
+  session,
+  input = process.stdin,
+  output = process.stdout,
+  claim = () => {},
+) {
+  const serverInfo = { name: "waa-session", version: "1.0.0" };
+  let modern, method;
+  const reply = (data) => {
+    if (modern && data.result)
+      data.result = complete(method, data.result, serverInfo);
     output.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
+  };
   const diagnose = diagnosisEnabled ? diagnostics(session) : null;
   let linked = !tool;
   const offered =
     tool && process.env.WAA_TTY_SEND !== "1" ? tools.slice(0, 1) : tools;
   const available = diagnose ? [...offered, diagnosticTool] : offered;
+  const calls = new Set();
   let checkedRead = false;
   let ready = false;
   const lines = createInterface({ input, terminal: false });
@@ -1506,9 +1552,26 @@ async function serve(session, input = process.stdin, output = process.stdout) {
       if (req.id === undefined) continue;
       id = req.id;
       check(req.jsonrpc === "2.0" && ["number", "string"].includes(typeof id));
+      const version = versionRequest(req);
+      method = req.method;
+      modern = version.modern;
+      if (version.error) {
+        reply({ id, error: version.error });
+        continue;
+      }
+      if (modern && method === "server/discover") {
+        reply({
+          id,
+          result: {
+            supportedVersions: [modernVersion, ...oldVersions],
+            capabilities: { tools: {} },
+          },
+        });
+        continue;
+      }
       if (req.method === "initialize") {
         ready = true;
-        session.ready();
+        if (!tool) session.ready();
         if (diagnose)
           tty().print(
             "MCP 初期化を確認。承認後に session_read を呼ぶと読み取り経路を確認します。AI の結果はこの端末で確認してください。",
@@ -1531,7 +1594,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
         });
         continue;
       }
-      check(ready);
+      check(ready || modern);
       if (req.method === "ping") {
         reply({ id, result: {} });
         continue;
@@ -1549,6 +1612,12 @@ async function serve(session, input = process.stdin, output = process.stdout) {
       }
       const { name, arguments: args } = req.params;
       check(available.some((t) => t.name === name));
+      check(
+        !calls.has(id) &&
+          calls.size < 10000 &&
+          (typeof id !== "string" || id.length <= 128),
+      );
+      calls.add(id);
       if (!linked) {
         if (!session.connected()) {
           check(name === "session_read");
@@ -1569,6 +1638,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
           });
           continue;
         }
+        claim();
         const consent = await tty().ask(
           profiles[tool][0] +
             " ｜ 照合コード " +
@@ -1586,6 +1656,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
           return;
         }
         linked = true;
+        session.ready();
         tty().print("接続済み。権限は今回の1接続のみです。");
       }
       let data;

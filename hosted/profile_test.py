@@ -31,8 +31,18 @@ def pair(profile, write, allow):
         host.client = subprocess.Popen([server["command"], *server["args"]],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, env={})
-        host.rpc("initialize", {"protocolVersion":"2025-06-18"})
-        names = [tool["name"] for tool in host.rpc("tools/list", {})["result"]["tools"]]
+        meta={"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+        for method in ("server/discover","tools/list"):
+            result=host.rpc(method,{"_meta":meta})["result"]
+            assert result["ttlMs"]==0 and result["cacheScope"]=="private" and result["resultType"]=="complete"
+        assert host.rpc("tools/list",{"_meta":dict(meta,**{"io.modelcontextprotocol/protocolVersion":"1900-01-01"})})["error"]["code"]==-32022
+        host.client.stdin.close()
+        assert host.client.wait(timeout=5)==0
+        host.client = subprocess.Popen([server["command"], *server["args"]],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, env={})
+        if write: host.rpc("initialize", {"protocolVersion":"2025-06-18"})
+        names = [tool["name"] for tool in host.rpc("tools/list", {"_meta":meta})["result"]["tools"]]
         assert names == (["session_read","session_send"] if write else ["session_read"])
         if not write:
             assert "error" in host.send("test",None)
@@ -42,6 +52,7 @@ def pair(profile, write, allow):
             time.sleep(.25)
         assert "result" in guest.send("sample","SEND")
         request = {"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"session_read"}}
+        if not write: request["params"]["_meta"]=meta
         print(json.dumps(request), file=host.client.stdin, flush=True)
         host.read("LINK と入力: ")
         assert not select.select([host.client.stdout],[],[],.12)[0]
@@ -54,6 +65,7 @@ def pair(profile, write, allow):
         result = json.loads(reply["result"]["content"][0]["text"])
         assert result["write"] == write
         assert [m["text"] for m in result["messages"]] == ["sample"]
+        if not write: host.rpc("initialize", {"protocolVersion":"2025-06-18"})
         assert host.receive()["messages"] == []
         if write:
             assert "error" in host.send("test","no")

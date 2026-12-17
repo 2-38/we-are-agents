@@ -23,7 +23,12 @@ test("only selected local formats contain the single attach command", () => {
       continue;
     }
     const c = JSON.parse(out);
-    const tool = (c.servers || c.mcpServers || c.mcp.servers).waa;
+    const tool = (
+      c.servers ||
+      c.mcpServers ||
+      c.context_servers ||
+      c.mcp.servers
+    ).waa;
     if (id === "opencode") assert.deepEqual(tool.command, [cmd, ...args]);
     else {
       assert.equal(tool.command, cmd);
