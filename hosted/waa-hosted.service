@@ -8,6 +8,7 @@ Group=waa-hosted
 WorkingDirectory=/opt/waa-hosted
 EnvironmentFile=/etc/waa-hosted/service.env
 Environment=WAA_DB=/var/lib/waa-hosted/service.sqlite
+Environment=WAA_STATUS_FILE=/var/lib/waa-hosted/rooms.json
 LoadCredential=audit:/etc/waa-hosted/audit.key
 Environment=WAA_AUDIT_KEY=%d/audit
 UnsetEnvironment=WAA_TEST NODE_OPTIONS

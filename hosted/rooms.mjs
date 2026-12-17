@@ -81,7 +81,7 @@ export function rooms({
     );
     return { name: bot.name, bot: bot.id };
   }
-  return async function execute(action, b, s, ip) {
+  async function execute(action, b, s, ip) {
     if (action === "bots") {
       check(s);
       return bots(s.owner);
@@ -255,5 +255,8 @@ export function rooms({
     queue.push({ n: b.n, box: b.box });
     if (queue.length > 8) queue.shift();
     return {};
-  };
+  }
+  execute.count = () =>
+    [...rooms.values()].filter((r) => valid(r) && r.end > now()).length;
+  return execute;
 }

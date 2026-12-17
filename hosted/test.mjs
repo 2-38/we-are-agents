@@ -1,3 +1,4 @@
+import { probe } from "./probe.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -6,8 +7,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 const origin = "http://localhost:18476";
 test("isolated hosted service", async (t) => {
+  const statusDir = mkdtempSync(tmpdir() + "/waa-status-");
+  t.after(() => rmSync(statusDir, { recursive: true, force: true }));
+  const statusFile = statusDir + "/rooms";
   const child = spawn(process.execPath, ["server.mjs"], {
-    env: { WAA_TEST: "1" },
+    env: { WAA_TEST: "1", WAA_STATUS_FILE: statusFile },
     stdio: "inherit",
   });
   t.after(() => child.kill());
@@ -99,6 +103,12 @@ test("isolated hosted service", async (t) => {
   await page.fill("#nickname", "招待者");
   await page.click("#start");
   await page.waitForSelector("#qr");
+  child.kill("SIGUSR2");
+  for (let i = 0; i < 100 && !existsSync(statusFile); i++) await delay(20);
+  const status = JSON.parse(readFileSync(statusFile));
+  assert.ok(status.rooms >= 1);
+  assert.deepEqual(Object.keys(status).sort(), ["rooms", "timestamp"]);
+  assert.equal(statSync(statusFile).mode & 0o777, 0o600);
   const link = await page.inputValue("#link");
   await guest.goto(link).catch(() => {
     throw Error("navigation failed");
@@ -123,6 +133,17 @@ test("isolated hosted service", async (t) => {
   await page.click("#end");
   await guest.getByText("最初に戻る").waitFor();
   await verifyMcp(t, page);
+  await probe(browser, origin);
+  assert.equal(
+    (
+      await page.request.post(origin + "/api/finish", {
+        headers: { Origin: origin },
+        data: {},
+      })
+    ).status(),
+    400,
+  );
+  assert.equal(await page.locator("#keys div").count(), 1);
 });
 import { identity, channel, encode, ticketHash } from "./channel.js";
 async function verifyRooms(page) {
@@ -211,7 +232,14 @@ async function verifyRooms(page) {
   await api("join", one);
   await assert.rejects(api("join", one));
 }
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  statSync,
+  readFileSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 async function verifyMcp(t, page) {

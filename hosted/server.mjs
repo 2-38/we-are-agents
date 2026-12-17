@@ -1,7 +1,7 @@
 import { rooms } from "./rooms.mjs";
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { randomBytes, createHash, createCipheriv } from "node:crypto";
 import {
   generateAuthenticationOptions,
@@ -136,18 +136,26 @@ async function api(action, b, req, res, ip) {
   if (action === "begin") {
     limit("auth" + ip, 20);
     const mode = b.mode;
-    check(["add", "register", "login"].includes(mode) && pending.size < 2000);
+    check(
+      ["add", "register", "login", "delete"].includes(mode) &&
+        pending.size < 2000,
+    );
     if (mode === "add") fresh(s);
-    const user = mode === "add" ? owner : token();
+    const deleting = mode === "delete";
+    if (deleting) check(s);
+    const user = mode === "add" || deleting ? owner : token();
     const display =
-      mode === "login"
+      mode === "login" || deleting
         ? null
         : mode === "add"
           ? sql("select name from users where id=?").get(owner).name
           : name(b.name);
     const options =
-      mode === "login"
+      mode === "login" || deleting
         ? await generateAuthenticationOptions({
+            allowCredentials: deleting
+              ? list(owner).map(({ id }) => ({ id }))
+              : undefined,
             rpID,
             userVerification: "required",
           })
@@ -186,12 +194,13 @@ async function api(action, b, req, res, ip) {
       requireUserVerification: true,
     };
     let user = p.user;
-    if (p.mode === "login") {
+    if (p.mode === "login" || p.mode === "delete") {
       const k = sql("select * from keys where id=?").get(b.response.id);
       check(
         k &&
-          b.response.response.userHandle ===
-            Buffer.from(k.owner).toString("base64url"),
+          (b.response.response.userHandle ===
+            Buffer.from(k.owner).toString("base64url") ||
+            (p.mode === "delete" && !b.response.response.userHandle)),
       );
       const v = await verifyAuthenticationResponse({
         ...args,
@@ -206,6 +215,28 @@ async function api(action, b, req, res, ip) {
           ).changes,
       );
       user = k.owner;
+      if (p.mode === "delete") {
+        check(
+          s &&
+            sessions.get(sid) === s &&
+            s.end > now() &&
+            owner === p.user &&
+            owner === user,
+        );
+        db.exec("begin");
+        try {
+          sql("delete from bots where owner=?").run(owner);
+          sql("delete from keys where owner=?").run(owner);
+          check(sql("delete from users where id=?").run(owner).changes === 1);
+          audit("delete", owner);
+          db.exec("commit");
+        } catch (e) {
+          db.exec("rollback");
+          throw e;
+        }
+        logoutAll(owner);
+        return {};
+      }
     } else {
       const v = await verifyRegistrationResponse(args);
       check(v.verified);
@@ -254,6 +285,21 @@ const dispatch = rooms({
   audit,
   fresh,
 });
+// Optional local signal. No route, participant data or room identifier.
+if (process.env.WAA_STATUS_FILE)
+  process.on("SIGUSR2", () => {
+    const path = process.env.WAA_STATUS_FILE;
+    try {
+      writeFileSync(
+        path + ".new",
+        JSON.stringify({ timestamp: now(), rooms: dispatch.count() }),
+        { mode: 0o600 },
+      );
+      renameSync(path + ".new", path);
+    } catch {
+      console.error("Unable to update local room count");
+    }
+  });
 const assets = new Map();
 for (const [path, file, type] of [
   ["/", "index.html", "text/html"],
