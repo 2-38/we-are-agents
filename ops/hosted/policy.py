@@ -20,6 +20,7 @@ PUBLIC = Path("/var/lib/waa-publish")
 CONF = Path("/etc/waa-deploy")
 MAX = 64 * 1024 * 1024
 BUNDLE = 512 * 1024
+PROXIES = {}
 
 
 def require(value):
@@ -50,7 +51,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url, limit=2**20):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(PROXIES), NoRedirect())
     opener.addheaders = [("User-Agent", "We-Are-Agents-Hosted-Deployment/1.0")]
     with opener.open(url, timeout=12) as response:
         data = response.read(limit + 1)
@@ -126,6 +127,11 @@ def signed_identity(verified, commit, run, attempt, sha):
 
 
 def verify(directory, commit, run, attempt):
+    verify_bundle(directory, commit, run, attempt)
+    check_run(commit, run, attempt)
+
+
+def verify_bundle(directory, commit, run, attempt):
     """Executed under a separate unprivileged identity against a root-owned snapshot."""
     identity(commit, run, attempt)
     command = [
@@ -156,7 +162,12 @@ def verify(directory, commit, run, attempt):
         capture_output=True,
         timeout=40,
         check=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GH_NO_UPDATE_NOTIFIER": "1"},
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/nonexistent",
+            "GH_NO_UPDATE_NOTIFIER": "1",
+            **proxy_env(),
+        },
     )
     signed_identity(
         json.loads(result.stdout),
@@ -165,4 +176,7 @@ def verify(directory, commit, run, attempt):
         attempt,
         digest((directory / "waa-hosted.tar.gz").read_bytes()),
     )
-    check_run(commit, run, attempt)
+
+
+def proxy_env():
+    return {"https_proxy": PROXIES["https"], "HTTPS_PROXY": PROXIES["https"]} if PROXIES else {}
