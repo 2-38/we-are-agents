@@ -1,3 +1,12 @@
+const accountChanges =
+  typeof BroadcastChannel === "function"
+    ? new BroadcastChannel("waa-account")
+    : null;
+if (accountChanges)
+  accountChanges.onmessage = () => {
+    lockHistory();
+    run(refresh)();
+  };
 const $ = (id) => document.getElementById(id);
 async function api(action, body = {}) {
   const r = await fetch("/api/" + action, {
@@ -6,6 +15,8 @@ async function api(action, body = {}) {
     body: JSON.stringify(body),
   });
   if (!r.ok) throw Error();
+  if (["finish", "remove", "logout"].includes(action))
+    accountChanges?.postMessage("changed");
   return r.json();
 }
 function run(f) {
@@ -26,8 +37,148 @@ function button(parent, label, fn) {
   b.onclick = run(fn);
   parent.append(b);
 }
+import { newCode, vault, expire } from "./vault.js";
+let scope,
+  opened,
+  epoch = 0,
+  lockTimer;
+function lockHistory() {
+  epoch++;
+  clearTimeout(lockTimer);
+  opened = null;
+  $("unlockCode").value = "";
+  $("query").value = "";
+  $("results").replaceChildren();
+  $("opened").hidden = true;
+  $("locked").hidden = false;
+}
+function resetSaving() {
+  $("generated").textContent = "";
+  $("keep").checked = false;
+  $("recorded").checked = false;
+  $("saving").hidden = true;
+}
+function prune() {
+  expire().catch(() => {});
+}
+prune();
+setInterval(prune, 3600000);
+addEventListener("pagehide", () => {
+  lockHistory();
+  resetSaving();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) lockHistory();
+  else prune();
+});
+$("keep").onchange = () => {
+  if (!$("keep").checked) return resetSaving();
+  $("generated").textContent = newCode();
+  $("saving").hidden = false;
+  $("scope").textContent =
+    scope && scope !== "guest"
+      ? "再閲覧にはこのアカウントと保存キーが必要です。"
+      : "ゲスト保存です。このブラウザで保存キーを持つ人が閲覧できます。";
+};
+async function currentScope() {
+  const me = await api("me");
+  if (me.name && !me.archiveScope) throw Error();
+  const id = me.archiveScope || "guest";
+  if (id !== scope) {
+    await refresh();
+    throw Error();
+  }
+  return id;
+}
+function showResults() {
+  const current = opened;
+  if (!current) return;
+  const query = $("query").value.toLocaleLowerCase();
+  const results = $("results");
+  results.replaceChildren();
+  for (const item of current.messages) {
+    if (
+      item.at <= Date.now() - 180 * 86400000 ||
+      ![item.name, item.text].some((x) => x.toLocaleLowerCase().includes(query))
+    )
+      continue;
+    const row = element(results, "article");
+    element(
+      row,
+      "small",
+      new Date(item.at).toLocaleString() +
+        "　" +
+        (item.sent ? "自分 → " + item.name : item.name + " → 自分"),
+    );
+    element(row, "p", item.text);
+    button(row, "この発言を削除", async () => {
+      if (
+        opened !== current ||
+        !confirm("この端末の履歴から発言を削除しますか？")
+      )
+        return;
+      await current.vault.remove(item.id);
+      accountChanges?.postMessage("changed");
+      current.messages = current.messages.filter((m) => m !== item);
+      showResults();
+    });
+  }
+  if (!results.childElementCount)
+    element(results, "p", "該当する発言はありません。");
+}
+$("query").oninput = showResults;
+$("lock").onclick = lockHistory;
+$("erase").onclick = run(async () => {
+  const current = opened;
+  if (current && confirm("この保存キーの発言をすべて削除しますか？")) {
+    await current.vault.remove();
+    accountChanges?.postMessage("changed");
+    lockHistory();
+  }
+});
+$("unlock").onclick = run(async () => {
+  const code = $("unlockCode").value.trim();
+  lockHistory();
+  const attempt = epoch;
+  const archive = await vault(code, await currentScope());
+  const messages = await archive.read();
+  if (attempt !== epoch || document.hidden) return;
+  if (!messages.length) {
+    $("notice").textContent = "この保存キーで開ける履歴はありません。";
+    return;
+  }
+  opened = { vault: archive, messages };
+  $("opened").hidden = false;
+  $("locked").hidden = true;
+  showResults();
+  lockTimer = setTimeout(
+    lockHistory,
+    Math.min(
+      300000,
+      ...messages.map((m) => m.at + 180 * 86400000 - Date.now()),
+    ),
+  );
+});
+function record(s, name, text, sent) {
+  if (!s.archive) return;
+  s.archive.save({ name, text, sent }).catch(() => {
+    $("retention").textContent =
+      "保存できない発言がありました。端末の空き容量と保存上限（2000件）を確認してください。";
+  });
+}
 async function refresh() {
   const me = await api("me");
+  const next = me.archiveScope || "guest";
+  if (scope !== next) {
+    lockHistory();
+    resetSaving();
+    if (session?.archive) {
+      session.archive = null;
+      $("retention").textContent =
+        "アカウント変更により以降の保存を停止しました。";
+    }
+    scope = next;
+  }
   $("guest").hidden = !!me.name;
   $("member").hidden = !me.name;
   $("who").textContent = me.name || "";
@@ -56,7 +207,7 @@ for (const mode of ["register", "login", "add", "delete"])
     if (
       mode === "delete" &&
       !confirm(
-        "このアカウント、すべてのパスキー登録とBot登録を削除します。復元できません。端末の保存履歴と監査記録は残ります。続けますか？",
+        "このアカウント、すべてのパスキー登録とBot登録を削除します。復元できません。削除後は端末の保存履歴を開けません。必要なら先に端末の履歴を削除してください。監査記録は残ります。続けますか？",
       )
     )
       return;
@@ -116,6 +267,8 @@ let session;
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
 function stop() {
   session = null;
+  lockHistory();
+  resetSaving();
   fragment = "";
   $("peers").replaceChildren();
   $("share").hidden = true;
@@ -130,6 +283,15 @@ $("start").onclick = run(async () => {
   if (session) return;
   $("start").disabled = true;
   try {
+    const saving = $("keep").checked;
+    if (saving && !$("recorded").checked) {
+      $("notice").textContent =
+        "保存キーを控えて確認欄にチェックしてください。";
+      return;
+    }
+    const archive = saving
+      ? await vault($("generated").textContent, await currentScope())
+      : null;
     const self = await identity();
     const [room, secret, pinned] = joining
       ? fragment.split(".")
@@ -167,7 +329,20 @@ $("start").onclick = run(async () => {
       qr.make();
       $("qr").src = qr.createDataURL(4);
     }
-    session = { self, auth, end, other, secret, seen: {}, peers: new Map() };
+    resetSaving();
+    $("retention").textContent = archive
+      ? "端末に暗号化保存中。終了後も最大180日間、保存キーで閲覧できます。"
+      : "保存しません。終了時にこの画面から会話が消えます。";
+    session = {
+      archive,
+      self,
+      auth,
+      end,
+      other,
+      secret,
+      seen: {},
+      peers: new Map(),
+    };
     $("setup").hidden = true;
     $("session").hidden = false;
     $("until").textContent = new Date(end).toLocaleTimeString() + " まで";
@@ -260,6 +435,7 @@ async function render(s, p) {
         input.disabled = true;
         try {
           await call("send", { id: p.id, ...(await row.link.seal(text)) });
+          record(s, p.name, text, true);
           element(row.log, "p", text).className = "mine";
           input.value = "";
           row.log.scrollTop = row.log.scrollHeight;
@@ -272,7 +448,9 @@ async function render(s, p) {
   for (const m of p.messages) {
     if (m.n !== (s.seen[p.id] || 0) + 1)
       element(row.log, "small", "未受信の発言があります");
-    element(row.log, "p", await row.link.open(m));
+    const text = await row.link.open(m);
+    record(s, p.name, text, false);
+    element(row.log, "p", text);
     s.seen[p.id] = m.n;
     row.log.scrollTop = row.log.scrollHeight;
   }

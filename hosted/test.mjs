@@ -100,6 +100,10 @@ test("isolated hosted service", async (t) => {
     viewport: { width: 375, height: 750 },
   });
   guest.setDefaultTimeout(7000);
+  await page.check("#keep");
+  const code = await page.textContent("#generated");
+  assert.ok(code.length === 43);
+  await page.check("#recorded");
   await page.fill("#nickname", "招待者");
   await page.click("#start");
   await page.waitForSelector("#qr");
@@ -132,6 +136,7 @@ test("isolated hosted service", async (t) => {
   await guest.getByText("受信しました").waitFor();
   await page.click("#end");
   await guest.getByText("最初に戻る").waitFor();
+  await verifyVault(page, guest, code);
   await verifyMcp(t, page);
   await probe(browser, origin);
   assert.equal(
@@ -294,4 +299,86 @@ async function verifyMcp(t, page) {
     }
   }
   throw Error("delivery timeout");
+}
+async function verifyVault(page, guest, code) {
+  const count = (tab) =>
+    tab.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const req = indexedDB.open("waa-local-v1");
+          req.onsuccess = () => {
+            const db = req.result;
+            const list = db
+              .transaction("messages")
+              .objectStore("messages")
+              .getAll();
+            list.onsuccess = () => {
+              db.close();
+              if (
+                list.result.some(
+                  (row) =>
+                    !(row.box instanceof ArrayBuffer) ||
+                    Object.keys(row).sort().join() !== "at,box,id,iv,vault",
+                )
+              )
+                reject(Error());
+              else resolve(list.result.length);
+            };
+          };
+        }),
+    );
+  assert.equal(await count(guest), 0);
+  assert.equal(await count(page), 2);
+  await page.reload();
+  await page.waitForSelector("#member");
+  const unlock = async (key) => {
+    await page.evaluate((value) => {
+      document.getElementById("unlockCode").value = value;
+    }, key);
+    await page.click("#unlock");
+  };
+  await unlock(
+    await page.evaluate(async () => (await import("/vault.js")).newCode()),
+  );
+  await page.waitForSelector("#notice:not(:empty)");
+  assert.equal(await page.locator("#results article").count(), 0);
+  await unlock(code);
+  await page.waitForSelector("#results article");
+  assert.equal(await page.locator("#results article").count(), 2);
+  await page.fill("#query", "受信");
+  assert.equal(await page.locator("#results article").count(), 1);
+  page.once("dialog", (d) => d.accept());
+  await page.click("#results button");
+  await page.waitForSelector("#results article", { state: "detached" });
+  assert.equal(await count(page), 1);
+  await page.click("#logout");
+  await page.waitForSelector("#guest");
+  await unlock(code);
+  await page.waitForSelector("#notice:not(:empty)");
+  assert.equal(await page.locator("#results article").count(), 0);
+  await page.click("#login");
+  await page.waitForSelector("#member");
+  await unlock(code);
+  await page.waitForSelector("#results article");
+  page.once("dialog", (d) => d.accept());
+  await page.click("#erase");
+  await page.waitForSelector("#locked");
+  assert.equal(await count(page), 0);
+  assert.ok(
+    await guest.evaluate(async () => {
+      const { newCode, vault } = await import("/vault.js");
+      const a = await vault(newCode(), "guest"),
+        b = await vault(newCode(), "guest");
+      await a.save({ name: "guest", text: "hello" });
+      if ((await b.read()).length !== 0) return false;
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 181 * 86400000;
+        return (await a.read()).length === 0;
+      } finally {
+        Date.now = now;
+      }
+    }),
+  );
+  assert.equal(await count(guest), 0);
 }

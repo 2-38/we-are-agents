@@ -117,6 +117,7 @@ async function api(action, b, req, res, ip) {
       ? {
           name: sql("select name from users where id=?").get(owner).name,
           keys: list(owner),
+          archiveScope: hash("archive:" + owner),
         }
       : {};
   if (action === "logout") {
@@ -303,6 +304,7 @@ if (process.env.WAA_STATUS_FILE)
 const assets = new Map();
 for (const [path, file, type] of [
   ["/", "index.html", "text/html"],
+  ["/vault.js", "vault.js", "text/javascript"],
   ["/app.js", "app.js", "text/javascript"],
   ["/channel.js", "channel.js", "text/javascript"],
   ["/qr.js", "node_modules/qrcode-generator/dist/qrcode.js", "text/javascript"],

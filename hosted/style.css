@@ -217,3 +217,33 @@ button {
 body {
   background: #fafbfe;
 }
+.choice {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.94rem;
+  padding: 8px 0;
+}
+.choice input {
+  width: auto;
+  flex: none;
+}
+#history h2 {
+  font-size: 20px;
+}
+#generated {
+  display: block;
+  user-select: all;
+  background: #eef3fc;
+  padding: 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  font: 1rem/1.6 monospace;
+}
+#results {
+  max-height: 440px;
+  overflow: auto;
+}
+#results p {
+  white-space: pre-wrap;
+}
