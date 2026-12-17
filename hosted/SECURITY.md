@@ -78,3 +78,9 @@ who owns an external account. If cancellation fails, retry or end the conversati
 A replayed authorization code invalidates its grant, including the bearer and any draft.
 Only a spent code digest survives while its grant is live. See RFC 6749 section 4.1.2 and
 RFC 7009. Fixed registration alone does not advertise client metadata document support.
+
+The optional WAA_CIMD_FILE must be in a trusted directory writable only by the isolated
+metadata operator. Do not grant the web service or the deployment runner write access.
+The application reads only a bounded, read-only, canonical two-client projection.
+It does not make discovery requests. Configured but missing or stale data blocks authorization.
+An operator refresh invalidates the old cache first and can interrupt active grants.
