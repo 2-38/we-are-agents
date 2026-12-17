@@ -202,8 +202,8 @@ pub fn age(path: &Path) {
         .unwrap();
 }
 
-/// Copies live inbox rows into the received archive the way
-/// `integrations/storage/capture.py` does: same schema, `INSERT OR IGNORE`.
+/// Copies live inbox rows into the received archive the way `waa storage capture`
+/// (crates/waa-storage) does: same schema, `INSERT OR IGNORE`, without its checks.
 pub fn capture(fixture: &Direct, ids: &[&str]) -> PathBuf {
     let path = fixture.root.join("received");
     let archive = Connection::open(&path).unwrap();

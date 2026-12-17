@@ -4,25 +4,29 @@ on:
   pull_request:
     paths:
       - 'crates/waa-viewer/**'
+      - 'crates/waa-storage/**'
+      - 'crates/waa-policy/**'
+      - 'integrations/viewer/**'
+      - 'integrations/storage/**'
       - 'crates/waa-cli/**'
       - 'crates/waa-mailbox/**'
       - 'crates/waa-identity/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'integrations/viewer/**'
-      - 'integrations/storage/**'
       - '.github/workflows/viewer.yml'
   push:
     branches: [main]
     paths:
       - 'crates/waa-viewer/**'
+      - 'crates/waa-storage/**'
+      - 'crates/waa-policy/**'
+      - 'integrations/viewer/**'
+      - 'integrations/storage/**'
       - 'crates/waa-cli/**'
       - 'crates/waa-mailbox/**'
       - 'crates/waa-identity/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'integrations/viewer/**'
-      - 'integrations/storage/**'
       - '.github/workflows/viewer.yml'
 
 permissions:
@@ -46,10 +50,28 @@ jobs:
           cargo test --locked -p waa-viewer
           cargo test --locked -p waa-cli --test viewer_cli
           cargo test --locked -p waa-mailbox sent_history
-      - name: Check the Python history reader kept for storage capture, and storage tools
+      - name: Run storage retention, capture and fail-closed CLI tests
         run: |
-          /usr/bin/python3 -m unittest discover -s integrations/viewer
-          /usr/bin/python3 -m unittest discover -s integrations/storage
+          cargo test --locked -p waa-storage
+          cargo test --locked -p waa-cli --test storage_cli
+
+  storage-fuse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install gocryptfs and FUSE 3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gocryptfs fuse3
+      - name: Use the runner's rustup with the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Run the gocryptfs mount, recovery, rotation and corruption test
+        env:
+          WAA_TEST_FUSE: "1"
+        run: cargo test --locked -p waa-cli --test storage_fuse -- --nocapture
 
   e2e:
     runs-on: ubuntu-24.04

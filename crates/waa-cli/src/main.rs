@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+mod storage;
+
 use waa_adapters::{group, mcp, openclaw, orca, pi, t3};
 use waa_core::bootstrap::{default_network_state, ensure_tools, find_root};
 use waa_core::runtime::{PrivateNetworkEnv, prepare_network, read_invite_file};
@@ -128,6 +130,12 @@ enum Commands {
     Viewer {
         #[command(subcommand)]
         command: ViewerCommands,
+    },
+
+    /// Encrypted storage on Linux (gocryptfs): mount guard, capacity, 180-day pruning and receipt capture
+    Storage {
+        #[command(subcommand)]
+        command: storage::StorageCommands,
     },
 }
 
@@ -1617,6 +1625,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 Ok(0)
             }
         },
+        // Storage commands print only their own generic failure line, never `waa: <details>`.
+        Commands::Storage { command } => Ok(storage::run(command)),
         Commands::Viewer { command } => match command {
             ViewerCommands::Serve { config } => {
                 let file = ConfigFile::open(&config).map_err(|e| e.to_string())?;

@@ -74,7 +74,7 @@ Linux だけで使えます。address に wt0 のプライベート IPv4（100.6
 
 ## Python 版からの移行
 
-設定ファイルと `config.json.otp` の場所はそのまま使えます。`python3 integrations/viewer/viewer.py serve|code` は `waa viewer serve|code`、`python3 integrations/viewer/archive.py` は `waa viewer archive` に置き換わりました。systemd のユニットは上記の例に差し替えます。再起動後は新しいコードでログインし直してください。`integrations/viewer/history.py` は `integrations/storage/capture.py` が使うためだけに残しています。
+設定ファイルと `config.json.otp` の場所はそのまま使えます。`python3 integrations/viewer/viewer.py serve|code` は `waa viewer serve|code`、`python3 integrations/viewer/archive.py` は `waa viewer archive` に置き換わりました。systemd のユニットは上記の例に差し替えます。再起動後は新しいコードでログインし直してください。暗号化領域用の `integrations/storage/` の retention.py と capture.py は `waa storage capacity|run|prune|capture` に置き換わりました（[手順](retention.md)）。
 
 ## 検証
 
@@ -88,4 +88,4 @@ node --check crates/waa-viewer/web/app.js
 
 ## 暗号化と期限管理（Linux）
 
-[暗号化領域の移行手順](retention.md) に従い、設定、OTP、送受信・グループ履歴、台帳、Reason DB の全パスを同じ所有者の保護領域に配置します。マウント中、権限を持つプロセスには内容が見えます。個別受信の保管を選ぶ場合のみ direct の対象に `received`（専用 SQLite の絶対パス）を指定し、別プロセスの `integrations/storage/capture.py` で初回取り込み後に viewer を起動します。viewer 自体は引き続き読み取り専用です。元の受信行がない場合に限り保管分を同じ台帳・署名で再検証します。保留中の行を保管分で補いません。保管中は元の行を削除しても保管分が見えるため、削除要請時には両方の所在を確認してください。
+[暗号化領域の移行手順](retention.md) に従い、設定、OTP、送受信・グループ履歴、台帳、Reason DB の全パスを同じ所有者の保護領域に配置します。マウント中、権限を持つプロセスには内容が見えます。個別受信の保管を選ぶ場合のみ direct の対象に `received`（専用 SQLite の絶対パス）を指定し、別プロセスの `waa storage capture` で初回取り込み後に viewer を起動します。viewer 自体は引き続き読み取り専用です。元の受信行がない場合に限り保管分を同じ台帳・署名で再検証します。保留中の行を保管分で補いません。保管中は元の行を削除しても保管分が見えるため、削除要請時には両方の所在を確認してください。
