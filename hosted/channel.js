@@ -1065,8 +1065,58 @@ export const profiles = {
   ],
   "muse-code": [
     "Muse Code",
-    "専用の空フォルダで .mcp.json を作成します。個人用 Muse の設定には使えません。",
+    "対象は専用の空フォルダに置く .mcp.json の mcpServers です。同じプロジェクトで共有されます。個人用 Muse やユーザー共通の settings.json には使いません。",
     "https://meta-models.github.io/muse-code-sdk/1.4/guides/extend/mcp-servers/",
+  ],
+  "github-copilot": [
+    "GitHub Copilot（VS Code）",
+    "VS Code と同じ形式です。空の専用フォルダの .vscode/mcp.json に追加します。Copilot CLI は別の項目を選びます。",
+    "https://code.visualstudio.com/docs/agents/reference/mcp-configuration",
+  ],
+  "devin-local": [
+    "Devin Local",
+    "Local 3.6 以降の専用フォルダで .devin/mcp_config.local.json の mcpServers を使います。共有設定や旧版には追加しません。",
+    "https://docs.devin.ai/desktop/devin-local/customizations",
+  ],
+  "devin-cli": [
+    "Devin CLI",
+    "専用環境の v3000.3 以降で .devin/mcp_config.local.json に指定します。既存設定の移行が起きる環境は使いません。",
+    "https://docs.devin.ai/cli/extensibility/mcp/configuration",
+  ],
+  windsurf: [
+    "Windsurf（旧環境・未確認）",
+    "旧版で mcpServers が使える場合の参考例です。現在の製品は Devin Local を選びます。",
+    "https://docs.devin.ai/desktop/devin-local/customizations",
+  ],
+  "roo-code": [
+    "Roo Code（旧環境・新規非推奨）",
+    "2026年5月に公式リポジトリがアーカイブされました。新規利用は推奨しません。既存版で .roo/mcp.json を使える場合のみ専用環境で確認してください。",
+    "https://github.com/RooCodeInc/Roo-Code",
+  ],
+  "opencode-v1": [
+    "OpenCode 1.x（旧形式）",
+    "空の専用フォルダで opencode.json の mcp 直下に置く形式です。現在の mcp.servers 形式と混ぜないでください。",
+    "https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/v1/content/mcp-servers.mdx",
+  ],
+  cline: [
+    "Cline",
+    "CLI は専用の一時 JSON ファイルを CLINE_MCP_SETTINGS_PATH で指定します。拡張機能の共通設定は変更しません。",
+    "https://docs.cline.bot/mcp/configuring-mcp-servers",
+  ],
+  kiro: [
+    "Kiro",
+    "空の専用ワークスペースの .kiro/settings/mcp.json に指定します。自動承認を追加しないでください。",
+    "https://kiro.dev/docs/mcp/configuration/",
+  ],
+  antigravity: [
+    "Antigravity CLI",
+    "専用の空のワークスペースで .agents/mcp_config.json を使います。IDE のストア設定は対象外です。",
+    "https://antigravity.google/docs/mcp",
+  ],
+  "generic-toml": [
+    "汎用 TOML（未確認）",
+    "mcp_servers の command と args に対応した専用クライアント向けです。現在の共通設定には貼り付けません。",
+    "",
   ],
   "generic-stdio": [
     "その他のローカル MCP",
@@ -1125,6 +1175,13 @@ export function clientConfig(profile, command, args, write = false) {
       JSON.stringify(args) +
       "}"
     );
+  if (profile === "generic-toml")
+    return (
+      "[mcp_servers.waa]\ncommand = " +
+      JSON.stringify(command) +
+      "\nargs = " +
+      JSON.stringify(args)
+    );
   const waa = { command, args };
   if (profile === "zed") return JSON.stringify({ context_servers: { waa } });
   if (profile === "copilot-cli")
@@ -1137,8 +1194,12 @@ export function clientConfig(profile, command, args, write = false) {
         },
       },
     });
-  if (profile === "vscode")
+  if (profile === "vscode" || profile === "github-copilot")
     return JSON.stringify({ servers: { waa: { type: "stdio", ...waa } } });
+  if (profile === "opencode-v1")
+    return JSON.stringify({
+      mcp: { waa: { type: "local", command: [command, ...args] } },
+    });
   if (profile === "opencode")
     return JSON.stringify({
       mcp: { servers: { waa: { type: "local", command: [command, ...args] } } },
@@ -1154,6 +1215,11 @@ function guide() {
   if (!select) return;
   const mode = document.getElementById("permission"),
     role = document.getElementById("role");
+  const route = document.getElementById("route");
+  route.onchange = () => {
+    document.getElementById("browserRoute").hidden = route.value !== "browser";
+    document.getElementById("copyRoute").hidden = route.value !== "copy";
+  };
   for (const [key, [name]] of Object.entries(profiles))
     select.add(new Option(name, key));
   function render() {
@@ -1162,8 +1228,9 @@ function guide() {
     const [name, note, link, manual] = profiles[key];
     const byId = (id) => document.getElementById(id);
     byId("toolNote").textContent = note;
-    byId("summaryNote").textContent =
-      key === "t3-code"
+    byId("summaryNote").textContent = ["roo-code", "windsurf"].includes(key)
+      ? note
+      : key === "t3-code"
         ? "Settings → Tools で空の専用プロジェクトを選びます。同じプロジェクトに共有されるため他のセッションを開かないでください。"
         : manual
           ? note
@@ -1192,8 +1259,18 @@ function guide() {
     byId("reference").href = link || "#tools";
     byId("reference").textContent = name + " の公式資料";
     byId("way").textContent = manual
-      ? "本人が1件ずつ渡す"
+      ? "共有する発言を選ぶ"
       : "専用セッション（stdio MCP）";
+    route.value = [
+      "muse",
+      "pickle",
+      "manus",
+      "perplexity",
+      "gemini-web",
+    ].includes(key)
+      ? "browser"
+      : "copy";
+    route.onchange();
     byId("localSteps").hidden = !!manual;
     byId("manualSteps").hidden = !manual;
     byId("launch").textContent = manual
