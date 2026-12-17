@@ -33,3 +33,4 @@ crc32fast = "1"
 
 hex.workspace = true
 tempfile.workspace = true
+toml.workspace = true

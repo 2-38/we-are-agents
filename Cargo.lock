@@ -1786,6 +1786,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "tokio",
+ "toml",
  "uuid",
  "waa-adapters",
  "waa-core",

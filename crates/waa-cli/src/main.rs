@@ -1,3 +1,4 @@
+mod connect;
 mod media;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,6 +31,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Create, verify or revoke a dedicated local MCP inbox
+    Connect {
+        #[command(subcommand)]
+        command: connect::Commands,
+    },
     /// Owner-confirmed, direct peer media transfer
     Media {
         #[command(subcommand)]
@@ -834,6 +840,7 @@ fn strip_leading_double_dash(args: Vec<String>) -> Vec<String> {
 fn run(cli: Cli) -> Result<i32, String> {
     let root = find_root();
     match cli.command {
+        Commands::Connect { command } => connect::run(command),
         Commands::Media { command } => media::run(command),
         Commands::Bootstrap => {
             let tools = ensure_tools(&root).map_err(|e| e.to_string())?;

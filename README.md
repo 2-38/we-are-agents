@@ -136,6 +136,7 @@ The admin adds each confirmed member's public key under `agents` in `team.json` 
 | Client | Command | Signed mode | Automatic wake / escalation | Guide |
 | --- | --- | --- | --- | --- |
 | **Orca Bot** | `waa orca daemon` + `waa orca mcp` | Mandatory | Knowledge Projection + Tool-Zero LLM + Judge + Mode E2 `Needs you` / Mode E1 pull | [docs/orca.md](docs/orca.md) |
+| **Temporary local AI session** | `waa connect profiles` | Mandatory | Pair a read-only stdio client with one trusted peer. Optional replies require a separate owner terminal. | [Setup, test and disconnect](docs/local-tools.md) |
 | **Claude Code / Codex / Cursor (any MCP client)** | `waa mcp --binding <path>` | Mandatory | Pull via signed MCP tools (`identity`, `list_team`, `send_message`, `check_inbox`, `ack_messages`) | Below |
 | **Pi 0.87.1** | `waa pi run --binding <path>` | Optional (recommended) | Extension polls every 1s and steers turns | [docs/pi.md](docs/pi.md) |
 | **T3 Code** | `waa t3 inbox` + `waa t3 wake` | Optional (recommended) | Streamable HTTP `t3_thread_send(mode="queue")` | [docs/t3.md](docs/t3.md) |

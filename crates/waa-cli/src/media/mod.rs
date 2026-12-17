@@ -460,7 +460,7 @@ impl Drop for Pending<'_> {
     }
 }
 
-fn valid_address(owner: &str, to: &str) -> bool {
+pub(crate) fn valid_address(owner: &str, to: &str) -> bool {
     let Some((name, machine)) = to.split_once('@') else {
         return false;
     };
