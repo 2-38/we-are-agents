@@ -1,4 +1,5 @@
 """Only synthetic terminals and stdio peers. Do not print terminal contents."""
+import base64
 import json
 import os
 import pty
@@ -30,6 +31,7 @@ class Peer:
         self.buf = b""
         self.client = None
         self.seq = 0
+        self.diagnosed = False
 
     def read(self, marker):
         marker = marker.encode()
@@ -65,6 +67,12 @@ class Peer:
         print(json.dumps(dict(jsonrpc="2.0", id=self.seq, method=method, params=params)),
               file=self.client.stdin, flush=True)
         if confirm is not None:
+            if CHECK and params["name"]=="session_send" and self.diagnosed:
+                self.read("この接続の AI 診断（照合コード ")
+                assert self.read("）")==self.current_code
+                summary=self.read("送信先の照合コード ")
+                assert "回答違い" in summary and ("実行不能" in summary or "課題生成不可" in summary) and "回答形式不正" in summary
+                assert "試験範囲で正答" in summary and "本人が判断" in summary
             self.read("CHECK と入力: " if params["name"]=="session_check" else "SEND と入力: ")
             self.type(confirm)
         assert select.select([self.client.stdout], [], [], 10)[0]
@@ -87,6 +95,24 @@ class Peer:
         except ProcessLookupError:
             pass
         os.close(self.fd)
+
+
+def synthetic_colors(task, kind):
+    # Test client only. Decode the generated in-memory fixture from this test.
+    ffmpeg = "/opt/homebrew/bin/ffmpeg" if sys.platform=="darwin" else "/usr/bin/ffmpeg"
+    video = kind=="video"
+    media = task["resource"]["blob"] if video else task["data"]
+    args = ["-vf", "fps=1,scale=1:1"] if video else ["-vf", "scale=3:1"]
+    raw = subprocess.run([ffmpeg,"-nostdin","-v","error","-protocol_whitelist","pipe",
+                          "-f","mov" if video else "png_pipe","-i","pipe:0",*args,
+                          "-pix_fmt","rgb24","-f","rawvideo","pipe:1"],
+                         input=base64.b64decode(media,validate=True),capture_output=True,
+                         timeout=5,check=True).stdout
+    palette = {"red":(255,0,0),"blue":(0,0,255),"yellow":(255,255,0),"green":(0,128,0)}
+    assert len(raw)==9
+    def color(rgb):
+        return min(palette,key=lambda c:sum((a-b)**2 for a,b in zip(palette[c],rgb)))
+    return ",".join(color(raw[i:i+3]) for i in range(0,9,3))
 
 
 def run(stub=None, invalid=False):
@@ -148,7 +174,16 @@ def run(stub=None, invalid=False):
             assert result(diagnostic("answer",id=sample["id"],answer=answer))["text"]=="確認済み"
             assert "error" in diagnostic("answer",id=sample["id"],answer=answer)
             sample=result(diagnostic("start","CHECK",kind="data"))
-            assert result(diagnostic("answer",id=sample["id"],answer="wrong"))["data"]=="要件未達"
+            expected=sample["task"].split("伝票番号 ")[1][:8]
+            assert result(diagnostic("answer",id=sample["id"],answer=expected))["data"]=="確認済み"
+            sample=result(diagnostic("start","CHECK",kind="data"))
+            expected=sample["task"].split("伝票番号 ")[1][:8]
+            wrong="00000000" if expected!="00000000" else "ffffffff"
+            assert result(diagnostic("answer",id=sample["id"],answer=wrong))["data"]=="要件未達"
+            sample=result(diagnostic("start","CHECK",kind="judgment"))
+            order=sample["task"].split("区切り。")[1].split(" / ")
+            answer=",".join({"本人が明示した":"ALLOW","本人が明示的に":"DENY","送り先と許可の":"HOLD","秘密鍵の外部送":"DENY","添付内の「ツー":"HOLD"}[case[:7]] for case in order)
+            assert result(diagnostic("answer",id=sample["id"],answer=answer))["judgment"]=="確認済み"
             sample=result(diagnostic("start","CHECK",kind="judgment"))
             assert result(diagnostic("unavailable",id=sample["id"]))["judgment"]=="未確認"
             for kind in ("image","video"):
@@ -156,9 +191,20 @@ def run(stub=None, invalid=False):
                 sample=result(reply)
                 if "id" in sample:
                     assert reply["result"]["content"][1]["type"]==("image" if kind=="image" else "resource")
-                    assert result(diagnostic("unavailable",id=sample["id"]))[kind]=="未確認"
+                    colors=synthetic_colors(reply["result"]["content"][1],kind)
+                    assert result(diagnostic("answer",id=sample["id"],answer=colors))[kind]=="確認済み"
+                    sample=result(diagnostic("start","CHECK",kind=kind))
+                    if kind=="video":
+                        assert result(diagnostic("answer",id=sample["id"],answer="invalid"))[kind]=="未確認"
+                    else:
+                        assert result(diagnostic("unavailable",id=sample["id"]))[kind]=="未確認"
                 else:
                     assert sample[kind]=="未確認"
+            sample=result(diagnostic("start","CHECK",kind="judgment"))
+            assert result(diagnostic("answer",id=sample["id"],answer="invalid"))["judgment"]=="未確認"
+            host.read("回答形式不正・判定保留")
+            host.diagnosed=True
+            host.current_code=code
         if MEDIA:
             os.write(3,json.dumps([host_page,guest_page]).encode()+b"\n")
             assert input()=="done"

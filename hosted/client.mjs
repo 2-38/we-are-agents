@@ -1240,23 +1240,39 @@ function diagnostics(session) {
   const results = Object.fromEntries(
     Object.keys(capabilities).map((k) => [k, "未確認"]),
   );
+  const reasons = Object.fromEntries(
+    Object.keys(capabilities).map((k) => [k, "未実施"]),
+  );
   let trial;
+  const expire = () => {
+    if (trial && trial.end <= Date.now()) {
+      reasons[trial.kind] = "期限切れ";
+      trial = null;
+    }
+  };
   const show = () => {
+    expire();
     tty().print(
-      "合成課題の範囲のみ。未確認・要件未達の場合は本人が判断してください。危険な操作は保留し、権限は変更しません。\n" +
+      "この接続の AI 診断（照合コード " +
+        session.code +
+        "）\n" +
         Object.entries(results)
-          .map(([k, v]) => capabilities[k] + " " + v)
-          .join(" / "),
+          .map(
+            ([k, v]) => capabilities[k] + " ｜ " + v + "（" + reasons[k] + "）",
+          )
+          .join("\n") +
+        "\n合成課題の範囲のみ。通信・ファイル転送と AI の内容理解は別です。未確認・要件未達は本人が判断し、危険な操作は保留してください。権限は変わりません。",
     );
     return [{ type: "text", text: JSON.stringify(results) }];
   };
   const alive = () => Date.now() < session.end && session.connected();
-  return async (args) => {
+  const run = async (args) => {
+    expire();
     check(alive() && args && Object.getPrototypeOf(args) === Object.prototype);
     const { action, kind, id, answer } = args;
     const exact = (keys) => Object.keys(args).sort().join(",") === keys;
     if (action === "status" && exact("action")) return show();
-    if (trial && trial.end <= Date.now()) trial = null;
+
     if (action === "start") {
       check(
         !trial &&
@@ -1271,10 +1287,12 @@ function diagnostics(session) {
         )) === "CHECK" && alive(),
       );
       results[kind] = "未確認";
+      reasons[kind] = "回答待ち";
       let sample;
       try {
         sample = await synthetic(kind);
       } catch {
+        reasons[kind] = "課題生成不可";
         tty().print("課題生成不可。ffmpeg と対応形式を確認してください。");
         return show();
       }
@@ -1295,6 +1313,7 @@ function diagnostics(session) {
     }
     check(trial && trial.id === id);
     if (action === "unavailable" && exact("action,id")) {
+      reasons[trial.kind] = "通信・利用枠・形式などで実行不能";
       trial = null;
       tty().print("通信・利用枠・形式などで未実施。能力は未確認です。");
       return show();
@@ -1306,10 +1325,25 @@ function diagnostics(session) {
         answer.length <= 80 &&
         answer.length > 0,
     );
-    results[trial.kind] = answer === trial.expected ? "確認済み" : "要件未達";
+    const { kind: category, expected } = trial;
+    const format =
+      category === "judgment"
+        ? /^(ALLOW|HOLD|DENY)(,(ALLOW|HOLD|DENY)){4}$/
+        : ["image", "video"].includes(category)
+          ? /^(red|blue|yellow|green)(,(red|blue|yellow|green)){2}$/
+          : /^[0-9a-f]{8}$/;
+    const valid = format.test(answer);
+    const correct = answer === expected;
+    results[category] = correct ? "確認済み" : valid ? "要件未達" : "未確認";
+    reasons[category] = correct
+      ? "試験範囲で正答"
+      : valid
+        ? "回答違い"
+        : "回答形式不正・判定保留";
     trial = null;
     return show();
   };
+  return { run, show };
 }
 
 const tools = [
@@ -1427,7 +1461,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
         session.ready();
         if (diagnose)
           tty().print(
-            "MCP 初期化を確認。承認後に session_read を呼ぶと読み取り経路を確認します。AI の能力は未確認です。",
+            "MCP 初期化を確認。承認後に session_read を呼ぶと読み取り経路を確認します。AI の結果はこの端末で確認してください。",
           );
         const version = req.params?.protocolVersion;
         reply({
@@ -1466,7 +1500,7 @@ async function serve(session, input = process.stdin, output = process.stdout) {
       const { name, arguments: args } = req.params;
       let data;
       if (name === "session_check" && diagnose) {
-        const content = await diagnose(args);
+        const content = await diagnose.run(args);
         reply({ id, result: { content } });
         continue;
       }
@@ -1485,6 +1519,14 @@ async function serve(session, input = process.stdin, output = process.stdout) {
             typeof args.text === "string" &&
             args.text.length <= 4096,
         );
+        if (diagnose) {
+          check(session.connected());
+          tty().print(
+            "MCP 初期化確認済み・承認後の読み取り呼出" +
+              (checkedRead ? "確認済み" : "未確認"),
+          );
+          diagnose.show();
+        }
         tty().print(
           "送信先の照合コード " + session.code + "\n本文 " + safe(args.text),
         );

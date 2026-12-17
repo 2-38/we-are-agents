@@ -40,6 +40,7 @@ test("isolated synthetic diagnostics require opt-in and stay separate from trans
     await page.evaluate(() => document.documentElement.scrollWidth <= 320),
     true,
   );
+  await page.getByText(/結果は試した専用端末/).waitFor();
   const path = dir + "/client.mjs";
   writeFileSync(path, clientSource(origin));
   const child = spawn(
@@ -48,4 +49,8 @@ test("isolated synthetic diagnostics require opt-in and stay separate from trans
     { stdio: ["ignore", "ignore", "inherit"] },
   );
   assert.equal((await once(child, "exit"))[0], 0);
+  assert.deepEqual(
+    await page.locator("#aiInfo dd").allTextContents(),
+    Array(5).fill("未確認"),
+  );
 });
