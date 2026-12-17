@@ -554,6 +554,36 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         )
     }
 
+    /// Computes the deterministic `(sender_address, logical_msg_id)` that `send_group_message`
+    /// will produce for `(group_id, idempotency_key)` on this mailbox session.
+    pub fn preview_group_logical_msg_id(
+        &self,
+        group_id: &str,
+        idempotency_key: &str,
+    ) -> Result<(String, String), MailboxError> {
+        if !is_valid_message_id(idempotency_key) {
+            return Err(MailboxError::msg("Invalid group message identifiers"));
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
+        self.register_locked(&mut guard)?;
+        let sender = guard.address.clone().ok_or_else(|| {
+            MailboxError::msg(format!(
+                "Reason did not return this {} session's address",
+                self.label()
+            ))
+        })?;
+        let encoded_scope = python_json_string_array(&[&self.key, idempotency_key], false);
+        let scoped_key = format!(
+            "waa-grp-{}",
+            hex::encode(Sha256::digest(encoded_scope.as_bytes()))
+        );
+        let logical_msg_id = compute_logical_msg_id(&sender, group_id, &scoped_key)?;
+        Ok((sender, logical_msg_id))
+    }
+
     /// Fans out a signed `waa-group-v1:` `kind = "control"` message (such as `pause`, `resume`,
     /// `manifest_sync`, or `manifest_request`) to active group members and optional extra recipients.
     #[allow(clippy::too_many_arguments)]
