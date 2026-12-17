@@ -38,6 +38,7 @@ function button(parent, label, fn) {
   b.className = "sub";
   b.onclick = run(fn);
   parent.append(b);
+  return b;
 }
 import { participant, mountMedia } from "./channel.js";
 import { newCode, vault, expire } from "./vault.js";
@@ -500,7 +501,7 @@ function handoff(s, p, row, text) {
     }
     return true;
   };
-  button(panel, "確認した部分をコピー", async () => {
+  const copy = button(panel, "確認した部分をコピー", async () => {
     const value = exportText.value;
     if (!allowed(value)) return;
     if (!text.includes(value)) {
@@ -520,7 +521,15 @@ function handoff(s, p, row, text) {
     const reply = field("返答の下書き");
     reply.maxLength = 1024;
     const review = element(panel, "div");
-    reply.oninput = () => review.replaceChildren();
+    reply.oninput = () => {
+      review.replaceChildren();
+      preview.hidden = !reply.value.trim();
+    };
+    const notice = element(
+      panel,
+      "p",
+      "公開番号だけでは参加できません。両画面のブラウザ参加の照合コードを確認します。",
+    );
     const number = field("ブラウザ参加の公開番号（10桁）");
     number.rows = 1;
     number.maxLength = 10;
@@ -528,7 +537,19 @@ function handoff(s, p, row, text) {
     const pairing = element(panel, "div");
     let close;
     exportText.oninput = number.oninput = () => close?.();
-    button(panel, "番号で申請", async () => {
+    function stage(mode) {
+      const active = mode === "active",
+        draft = mode === "draft";
+      notice.hidden =
+        number.parentElement.hidden =
+        apply.hidden =
+          active || draft;
+      copy.hidden = active || draft;
+      reply.parentElement.hidden = active;
+      preview.hidden = active || !reply.value.trim();
+      end.hidden = active;
+    }
+    const apply = button(panel, "番号で申請", async () => {
       close?.();
       const value = exportText.value,
         code = number.value;
@@ -545,7 +566,9 @@ function handoff(s, p, row, text) {
       if (!active()) return;
       close?.();
       pairing.replaceChildren();
+      stage("active");
       close = participant(pairing, {
+        reset: () => stage("idle"),
         active,
         value,
         claim: { ...s.auth, id: p.id, number: code },
@@ -553,17 +576,20 @@ function handoff(s, p, row, text) {
           number.value = "";
           reply.value = v;
           reply.oninput();
+          stage("draft");
           info.textContent =
             "返信案が届きました。宛先と内容を確認してください。";
         },
       });
     });
     let sending = false;
-    button(panel, "返信を確認", async () => {
+    panel.append(reply.parentElement, review);
+    const preview = button(panel, "返信を確認", async () => {
       if (sending) return;
       const value = reply.value;
       if (!allowed(value)) return;
       review.replaceChildren();
+      preview.hidden = true;
       element(review, "strong", "送信先　" + p.name);
       element(review, "p", value);
       button(review, "この内容を送信", async () => {
@@ -579,11 +605,13 @@ function handoff(s, p, row, text) {
           panel.replaceChildren();
         } finally {
           sending = false;
+          preview.hidden = false;
         }
       });
     });
+    preview.hidden = true;
   } else element(panel, "p", "受信のみ。返信はできません。");
-  button(panel, "手渡しを終了", () => panel.replaceChildren());
+  const end = button(panel, "手渡しを終了", () => panel.replaceChildren());
   panel.scrollIntoView({ block: "nearest" });
 }
 
@@ -610,7 +638,7 @@ async function render(s, p) {
             ? "（登録Bot " + p.bot.slice(0, 10) + "）"
             : "（ゲスト）"),
     );
-    element(card, "div", "照合コード　" + link.code);
+    element(card, "div", "会話の照合コード　" + link.code);
     const controls = element(card, "div", joining ? "承認待ち" : "");
     if (!joining) {
       const save = s.destination === "new";
