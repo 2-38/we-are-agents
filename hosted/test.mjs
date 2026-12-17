@@ -191,9 +191,44 @@ test("isolated hosted service", async (t) => {
   await page.fill("textarea", "受信しました");
   await page.getByText("送信", { exact: true }).click();
   await guest.getByText("受信しました").waitFor();
+  await guest.click('nav a[href="#watch"]');
+  assert.equal(await guest.locator("#feed strong").count(), 2);
+  await guest.fill("#filter", "受信");
+  assert.equal(await guest.locator("#feed strong").count(), 1);
+  await guest.click("#activeLink");
+  assert.equal(await page.inputValue("#link"), "");
   await page.click("#end");
   await guest.getByText("最初に戻る").waitFor();
   await verifyVault(page, guest, code);
+  await guest.click('nav a[href="#account"]');
+  await guest.click("#logout");
+  await guest.waitForSelector("#entry");
+  await page.reload();
+  await page.click('nav a[href="#setup"]');
+  await page.fill("#nickname", "試験");
+  await page.click("#start");
+  await page.waitForSelector("#qr");
+  const again = await page.inputValue("#link");
+  await guest.goto(again).catch(() => {
+    throw Error("navigation failed");
+  });
+  await guest.waitForSelector("#entry");
+  assert.ok(
+    await guest.evaluate(
+      () => !location.hash && !sessionStorage.length && !localStorage.length,
+    ),
+  );
+  await guest.click("#login");
+  await guest.waitForSelector("#preview:not(:empty)");
+  assert.ok(await guest.isEnabled("#start"));
+  assert.equal(await page.locator("#peers article").count(), 0);
+  await page.click("#revoke");
+  await page.waitForSelector("#share", { state: "hidden" });
+  await guest.fill("#nickname", "試験");
+  await guest.click("#start");
+  await guest.waitForSelector("#notice:not(:empty)");
+  assert.equal(await page.locator("#peers article").count(), 0);
+  await page.click("#end");
   await verifyMcp(t, page);
   await probe(browser, origin);
   await bridgeTest(browser, origin);
@@ -470,6 +505,10 @@ async function verifyVault(page, guest, code) {
       () =>
         new Promise((resolve, reject) => {
           const req = indexedDB.open("waa-local-v1");
+          req.onupgradeneeded = () => {
+            req.transaction.abort();
+            resolve(0);
+          };
           req.onsuccess = () => {
             const db = req.result;
             const list = db
@@ -511,6 +550,9 @@ async function verifyVault(page, guest, code) {
   await unlock(code);
   await page.waitForSelector("#results article");
   assert.equal(await page.locator("#results article").count(), 2);
+  await page.click('nav a[href="#watch"]');
+  assert.equal(await page.locator("#feed strong").count(), 2);
+  await page.click('nav a[href="#history"]');
   await page.fill("#query", "受信");
   assert.equal(await page.locator("#results article").count(), 1);
   page.once("dialog", (d) => d.accept());

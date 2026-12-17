@@ -1,0 +1,206 @@
+import { test } from "node:test";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { register, issue } from "./account-test.mjs";
+import { clientSource } from "./download.mjs";
+import { identity, encode } from "./channel.js";
+const origin = "http://localhost:18476";
+const nav = (p, id) => p.click('nav a[href="#' + id + '"]');
+test(
+  "passkey owners control isolated Watch streams, capabilities and session lifetime",
+  { timeout: 60000 },
+  async (t) => {
+    const clock =
+      "let offset=0;const real=Date.now;Date.now=()=>real()+offset;process.on('message',ms=>{offset+=ms;process.send(true)})";
+    const server = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(clock),
+        "server.mjs",
+      ],
+      { env: { WAA_TEST: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    t.after(() => server.kill());
+    for (let i = 0; i < 100; i++) {
+      if (server.exitCode !== null) throw Error("server");
+      if (await fetch(origin).catch(() => null)) break;
+      await delay(80);
+    }
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(() => browser.close());
+    const a = await (await browser.newContext()).newPage(),
+      b = await browser.newPage({ viewport: { width: 375, height: 800 } }),
+      anon = await browser.newPage();
+    const data = {
+      minutes: 5,
+      max: 1,
+      name: "試験",
+      ticket: encode(crypto.getRandomValues(new Uint8Array(32))),
+      pub: (await identity()).pub,
+    };
+    const post = (p, action, args) =>
+      p.request.post(origin + "/api/" + action, {
+        headers: { Origin: origin },
+        data: args,
+      });
+    const reject = async (...args) =>
+      assert.equal((await post(...args)).status(), 400);
+    const allow = async (...args) => {
+      const r = await post(...args);
+      assert.ok(r.ok());
+      return r.json();
+    };
+    for (const p of [a, b]) {
+      p.setDefaultTimeout(7000);
+      await p.goto(origin);
+      await register(p);
+      await p.waitForSelector("#watch");
+      await nav(p, "account");
+      await p.click("#logout");
+      await p.click("#login");
+      await p.waitForSelector("#navigation");
+    }
+    const path = mkdtempSync(tmpdir() + "/waa-watch-");
+    t.after(() => rmSync(path, { recursive: true, force: true }));
+    writeFileSync(path + "/cli.mjs", clientSource(origin));
+    for (const both of [true, false]) {
+      const child = spawn(
+        "python3",
+        ["pair_test.py", path + "/cli.mjs", process.execPath, "watch"],
+        { stdio: ["pipe", "ignore", "inherit", "pipe"] },
+      );
+      const ended = once(child, "exit");
+      t.after(() => child.kill());
+      for (const p of [a, b]) {
+        await nav(p, "devices");
+        await p.selectOption("#role", p === a ? "create" : "join");
+        await p.setChecked("#mirror", both || p === a);
+        await p.click("#issue");
+        await p.waitForSelector("#deviceCode:not(:empty)");
+        child.stdin.write((await p.textContent("#deviceCode")) + "\n");
+        await nav(p, "watch");
+      }
+      assert.equal(
+        await Promise.race([
+          once(child.stdio[3], "data").then(() => true),
+          ended.then(() => false),
+        ]),
+        true,
+      );
+      for (const p of [a, b]) {
+        if (!both && p === b) {
+          assert.ok(await p.isVisible("#empty"));
+          continue;
+        }
+        await p.waitForFunction(
+          () => document.querySelectorAll("#feed strong").length === 2,
+        );
+        assert.deepEqual(
+          await p.locator("#feed strong").allTextContents(),
+          p === a ? ["自分", "参加者"] : ["招待者", "自分"],
+        );
+        await p.fill("#filter", "返答");
+        assert.equal(await p.locator("#feed strong").count(), 1);
+        await p.fill("#filter", "");
+        assert.ok(
+          await p.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        );
+      }
+      if (both) {
+        await b.getByText("この端末の表示を停止").click();
+        await b.waitForSelector("#empty");
+        assert.equal(await a.locator("#feed strong").count(), 2);
+        await nav(a, "devices");
+        await a.click("#disconnect");
+        await nav(a, "watch");
+        await b.waitForSelector("#empty");
+      } else {
+        const tab = await a.context().newPage();
+        await tab.goto(origin + "/#account");
+        await a.fill("#filter", "返答");
+        const hold = async (route) => {
+          await delay(1200);
+          await route.continue().catch(() => {});
+        };
+        await a.route("**/api/me", hold);
+        await a.route("**/api/watch", hold);
+        await tab.click("#logout");
+        await a.waitForSelector("#feed:empty", {
+          state: "attached",
+          timeout: 900,
+        });
+        assert.equal(await a.inputValue("#filter"), "");
+        await a.unroute("**/api/me", hold);
+        await a.unroute("**/api/watch", hold);
+        await a.waitForSelector("#entry");
+        await a.fill("#display", "別利用者");
+        await a.click("#register");
+        await a.waitForSelector("#navigation");
+        await nav(a, "watch");
+        await a.waitForSelector("#empty");
+        await tab.waitForSelector("#navigation");
+        await a.goto(origin + "/guide");
+        await a.goBack();
+        await a.waitForSelector("#watch");
+        for (const p of [tab, a])
+          assert.ok(!/質問です|返答です/.test(await p.textContent("body")));
+        await tab.close();
+      }
+      child.stdin.end("finish\n");
+      assert.equal((await ended)[0], 0);
+    }
+    await reject(anon, "create", data);
+    await reject(anon, "device", { role: "create" });
+    await reject(anon, "agent", { op: "start", pub: data.pub });
+    const host = await allow(a, "create", data);
+    const join = {
+      room: host.room,
+      name: "参加",
+      pub: (await identity()).pub,
+      ticket: data.ticket,
+    };
+    await reject(anon, "join", join);
+    const peer = await allow(b, "join", join);
+    const auth = { room: host.room, ...peer };
+    await allow(a, "accept", { ...host, id: peer.id, write: true });
+    for (const p of [a, anon])
+      for (const op of ["poll", "send", "leave"])
+        await reject(p, op, { ...auth, n: 1, box: data.ticket });
+    for (const op of ["poll", "close", "revoke"]) await reject(b, op, host);
+    await allow(b, "logout", {});
+    await reject(b, "poll", auth);
+    assert.equal((await allow(a, "poll", host)).peers.length, 0);
+    const { handle, code: device } = await allow(a, "device", {
+      role: "create",
+      watch: true,
+    });
+    const other = await allow(anon, "create", { ...data, device });
+    await reject(anon, "create", { ...data, device });
+    await reject(anon, "watch", { handle, seen: 0 });
+    await reject(anon, "watch", { handle, seen: 0, device });
+    await allow(a, "disconnect", {});
+    await reject(anon, "poll", { ...other, device });
+    const unused = await issue(a, "create");
+    const advance = async (ms) => {
+      const moved = once(server, "message");
+      server.send(ms);
+      await moved;
+    };
+    await advance(181000);
+    await reject(anon, "create", { ...data, device: unused });
+    const last = await allow(a, "create", data);
+    await advance(8 * 3600000);
+    await reject(a, "poll", last);
+    await reject(a, "create", data);
+  },
+);

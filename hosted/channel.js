@@ -1345,15 +1345,19 @@ function guide() {
   if (!select) return;
   const resetFirst = firstDraft();
   const content = document.getElementById("firstContent");
-  let login;
+  let login,
+    revision = 0;
   async function gate() {
+    const current = ++revision;
     try {
       const r = await fetch("/api/me", {
+        signal: AbortSignal.timeout(4500),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
       const me = await r.json();
+      if (current !== revision) return;
       if (login && me.login !== login) resetFirst();
       login = me.login;
       content.hidden = !login;
@@ -1364,6 +1368,7 @@ function guide() {
   }
   if (typeof BroadcastChannel === "function")
     new BroadcastChannel("waa-account").onmessage = () => {
+      content.hidden = true;
       resetFirst();
       gate();
     };

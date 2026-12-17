@@ -354,7 +354,7 @@ article .handoff, article .handoff div {max-height:none;overflow:visible}
 body:has(#watch){background:white;color:#18181b;font:15px/1.6 system-ui,sans-serif}
 body:has(#watch) header:before {display:none}
 header:has(svg){max-width:1200px;font-size:18px;border-bottom:1px solid #e9e9ec}
-header svg{width:32px;vertical-align:middle}
+header svg{width:130px;vertical-align:middle}
 header:has(svg) span{color:#6b6b74;font-weight:500;margin-left:10px}
 #navigation {display:flex;flex-wrap:wrap;gap:6px}
 #navigation a,#empty>a{font-size:14px;display:inline-block;color:#18181b;padding:7px 10px;border-radius:8px;background:#f5f5f6;text-decoration:none}
@@ -364,7 +364,7 @@ main:has(#watch) section{border:0;border-radius:0}
 main:has(#watch) button:not(.sub){background:#18181b}
 main:has(#watch) .sub{background:#f0f0f2;color:#18181b}
 main:has(#watch) input,main:has(#watch) select{border:1px solid #dedee2;border-radius:9px}
-main:has(#watch) p{color:#52525b}
+main:has(#watch) p:not(.mine){color:#52525b}
 #entry{max-width:440px;margin:3vh auto;text-align:center}
 #entry h1{font-size:27px}
 #entry h2{font-size:17px;margin-top:26px;border-top:1px solid #e9e9ec;padding-top:20px}
@@ -375,6 +375,26 @@ main:has(#watch:not([hidden])){max-width:1200px}
 #watch{display:grid;grid-template-columns:280px minmax(0,1fr);padding:0;border-bottom:1px solid #e9e9ec;min-height:60vh}
 #watch aside{padding:10px 18px 12px 0;border-right:1px solid #e9e9ec}
 #watch h2{font-size:18px}
+#watch aside{display:flex;flex-direction:column;min-width:0}
+#watch aside h2{margin:12px 0 4px;font-size:14px}
+#threadCount{color:#6b6b74;font-weight:400}
+#watchTools{margin-top:auto;display:flex;align-items:center;justify-content:space-between;font-size:13px;color:#6b6b74}
+#watchTools button{padding:6px 10px;margin-right:0}
+#empty svg{width:46px}
+#empty h2{margin:12px 0}
+#feed .outgoing{color:#2a32e2}
+#feed .sub{padding:6px 12px;font-size:13px}
+#navigation a{white-space:nowrap;flex:1 0 auto}
+#navigation a:hover,#navigation a:focus-visible{background:#eeeffe;color:#2a32e2}
+#filter{background:#f6f6f7;font-size:14px;padding:10px 12px}
+#watch input{border-color:transparent}
+#watch input:focus-visible{outline:2px solid #2a32e2}
+#watch #pasteInvite{border-color:#dedee2}
+main:has(#watch) .guide,main:has(#watch) footer{justify-content:center;gap:10px 18px}
+main:has(#watch) .guide a,main:has(#watch) footer a{color:#52525b;text-decoration:none}
+main:has(#watch) #requirements{text-align:center}
+main:has(#watch) #requirements[open]{text-align:left}
+
 #threads button{text-align:left;width:100%;background:white;color:#18181b;margin:2px 0;overflow-wrap:anywhere}
 #threads button[aria-current]{background:#eeeffe;color:#2a32e2}
 #reading{padding:18px 28px;min-width:0}
@@ -390,5 +410,18 @@ main:has(#watch:not([hidden])){max-width:1200px}
 #reading{padding:16px 0}
 #empty{margin:4vh auto}
 #entry{padding:8px}
-#navigation a{font-size:13px;padding:5px 7px}
+#navigation a{font-size:13px;padding:6px 7px}
+#watchTools{margin-top:8px}
+#empty svg{width:36px}
+}
+@media (max-width: 680px) {
+  #navigation {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #navigation a {font-size:12px;padding:8px 1px}
+  #navigation:not(:has(#activeLink:not([hidden]))) a[href="#account"] {grid-column:span 2}
+  #watchTools {margin-top:0}
+  #watch aside:has(#threads:empty) {display:grid;grid-template-columns:1fr auto;align-items:center}
+  #watch aside:has(#threads:empty) #filter {grid-column:1/-1}
+  #watch aside:has(#threads:empty) #threads {display:none}
+  #watch aside:has(#threads:empty) h2 {margin:0}
+  #watchTools {gap:14px}
 }

@@ -323,12 +323,17 @@ export function rooms({
       });
       return { code, handle };
     }
-    if (action === "watch") {
+    if (action === "watch" || action === "unwatch") {
       check(authorized(s));
       const d = [...devices.values()].find(
         (d) => d.handle === b.handle && d.parent === s && d.watch,
       );
       check(authorized(d));
+      if (action === "unwatch") {
+        d.watch = false;
+        d.packets.length = 0;
+        return {};
+      }
       if (!d.used) return { packets: [], remaining: d.end - now() };
       const r = rooms.get(d.room);
       check(r && valid(r) && r.end > now());
@@ -438,7 +443,13 @@ export function rooms({
       const id = hash(b.code),
         p = pairings.get(id);
       pairings.delete(id);
-      check(p && p.end > now() && live(p.session) && bots(p.owner).length < 16);
+      check(
+        p &&
+          (!s || s === p.session) &&
+          p.end > now() &&
+          live(p.session) &&
+          bots(p.owner).length < 16,
+      );
       const bot = token();
       sql("insert into bots values(?,?,?,?)").run(
         bot,

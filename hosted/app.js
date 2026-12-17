@@ -339,6 +339,7 @@ $("logout").onclick = run(async () => {
   await api("logout");
   await refresh();
 });
+$("watchLogout").onclick = $("logout").onclick;
 import {
   watchCipher,
   identity,
@@ -440,6 +441,7 @@ function navigate(target) {
   }
   if (panel !== "watch") $("pasteInvite").value = "";
   if (panel !== "devices") $("deviceCode").textContent = "";
+  if (panel !== "account") $("code").textContent = "";
   drawWatch();
 }
 document.addEventListener("click", (e) => {
@@ -452,6 +454,7 @@ document.addEventListener("click", (e) => {
 function drawWatch() {
   const list = $("threads"),
     feed = $("feed");
+  $("threadCount").textContent = "";
   list.replaceChildren();
   feed.replaceChildren();
   if (!login || panel !== "watch") return;
@@ -478,6 +481,7 @@ function drawWatch() {
     threads.push(...groups.values());
   }
   $("empty").hidden = !!threads.length;
+  $("threadCount").textContent = threads.length;
   const q = $("filter").value.trim().toLocaleLowerCase();
   const visible = threads
     .map((t) => ({
@@ -505,8 +509,17 @@ function drawWatch() {
     "p",
     "参加者　自分・" + current.name + "　／　" + current.source,
   );
+  if (mirrors.has(current.id))
+    button(feed, "この端末の表示を停止", async () => {
+      mirrors.delete(current.id);
+      $("filter").value = "";
+      drawWatch();
+      await api("unwatch", { handle: current.id });
+    });
   for (const m of current.items) {
-    element(feed, "strong", m.sent ? "自分" : m.name);
+    element(feed, "strong", m.sent ? "自分" : m.name).className = m.sent
+      ? "outgoing"
+      : "incoming";
     element(feed, "time", new Date(m.at).toLocaleTimeString("ja-JP"));
     element(feed, "p", m.text);
   }
@@ -537,6 +550,7 @@ async function follow(handle, cipher) {
     }
   } catch {
     mirrors.delete(handle);
+    $("filter").value = "";
     drawWatch();
   } finally {
     clearTimeout(timer);
@@ -624,6 +638,11 @@ setInterval(async () => {
   }
 }, 15000);
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
+function hideInvite() {
+  $("share").hidden = true;
+  $("link").value = "";
+  $("qr").removeAttribute("src");
+}
 function stop() {
   for (const row of session?.peers.values() ?? []) row.media?.close();
   session = null;
@@ -632,9 +651,7 @@ function stop() {
   resetSaving();
   fragment = "";
   $("peers").replaceChildren();
-  $("share").hidden = true;
-  $("link").value = "";
-  $("qr").removeAttribute("src");
+  hideInvite();
   $("until").textContent = "接続終了";
   $("waiting").textContent =
     "接続が終了しました。再接続には新しい招待が必要です。";
@@ -666,6 +683,7 @@ $("start").onclick = run(async () => {
       pub: self.pub,
       ticket: await ticketHash(secret),
     };
+    if (login !== currentLogin) throw Error();
     const destination = joining ? "" : $("destination").value;
     let other, auth, end;
     if (joining) {
@@ -700,6 +718,7 @@ $("start").onclick = run(async () => {
         "/#" +
         [auth.room, secret, self.pub].join(".") +
         (destination ? ".member" : "");
+      $("share").hidden = false;
       $("link").value = link;
       const qr = qrcode(0, "M");
       qr.addData(link);
@@ -739,7 +758,7 @@ $("copy").onclick = run(async () => {
 });
 $("revoke").onclick = run(async () => {
   await call("revoke");
-  $("share").hidden = true;
+  hideInvite();
 });
 $("end").onclick = run(async () => {
   if (!session) return location.reload();
@@ -1250,7 +1269,7 @@ async function poll(s) {
     if (!joining) {
       s.canWrite = state.canWrite !== false;
       $("left").textContent = "残り " + state.left + " 人";
-      $("share").hidden = !state.left;
+      if (!state.left) hideInvite();
     }
     $("waiting").textContent = peers.length
       ? ""
