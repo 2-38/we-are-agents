@@ -1,5 +1,5 @@
 import { encode, decode } from "./channel.js";
-const retention = 180 * 86400000;
+export const retention = 180 * 86400000;
 const utf8 = new TextEncoder();
 const bytes = (x) => utf8.encode(JSON.stringify(x));
 const subtle = crypto.subtle;
