@@ -87,7 +87,7 @@ test(
       assert.equal(denied.status(), 403);
       await page.fill("#key", code);
       await page.click("#pair button");
-      await page.locator("details summary").click();
+      await page.locator("details summary").first().click();
       pages.push(page);
     }
     const [a, b] = pages;
@@ -142,7 +142,8 @@ test(
           : sample,
       );
       await b.getByText(/受信申請/).waitFor();
-      if (rx) await opt(b).check();
+      if (!tx) assert.ok(await opt(b).isHidden());
+      if (rx && tx) await opt(b).check();
       await b.locator("input[type=checkbox]").first().check();
       await b.getByText("保存先を選んで受信").click();
       await b.getByText(/保存完了/).waitFor();

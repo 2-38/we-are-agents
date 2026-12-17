@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs && node --test notice-test.mjs && node --test media-test.mjs"
+    "test": "node --test test.mjs && node --test notice-test.mjs && node --test media-test.mjs && node --test checks-test.mjs"
   },
   "dependencies": {
     "@simplewebauthn/browser": "^14.2.0",
