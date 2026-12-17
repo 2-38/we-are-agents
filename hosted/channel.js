@@ -1456,9 +1456,11 @@ export function participant(panel, owner) {
       !owner && submitted
         ? "本人向けの下書きを預けました。相手には送信されていません。再送は不要です。"
         : result === "cancel"
-          ? "参加を取り消しました。"
+          ? "この画面の参加を中止しました。"
           : "参加終了。期限切れ・取消・通信エラーの場合は新しい番号からやり直してください。",
     ).setAttribute("role", "status");
+    if (!owner && !submitted)
+      el("a", "参加ページに戻って新しい番号を作る").href = "/agent";
   }
   const active = () => !done && panel.isConnected && (!owner || owner.active());
   function action(text, fn) {
@@ -1520,7 +1522,7 @@ export function participant(panel, owner) {
         if (x.personal) {
           el(
             "p",
-            "最初の1件。会話への送信先はありません。本人が両方で許可し、共有した後にだけ AI に操作を戻します。",
+            "最初の1件。送信先はありません。本人が両方で許可して共有後に AI に操作を戻します。片方の通信が30秒止まると終了します。",
           );
           action("不一致のため中止", () => close("cancel"));
         }

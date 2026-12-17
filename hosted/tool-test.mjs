@@ -491,7 +491,8 @@ test(
     await owner.getByText(/相手や登録なしで/).click();
     await owner.waitForSelector("#question");
     await owner.click("#sample");
-    assert.ok((await owner.inputValue("#question")).length > 0);
+    const sample = await owner.inputValue("#question");
+    assert.ok(sample.length > 0);
     await owner.click("#clearFirst");
     await owner.fill("#question", "/#synthetic");
     await owner.click("#previewFirst");
@@ -502,20 +503,48 @@ test(
       "timeout",
       "lost",
       "disconnect",
+      "freeze-owner",
+      "freeze-guest",
+      "resume",
       "success",
     ]) {
       await agent.goto(origin + "/agent");
       await agent.getByRole("button", { name: "公開番号を作る" }).click();
       await agent.waitForSelector("#number");
       const number = (await agent.textContent("#number")).slice(-10);
-      await owner.fill("#question", question);
+      if (mode === "resume") {
+        await advance(31000); // No inactivity cutoff before the number has been claimed.
+        await owner.click("#sample");
+      } else await owner.fill("#question", question);
       await owner.click("#previewFirst");
       await owner.fill("#lookup", number);
       await owner.click("#connectFirst");
       await agent.waitForSelector(".comparison");
       await owner.waitForSelector(".comparison");
       const compare = (page) => page.textContent(".comparison");
-      if (mode === "mismatch") {
+      if (mode.startsWith("freeze-") || mode === "resume") {
+        const paused = mode === "freeze-guest" ? agent : owner;
+        const cdp = await paused.context().newCDPSession(paused);
+        await cdp.send("Page.setWebLifecycleState", { state: "frozen" });
+        try {
+          await advance(mode === "resume" ? 15000 : 31000);
+          if (mode === "resume") await wait(1350);
+          else if (paused === agent) await owner.waitForSelector("#question");
+          else await agent.getByRole("link", { name: /新しい番号/ }).waitFor();
+        } finally {
+          await cdp.send("Page.setWebLifecycleState", { state: "active" });
+          await cdp.detach();
+        }
+      }
+      if (mode.startsWith("freeze-")) {
+        await owner
+          .getByRole("status")
+          .filter({ hasText: /新しい番号/ })
+          .waitFor();
+        await agent.getByRole("link", { name: /新しい番号/ }).click();
+        await agent.waitForSelector("#generate");
+        assert.equal(await agent.locator("#number").count(), 0);
+      } else if (mode === "mismatch") {
         await owner
           .locator(".comparison")
           .evaluate((el) => (el.textContent = "合成の不一致"));
@@ -537,7 +566,9 @@ test(
         await share.waitFor();
         assert.equal(await agent.locator("blockquote").count(), 0);
         await share.click();
-        await agent.getByText(question, { exact: true }).waitFor();
+        await agent
+          .getByText(mode === "resume" ? sample : question, { exact: true })
+          .waitFor();
         await agent.getByRole("textbox", { name: "返信案" }).fill(reply);
         await agent.getByRole("button", { name: "本人に下書きを返す" }).click();
         await owner.getByText(reply, { exact: true }).waitFor();
@@ -560,6 +591,7 @@ test(
         (c) =>
           !c.cookie &&
           !c.body.includes(question) &&
+          !c.body.includes(sample) &&
           !c.body.includes(reply) &&
           !c.url.includes("?") &&
           (!c.url.includes("/api/") || c.url.endsWith("/api/agent")),
@@ -567,7 +599,7 @@ test(
     );
     assert.equal(
       calls.filter((c) => c.body && JSON.parse(c.body).op === "put").length,
-      2,
+      4,
     );
     for (const page of [owner, agent])
       assert.ok(
