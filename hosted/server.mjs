@@ -104,13 +104,11 @@ function fresh(s) {
 }
 const list = (owner) =>
   sql("select id,created from keys where owner=? order by created").all(owner);
-const startingDrained =
-  process.env.WAA_DRAIN_FILE && existsSync(process.env.WAA_DRAIN_FILE);
 async function api(action, b, req, res, ip) {
   if (
-    startingDrained &&
+    process.env.WAA_DRAIN_FILE &&
     action !== "me" &&
-    existsSync(process.env.WAA_DRAIN_FILE)
+    existsSync(process.env.WAA_DRAIN_FILE + ".checking")
   )
     throw Error("checking release");
   const sid = hash(
