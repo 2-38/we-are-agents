@@ -18,6 +18,7 @@ import {
   complete,
   identity,
   channel,
+  watchCipher,
   encode,
   ticketHash,
   pollState,
@@ -621,13 +622,28 @@ const botFile = process.env.WAA_BOT_FILE;
 function check(ok) {
   if (!ok) throw Error();
 }
-let device;
-async function api(action, body) {
+let device, display;
+async function approveDevice(raw, mcp) {
+  const parts = raw.split(".");
+  check(parts.length <= 2 && /^[\w-]{43}$/.test(parts[0]));
+  if (parts.length === 2) {
+    check(parts[0] !== parts[1]);
+    display = await watchCipher(parts[1]);
+    const note =
+      "Watch が有効です。承認後の送受信テキストを本人のブラウザー用に暗号化して転送します。";
+    if (mcp) process.stderr.write(note + "\n");
+    else tty().print(note);
+  }
+  device = parts[0];
+}
+async function api(action, body, stop) {
   const response = await fetch(origin + "/api/" + action, {
     method: "POST",
     headers: { origin, "Content-Type": "application/json" },
     redirect: "error",
-    signal: AbortSignal.timeout(action === "poll" ? 15000 : 8000),
+    signal: stop
+      ? AbortSignal.any([stop, AbortSignal.timeout(4000)])
+      : AbortSignal.timeout(action === "poll" ? 15000 : 8000),
     body: JSON.stringify({ ...body, device }),
   });
   if (response.status >= 500) throw new TypeError();
@@ -996,17 +1012,63 @@ async function configureNotice(session) {
   process.once("exit", () => abort.abort());
 }
 
+// Independent of chat delivery and MCP consumption. Bound the unsent tail,
+// never retry a box, and discard queued text when authorization is lost.
+function watchQueue(auth, name, active) {
+  const cipher = display;
+  display = undefined;
+  if (!cipher) return;
+  const controller = new AbortController();
+  const queue = [];
+  let running = false;
+  function stop() {
+    queue.length = 0;
+    controller.abort();
+  }
+  async function drain() {
+    running = true;
+    try {
+      while (queue.length && !controller.signal.aborted && active()) {
+        const frame = await cipher.seal(queue.shift());
+        if (controller.signal.aborted || !active()) break;
+        await api("mirror", { ...auth, ...frame }, controller.signal);
+      }
+    } catch {
+      // No automatic retransmission or fallback to a plaintext route.
+      stop();
+    } finally {
+      queue.length = 0;
+      running = false;
+    }
+  }
+  return {
+    stop,
+    push(text, sent) {
+      if (controller.signal.aborted || !active()) return;
+      if (queue.length >= 16) queue.shift();
+      queue.push({ name, text, sent, at: Date.now() });
+      if (!running) void drain();
+    },
+  };
+}
+
 function conversation(auth, link, name, end, mcp, hosting) {
   const { id } = auth;
   let accepted = false,
     write = false,
     seen = 0,
     closed = false;
+  const mirror = watchQueue(
+    auth,
+    name,
+    () => accepted && !closed && Date.now() < end,
+  );
   const inbox = [];
   let ready = false;
   const leave = async () => {
     if (closed) return;
     closed = true;
+    mirror?.stop();
     session.notice?.stop();
     session.media?.close();
     await api(hosting ? "close" : "leave", auth).catch(() => {});
@@ -1020,7 +1082,10 @@ function conversation(auth, link, name, end, mcp, hosting) {
         { [id]: seen },
         revision,
         () => !closed && Date.now() < end,
-        () => session.media?.close(),
+        () => {
+          mirror?.stop();
+          session.media?.close();
+        },
       );
       revision = result.revision;
       if (closed) return;
@@ -1033,7 +1098,8 @@ function conversation(auth, link, name, end, mcp, hosting) {
       const state = hosting ? { ...result.peers[0], write: true } : result;
       if (!accepted && state.accepted && !mcp)
         tty().print(state.write ? "承認されました。" : "受信専用です。");
-      accepted = state.accepted;
+      if (accepted && !state.accepted) mirror?.stop();
+      accepted = state.accepted === true;
       write = state.write === true;
       if (accepted && session.media && !state.media && !session.warned) {
         tty().print("転送には相手の対応版と双方向の許可が必要です。");
@@ -1052,6 +1118,7 @@ function conversation(auth, link, name, end, mcp, hosting) {
         }
         const message = { gap: m.n !== seen + 1, text: await link.open(m) };
         seen = m.n;
+        mirror?.push(message.text, false);
         if (mcp) {
           if (closed || !accepted) return;
           inbox.push(message);
@@ -1081,6 +1148,7 @@ function conversation(auth, link, name, end, mcp, hosting) {
           text.length <= 4096,
       );
       await api("send", { ...auth, ...(await link.seal(text, media)) });
+      if (!media) mirror?.push(text, true);
     });
     sending = next.catch(() => {});
     return next;
@@ -1735,7 +1803,7 @@ async function main() {
   if (mode === "host" || mode === "prepare") tty().protect();
   const mcp = mode !== "join";
   const route = mediaEnabled ? await vpnSetup() : null;
-  device =
+  await approveDevice(
     mode === "mcp"
       ? secretFile(process.env.WAA_DEVICE_FILE)
       : await tty().ask(
@@ -1744,8 +1812,9 @@ async function main() {
             (mode === "host" ? "作成" : "参加") +
             "用の端末コード（非表示）: ",
           true,
-        );
-  check(/^[\w-]{43}$/.test(device));
+        ),
+    mode === "mcp",
+  );
   const session = mode === "host" ? await host() : await join(mcp);
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => session.leave().finally(() => process.exit()));
