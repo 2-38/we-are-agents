@@ -1028,9 +1028,25 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
         }
 
         if msg.get("wake").and_then(Value::as_bool) != Some(true) {
-            audit.record(
-                &AuditEntry::new("inbound_no_wake", "recorded_only").with_body_hash(body),
-            )?;
+            let mut entry =
+                AuditEntry::new("inbound_no_wake", "recorded_only").with_body_hash(body);
+            // Only canonical, non-secret v4 IDs from an explicitly enrolled media peer.
+            // A notice never creates a transfer, a pending approval, or a model turn.
+            if msg.get("wake").and_then(Value::as_bool) == Some(false)
+                && let Some(peer) = policy.peers.get(peer_pubkey)
+                && peer.media_ipv4.is_some()
+                && !matches!(peer.tier, TierName::Deny | TierName::Stranger)
+                && let Some(raw) = body.strip_prefix("waa-media-v1 ")
+                && let Ok(id) = Uuid::parse_str(raw)
+                && id.get_version_num() == 4
+                && id.to_string() == raw
+            {
+                entry.event = "inbound_media_offer".into();
+                entry.attachment_id = Some(id.to_string());
+                entry.peer_pubkey = Some(peer_pubkey.to_string());
+                entry.peer_label = Some(peer.label.clone());
+            }
+            audit.record(&entry)?;
             journal.finish(
                 &operation_id,
                 "accepted",

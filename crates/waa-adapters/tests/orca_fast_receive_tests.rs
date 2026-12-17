@@ -636,3 +636,32 @@ chat_only = true"#,
         ["denied", "silent", "valid", "valid", "valid"]
     );
 }
+
+#[tokio::test]
+async fn silent_media_offer_records_only_signed_canonical_id_and_never_wakes() {
+    let mut h = TestHarness::new();
+    let id = uuid::Uuid::new_v4();
+    let policy = default_policy_toml(&[], None);
+    write_0600(
+        &h.policy_path,
+        &format!(
+            "{policy}\n[peers.\"{}\"]\nlabel=\"peer\"\ntier=\"colleague\"\nmedia_ipv4=\"127.0.0.1\"\n",
+            h.peer_gate.public_key()
+        ),
+    );
+    let valid = h.sign_with_wake("offer", &format!("waa-media-v1 {id}"), false);
+    let invalid = h.sign_with_wake("other", &format!("waa-media-v1 {id} extra"), false);
+    h.shared.0.lock().unwrap().messages = vec![valid, invalid];
+    h.tick().await;
+    assert!(h.outbox.list_pending().unwrap().is_empty());
+    let log = waa_adapters::orca::run_audit(&h.policy_path, 10).unwrap();
+    let found: Vec<_> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "inbound_media_offer")
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["attachment_id"], id.to_string());
+    assert!(!log.to_string().contains(" extra"));
+}

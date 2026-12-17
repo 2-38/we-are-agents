@@ -37,6 +37,8 @@ pub struct AuditEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_event: Option<String>,
@@ -70,6 +72,7 @@ impl AuditEntry {
             peer_label: None,
             tier: None,
             approval_id: None,
+            attachment_id: None,
             job_id: None,
             guard_event: None,
             verdict: None,

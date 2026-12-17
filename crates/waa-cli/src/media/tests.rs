@@ -63,7 +63,7 @@ fn signed_tls_and_resumed_stream_require_registered_keys_and_the_same_id() {
     let deadline = Instant::now() + Duration::from_secs(12);
     let original = offer.clone();
     let task = std::thread::spawn(move || {
-        let (mut stream, _guard) = socket.accept(&sender, deadline).unwrap();
+        let (mut stream, _guard) = socket.accept(&sender, deadline, false).unwrap();
         send_stream(&mut stream, &mut input, &original, deadline).unwrap();
     });
     let (mut stream, _guard) = wire::connect(local, &receiver, deadline).unwrap();

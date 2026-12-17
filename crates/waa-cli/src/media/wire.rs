@@ -93,9 +93,14 @@ impl Listener {
         })
     }
 
-    pub fn accept(&self, peer: &Peer, deadline: Instant) -> Result<(Server, Guard)> {
+    pub fn accept(&self, peer: &Peer, deadline: Instant, retry: bool) -> Result<(Server, Guard)> {
+        let wait_until = if retry {
+            deadline.min(Instant::now() + Duration::from_secs(30))
+        } else {
+            deadline
+        };
         let mut tcp = loop {
-            check(deadline)?;
+            check(wait_until)?;
             match self.socket.accept() {
                 Ok((s, addr)) if addr.ip() == peer.ip => break s,
                 Ok(_) => continue,

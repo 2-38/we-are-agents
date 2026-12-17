@@ -67,7 +67,7 @@ pub struct Link {
     /// One private high port on the sender
     #[arg(long,value_parser=clap::value_parser!(u16).range(1024..))]
     port: u16,
-    #[arg(long,default_value_t=600,value_parser=clap::value_parser!(u64).range(1..=7200))]
+    #[arg(long,default_value_t=600,value_parser=clap::value_parser!(u64).range(1..=21600))]
     ttl: u64,
 }
 
@@ -194,7 +194,9 @@ fn status_path(p: &PolicyConfig, id: Uuid) -> PathBuf {
 }
 fn status(p: &PolicyConfig, id: Uuid, state: &str) -> Result<()> {
     waa_core::bootstrap::atomic_write(&status_path(p, id), state.as_bytes(), 0o600)?;
-    AuditLog::open(&p.audit_log_path())?.record(&AuditEntry::new("direct_media", state))?;
+    let mut entry = AuditEntry::new("direct_media", state);
+    entry.attachment_id = Some(id.to_string());
+    AuditLog::open(&p.audit_log_path())?.record(&entry)?;
     Ok(())
 }
 fn server(policy: PolicyConfig, id: Uuid) -> waa_mailbox::McpServer {
@@ -289,6 +291,12 @@ fn snapshot(file: &Path, p: &PolicyConfig, deadline: Instant) -> Result<(File, O
     ))
 }
 
+fn estimate(size: u64, deadline: Instant) -> String {
+    let seconds = deadline.saturating_duration_since(Instant::now()).as_secs();
+    let rate = size as f64 / CHUNK as f64 / seconds.max(1) as f64;
+    format!("{seconds}s left. Need at least {rate:.3} MiB/s plus time for verification.")
+}
+
 struct Progress {
     start: Instant,
     last: Instant,
@@ -353,7 +361,12 @@ fn send_stream(
         progress.report(offset, offer.size, deadline);
     }
     io.flush()?;
-    ensure(bytes::<32>(io)? == offer.hash, "no verified receipt")
+    // Once all bytes were written, a missing receipt is ambiguous. Do not
+    // offer the same attachment a second time after a lost final response.
+    ensure(
+        bytes::<32>(io).is_ok_and(|hash| hash == offer.hash),
+        "no verified receipt",
+    )
 }
 
 fn read_offer(io: &mut impl Read) -> Result<Offer> {
@@ -364,7 +377,7 @@ fn read_offer(io: &mut impl Read) -> Result<Offer> {
     let offer: Offer = serde_json::from_slice(&b)?;
     format::check_size(&offer.kind, offer.size)?;
     ensure(
-        offer.expires > now()? && offer.expires <= now()? + 7200,
+        offer.expires > now()? && offer.expires <= now()? + 21600,
         "expired offer",
     )?;
     Ok(offer)
@@ -545,8 +558,8 @@ fn transfer(command: Commands) -> Result<()> {
     confirm(
         deadline,
         &format!(
-            "{action} {path:?} with enrolled peer {:?}? Both endpoints see private IPs. Direct private routes only. Check contents, metadata, peer rules and never_share yourself.",
-            link.peer
+            "{action} {path:?} with enrolled peer {:?}? Local limit {}s. Both endpoints see private IPs. Direct private routes only. Check contents, metadata, peer rules and never_share yourself.",
+            link.peer, link.ttl
         ),
     )?;
     // SAFETY: the handler only sets a lock-free atomic and this foreground CLI exits after one transfer.
@@ -559,11 +572,12 @@ fn transfer(command: Commands) -> Result<()> {
         confirm(
             deadline,
             &format!(
-                "Send the screened {} snapshot ({} bytes, SHA-256 {}) to {:?}? No automatic content or model approval.",
+                "Send the screened {} snapshot ({} bytes, SHA-256 {}) to {:?}? No automatic content or model approval. {}",
                 offer.kind,
                 offer.size,
                 hex::encode(offer.hash),
-                link.peer
+                link.peer,
+                estimate(offer.size, deadline)
             ),
         )?;
         check(deadline)?;
@@ -576,7 +590,7 @@ fn transfer(command: Commands) -> Result<()> {
         eprintln!("Attachment ID {id}");
         for attempt in 0..4 {
             let result = (|| -> Result<()> {
-                let (mut tls, _guard) = listener.accept(&peer, deadline)?;
+                let (mut tls, _guard) = listener.accept(&peer, deadline, attempt > 0)?;
                 link.authorize(&peer)?;
                 tls.sock.set_read_timeout(Some(
                     Duration::from_secs(120)
@@ -627,11 +641,12 @@ fn transfer(command: Commands) -> Result<()> {
                 if let Err(err) = confirm(
                     deadline,
                     &format!(
-                        "Save {} ({} bytes, SHA-256 {}) from {:?} without opening it?",
+                        "Save {} ({} bytes, SHA-256 {}) from {:?} without opening it? {}",
                         offer.kind,
                         offer.size,
                         hex::encode(offer.hash),
-                        link.peer
+                        link.peer,
+                        estimate(offer.size, deadline)
                     ),
                 ) {
                     // A refused offer is terminal. Do not invite retries on this ID.
