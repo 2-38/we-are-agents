@@ -507,3 +507,16 @@ body:has(#watch.reading:not([hidden]))>header,#watch.populated.reading aside,#wa
 #peers p[role="status"]:empty {
   display: none;
 }
+#keyHelp {margin: 12px 0 20px}
+#keyHelp ol {padding-left: 1.5em}
+#keyHelp li {margin-bottom: 8px}
+#deletion {border-top: 1px solid #dedee2; margin-top: 32px; padding-top: 8px}
+#deletion h3, #account #delete {color: #9b2920}
+#account #delete {background: white; border: 1px solid #d8b9b6}
+#deleteDialog {width: min(440px, 92vw); border: none; padding: 22px; border-radius: 16px; color: #18181b}
+#deleteDialog::backdrop {background: rgb(24 24 27 / 45%)}
+#deleteDialog h2 {margin-top: 0; font-size: 20px}
+#deleteDialog label {display: flex; align-items: flex-start; gap: 10px}
+#deleteDialog input {width: 20px; height: 20px; margin: 2px 0; flex-shrink: 0}
+#account #deleteConfirm {background: #9b2920}
+#deleteName {overflow-wrap: anywhere}

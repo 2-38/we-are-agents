@@ -379,6 +379,7 @@ test(
     await reject(a, "create", data);
     await advance("freeze");
     await keyRaces(browser, allow, reject, anon, data, advance);
+    await deletionChecks(browser, allow, advance);
   },
 );
 
@@ -519,4 +520,129 @@ async function keyRaces(browser, allow, reject, anon, data, advance) {
   await reject(survivor, "finish", { ...expired, login: me.login });
   await context.close();
   await second.close();
+}
+
+async function deletionChecks(browser, allow, advance) {
+  const context = await browser.newContext();
+  const p = await context.newPage();
+  p.setDefaultTimeout(6000);
+  await p.setViewportSize({ width: 320, height: 720 });
+  await p.goto(origin);
+  await register(p);
+  await nav(p, "account");
+  const initial = await allow(p, "me", {});
+  let starts = 0;
+  p.on("request", (r) => {
+    if (r.url() === origin + "/api/begin" && r.postDataJSON().mode === "delete")
+      starts++;
+  });
+  await p.focus("#delete");
+  for (const key of ["Enter", "Escape", "cancel"]) {
+    await p.keyboard.press("Enter");
+    await p.waitForSelector("#deleteDialog[open]");
+    assert.ok(await p.isDisabled("#deleteConfirm"));
+    assert.ok(
+      await p.evaluate(
+        () =>
+          document.activeElement.id === "deleteCancel" &&
+          document.querySelector("dialog").scrollWidth <=
+            document.querySelector("dialog").clientWidth,
+      ),
+    );
+    if (key === "cancel") {
+      await p.check("#deleteConsent");
+      await p.click("#deleteCancel");
+    } else await p.keyboard.press(key);
+    await p.waitForSelector("#deleteDialog", { state: "hidden" });
+    assert.ok(await p.evaluate(() => document.activeElement.id === "delete"));
+  }
+  assert.equal(starts, 0);
+  const confirm = async () => {
+    await p.click("#delete");
+    assert.ok(!(await p.isChecked("#deleteConsent")));
+    await p.check("#deleteConsent");
+    await p.click("#deleteConfirm");
+  };
+  // Hold a genuine assertion, then expire it before the server receives it.
+  await p.route(
+    "**/api/finish",
+    async (r) => {
+      await advance(121000);
+      await r.continue();
+    },
+    { times: 1 },
+  );
+  await confirm();
+  await p.waitForSelector("#notice:not(:empty)");
+  assert.ok((await allow(p, "me", {})).login === initial.login);
+  // Switch accounts before releasing a second, still correctly signed request.
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  await p.route(
+    "**/api/finish",
+    async (r) => {
+      await held;
+      await r.continue();
+    },
+    { times: 1 },
+  );
+  const requested = p.waitForRequest("**/api/finish");
+  await confirm();
+  await requested;
+  const other = await context.newPage();
+  other.setDefaultTimeout(6000);
+  await allow(other, "logout", {});
+  await other.goto(origin);
+  await register(other, false, "別の利用者");
+  const next = await allow(other, "me", {});
+  const result = p.waitForResponse("**/api/finish");
+  release();
+  assert.equal((await result).status(), 400);
+  assert.ok(
+    next.login !== initial.login &&
+      (await allow(other, "me", {})).login === next.login,
+  );
+  await nav(other, "account");
+  await other.click("#logout");
+  await p.bringToFront();
+  await p.reload();
+  await p.click("#login");
+  await nav(p, "account");
+  assert.ok((await allow(p, "me", {})).archiveScope === initial.archiveScope);
+  // Delay only the successful response while the next owner logs in.
+  let committed, deliver;
+  const deleted = new Promise((resolve) => {
+    committed = resolve;
+  });
+  const delayed = new Promise((resolve) => {
+    deliver = resolve;
+  });
+  await p.route(
+    "**/api/finish",
+    async (r) => {
+      const response = await r.fetch();
+      committed(response.status());
+      await delayed;
+      await r.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await confirm();
+  assert.equal(await deleted, 200);
+  assert.ok(!(await allow(p, "me", {})).login);
+  await other.bringToFront();
+  await other.reload();
+  await other.click("#login");
+  await p.waitForFunction(
+    () => document.querySelector("#who").textContent === "別の利用者",
+  );
+  const response = p.waitForResponse("**/api/finish");
+  deliver();
+  await (await response).finished();
+  await nav(p, "account");
+  assert.equal(await p.textContent("#who"), "別の利用者");
+  assert.ok((await allow(p, "me", {})).archiveScope === next.archiveScope);
+  await context.close();
 }

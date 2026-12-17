@@ -29,7 +29,7 @@ async function api(action, body = {}) {
       "disconnect",
     ].includes(action)
       ? AbortSignal.timeout(4500)
-      : action === "poll"
+      : action === "poll" || (action === "finish" && deletion?.submitted)
         ? AbortSignal.timeout(15000)
         : action === "remote"
           ? AbortSignal.timeout(8000)
@@ -38,10 +38,11 @@ async function api(action, body = {}) {
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
   const value = await r.json();
+  if (started !== generation) throw Error();
   if (["finish", "logout"].includes(action) && !value.retained) {
     accountChanges?.postMessage("changed");
     clearAccount();
-  } else if (started !== generation) throw Error();
+  }
   return value;
 }
 function run(f) {
@@ -251,6 +252,8 @@ function clearDevices() {
   drawWatch();
 }
 function clearAccount() {
+  closeDeletion();
+  $("keyHelp").open = false;
   resetKeys();
   generation++;
   awaitingLogin = false;
@@ -458,21 +461,71 @@ async function manageKey(ref, label) {
   }
 }
 $("add").onclick = run(() => manageKey());
-for (const mode of ["register", "login", "delete"])
+let deletion;
+const dialog = $("deleteDialog");
+function closeDeletion() {
+  deletion = null;
+  const restore = dialog.open && login && panel === "account";
+  dialog.close();
+  if (restore) $("delete").focus();
+  $("deleteName").textContent = $("deleteStatus").textContent = "";
+  $("deleteConsent").checked = false;
+  $("deleteConfirm").disabled = true;
+}
+$("delete").onclick = () => {
+  if (!login || panel !== "account" || deletion) return;
+  resetKeys();
+  deletion = { login };
+  $("deleteName").textContent = $("who").textContent;
+  $("deleteConsent").disabled = $("deleteCancel").disabled = false;
+  dialog.showModal();
+  $("deleteCancel").focus();
+};
+dialog.oncancel = (e) => {
+  e.preventDefault();
+  if (!deletion?.submitted) closeDeletion();
+};
+$("deleteCancel").onclick = closeDeletion;
+$("deleteConsent").onchange = () => {
+  $("deleteConfirm").disabled = !$("deleteConsent").checked;
+};
+$("deleteConfirm").onclick = async () => {
+  const op = deletion;
+  const active = () =>
+    op && op === deletion && op.login === login && dialog.open;
+  if (!active() || op.busy || !$("deleteConsent").checked) return;
+  op.busy = true;
+  $("deleteConfirm").disabled = $("deleteConsent").disabled = true;
+  $("deleteStatus").textContent =
+    "このアカウントのパスキーで本人確認してください。";
+  try {
+    const { id, options } = await api("begin", { mode: "delete" });
+    if (!active()) return;
+    const response = await SimpleWebAuthnBrowser.startAuthentication({
+      optionsJSON: options,
+    });
+    if (!active()) return;
+    op.submitted = $("deleteCancel").disabled = true;
+    $("deleteStatus").textContent = "削除結果を確認中です。";
+    await api("finish", { id, response });
+    await refresh();
+    if (!login) $("notice").textContent = "アカウントを削除しました。";
+  } catch {
+    if (!active()) return;
+    closeDeletion();
+    $("notice").textContent = op.submitted
+      ? "削除結果が不明です。再読み込みしてログイン状態を確認してください。"
+      : "本人確認を完了できませんでした。削除は実行していません。";
+  }
+};
+for (const mode of ["register", "login"])
   $(mode).onclick = run(async () => {
-    if (
-      mode === "delete" &&
-      !confirm(
-        "このアカウント、すべてのパスキー登録とBot登録を削除します。復元できません。削除後は端末の保存履歴を開けません。必要なら先に端末の履歴を削除してください。監査記録は残ります。続けますか？",
-      )
-    )
-      return;
     const { id, options } = await api("begin", {
       mode,
       name: $("display").value,
     });
     const start =
-      mode === "login" || mode === "delete"
+      mode === "login"
         ? SimpleWebAuthnBrowser.startAuthentication
         : SimpleWebAuthnBrowser.startRegistration;
     const response = await start({ optionsJSON: options });
@@ -555,7 +608,7 @@ $("cancelpair").onclick = run(async () => {
   await api("cancelpair");
   $("code").textContent = "";
 });
-button($("bots").parentNode, "Bot一覧を更新", showBots);
+$("reloadBots").onclick = run(showBots);
 let fragment = location.hash.slice(1);
 history.replaceState(null, "", "/");
 if (["first", "first-pickle"].includes(fragment)) {
@@ -596,6 +649,7 @@ function navigate(target) {
   if (panel !== "devices") clearCode();
   else if (login) run(permissions)();
   if (panel !== "account") {
+    closeDeletion();
     resetKeys();
     $("code").textContent = "";
   }

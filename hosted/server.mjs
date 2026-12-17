@@ -328,6 +328,7 @@ async function api(action, b, req, res, ip) {
           s &&
             sessions.get(sid) === s &&
             s.end > now() &&
+            p.end > now() &&
             owner === p.user &&
             owner === user,
         );

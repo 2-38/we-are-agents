@@ -306,11 +306,17 @@
         ><button id="logout" class="sub">ログアウト</button>
         <h3>パスキー</h3>
         <p>
-          今のパスキーで本人確認し、別の保存先（スマホやセキュリティキー）に予備を作ります。同じキーの同期は予備になりません。すべて失うと復旧できません。
+          別の保存先に予備を作ってください。同期した同じキーは1本です。すべて失うと復旧できません。
         </p>
-        <p>
-          別の端末で予備を使ってログインし、「今回使用」の目印と登録日時を控えてください。紛失時は残すキーで本人確認して失効します。全端末のログインと接続が終了します。端末の管理画面からパスキーは自動で消えません。端末に保存した履歴も消えず、開くには別の保存キーが必要です。
-        </p>
+        <details id="keyHelp">
+          <summary>予備の作り方と紛失時の手順</summary>
+          <ol>
+            <li>今のキーで本人確認し、別の保存先（スマホやセキュリティキー）に予備を作ります。</li>
+            <li>予備でログインし、「今回使用」の目印と登録日時を控えます。</li>
+            <li>紛失時は失ったキーの目印を確認し、残すキーで本人確認して失効します。全端末のログインと接続が終了します。</li>
+          </ol>
+          <p>端末の管理画面にはパスキーが残ります。端末に保存した履歴も消えず、開くには別の保存キーが必要です。</p>
+        </details>
         <div id="keys"></div>
         <button id="add">本人確認して予備を追加</button>
         <p id="keyStatus" role="status"></p>
@@ -331,7 +337,24 @@
         ><button id="pair">登録コードを発行</button
         ><button id="cancelpair" class="sub">コードを全失効</button>
         <div id="code"></div>
-        <button id="delete" class="sub">本人確認してアカウントを削除</button>
+        <button id="reloadBots" class="sub">Bot一覧を更新</button>
+        <div id="deletion">
+          <h3>アカウントの削除</h3>
+          <p>削除は取り消せません。保存履歴も消したい場合は、先に各端末で削除してください。</p>
+          <button id="delete" class="sub">削除する内容を確認</button>
+        </div>
+        <dialog id="deleteDialog" aria-labelledby="deleteTitle" aria-describedby="deleteEffects">
+          <h2 id="deleteTitle">アカウントを削除しますか？</h2>
+          <strong id="deleteName"></strong>
+          <div id="deleteEffects">
+            <p>アカウント、パスキーの登録、Bot登録、継続利用の招待先を削除し、全端末のログインと接続を終了します。</p>
+            <p>端末内のパスキーと保存履歴、サーバーの監査記録は残ります。削除後はこのアカウントの保存履歴を開けません。</p>
+          </div>
+          <label><input id="deleteConsent" type="checkbox" autocomplete="off" />削除は取り消せないと理解しました</label>
+          <p id="deleteStatus" role="status"></p>
+          <button id="deleteCancel" class="sub" autofocus>キャンセル</button>
+          <button id="deleteConfirm" disabled>本人確認して削除</button>
+        </dialog>
       </div>
     </section>
     <div class="guide">

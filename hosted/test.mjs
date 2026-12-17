@@ -258,6 +258,16 @@ test("isolated hosted service", async (t) => {
   );
   await page.getByText("相手に確認したので送信を再開").click();
   assert.ok(await send.isEnabled());
+  await page.getByText(/再送はしていません/).waitFor();
+  assert.equal(await page.inputValue("textarea"), "次の下書き");
+  assert.equal(
+    await page.locator('[role="log"]').getByText("次の下書き").count(),
+    0,
+  );
+  assert.equal(
+    await guest.locator('[role="log"]').getByText("次の下書き").count(),
+    1,
+  );
   assert.equal(attempts.length, 2);
   await page.unroute("**/api/send");
   // A late relay acknowledgement cannot become a sent item after termination.
