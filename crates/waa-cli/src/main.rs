@@ -1,3 +1,4 @@
+mod media;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -29,6 +30,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Owner-confirmed, direct peer media transfer
+    Media {
+        #[command(subcommand)]
+        command: media::Commands,
+    },
     /// Download and verify the pinned engine and relay locally
     Bootstrap,
 
@@ -821,6 +827,7 @@ fn strip_leading_double_dash(args: Vec<String>) -> Vec<String> {
 fn run(cli: Cli) -> Result<i32, String> {
     let root = find_root();
     match cli.command {
+        Commands::Media { command } => media::run(command),
         Commands::Bootstrap => {
             let tools = ensure_tools(&root).map_err(|e| e.to_string())?;
             let display: BTreeMap<String, String> = tools

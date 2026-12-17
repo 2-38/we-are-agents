@@ -959,6 +959,71 @@ impl IdentityGate {
         Ok(self.build_context(&registry, &own, &policy))
     }
 
+    /// Check an explicit session address against the identity registry before announcing an ID.
+    pub fn registered_owner(&self, key: &str) -> Result<String, IdentityError> {
+        self.configuration()?
+            .0
+            .agents
+            .get(key)
+            .map(|agent| agent.owner_id.clone())
+            .ok_or_else(|| IdentityError::new("Recipient key is no longer registered"))
+    }
+
+    // Separate domain from all mailbox envelopes. Neither endpoint can replay the
+    // other role's proof or reuse it with another network, key or TLS connection.
+    fn media_transcript(
+        &self,
+        peer: &str,
+        incoming: bool,
+        digest: &[u8; 32],
+    ) -> Result<Vec<u8>, IdentityError> {
+        let (registry, _, _) = self.configuration()?;
+        if peer == self.public_key || !registry.agents.contains_key(peer) {
+            return Err(IdentityError::new("Media requires a registered peer"));
+        }
+        let (from, to) = if incoming {
+            (peer, self.public_key())
+        } else {
+            (self.public_key(), peer)
+        };
+        canonical_json_bytes(&json!([
+            "waa-media-v1",
+            registry.network_id,
+            from,
+            to,
+            hex::encode(digest)
+        ]))
+    }
+
+    pub fn sign_media_digest(
+        &self,
+        peer: &str,
+        digest: &[u8; 32],
+    ) -> Result<[u8; 64], IdentityError> {
+        Ok(self
+            .signing_key
+            .sign(&self.media_transcript(peer, false, digest)?)
+            .to_bytes())
+    }
+
+    pub fn verify_media_digest(
+        &self,
+        peer: &str,
+        digest: &[u8; 32],
+        signature: &[u8; 64],
+    ) -> Result<(), IdentityError> {
+        let transcript = self.media_transcript(peer, true, digest)?;
+        let invalid = || IdentityError::new("Invalid media proof");
+        let bytes: [u8; 32] = hex::decode(peer)
+            .map_err(|_| invalid())?
+            .try_into()
+            .map_err(|_| invalid())?;
+        VerifyingKey::from_bytes(&bytes)
+            .map_err(|_| invalid())?
+            .verify_strict(&transcript, &Signature::from_bytes(signature))
+            .map_err(|_| invalid())
+    }
+
     /// Signs a peer message into a `waa-signed-v1:` canonical JSON wire envelope.
     pub fn sign(
         &self,

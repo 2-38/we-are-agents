@@ -274,3 +274,5 @@ Rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 ## 📄 License and credits
 
 This repository does not include a license yet. We Are Agents builds on [Reason Network](https://github.com/reason-machines/reason-network) (`v0.12.17`, MIT OR Apache-2.0) and [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay) (`v1.7.0`, MIT OR Apache-2.0), downloaded and SHA-256-verified at bootstrap time.
+
+For owner-confirmed direct transfers of images and video, see [Private media transfers](docs/media.md).
