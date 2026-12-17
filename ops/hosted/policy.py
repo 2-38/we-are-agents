@@ -121,6 +121,11 @@ def signed_identity(verified, commit, run, attempt, sha):
 
 
 def verify(directory, commit, run, attempt):
+    verify_bundle(directory, commit, run, attempt)
+    check_run(commit, run, attempt)
+
+
+def verify_bundle(directory, commit, run, attempt):
     """Executed under a separate unprivileged identity against a root-owned snapshot."""
     identity(commit, run, attempt)
     command = [
@@ -160,4 +165,3 @@ def verify(directory, commit, run, attempt):
         attempt,
         digest((directory / "waa-hosted.tar.gz").read_bytes()),
     )
-    check_run(commit, run, attempt)

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import tarfile
 import tempfile
 import threading
@@ -55,7 +56,7 @@ class Deployment(unittest.TestCase):
         self.info = dict(signed=True, commit="b" * 40, sha256="2" * 64, run="8", attempt="1")
         a.atomic(self.old / "waa-build.json", self.first)
         a.link(a.CURRENT, self.old)
-        with sqlite3.connect(audit.DB) as db:
+        with closing(sqlite3.connect(audit.DB)) as db, db:
             db.execute("create table original (value integer)")
         self.actions = []
 
@@ -218,10 +219,9 @@ class Deployment(unittest.TestCase):
         def health(path, external):
             if external:
                 self.assertEqual(path, self.new)
-                with sqlite3.connect(audit.DB) as db:
+                with closing(sqlite3.connect(audit.DB)) as db, db:
                     db.execute("pragma journal_mode=wal")
                     db.execute("drop table original")
-                db.close()
                 raise ValueError()
 
         with patch.object(a, "check_health", health), self.assertRaises(ValueError):
@@ -230,7 +230,7 @@ class Deployment(unittest.TestCase):
         self.assertFalse((self.home / "current").is_symlink())
         self.assertFalse(any(file.exists() for file in (a.CHECKING, a.DRAIN, a.TRANSACTION)))
         self.assertEqual(self.actions, ["kill", "stop", "start", "stop", "start"])
-        with sqlite3.connect(audit.DB) as db:
+        with closing(sqlite3.connect(audit.DB)) as db, db:
             self.assertEqual(db.execute("pragma quick_check").fetchone(), ("ok",))
             db.execute("select * from original")
 

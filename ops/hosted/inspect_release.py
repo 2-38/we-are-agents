@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import stat
 import time
 import policy as p
@@ -26,12 +27,10 @@ def db_copy(name, restore=False):
     p.require(stat.S_ISREG(source.lstat().st_mode))
     tmp = snapshots / f"{name}.{time.time_ns()}.part"
     p.require(not tmp.exists())
-    with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src, sqlite3.connect(tmp) as dst:
+    with closing(sqlite3.connect(f"file:{source}?mode=ro", uri=True)) as src, closing(sqlite3.connect(tmp)) as dst:
         src.backup(dst)
         p.require(dst.execute("pragma quick_check").fetchall() == [("ok",)])
         dst.execute("pragma journal_mode=delete")
-    src.close()
-    dst.close()
     if restore:
         for suffix in ("", "-wal", "-shm", "-journal"):
             file = Path(str(target) + suffix)
