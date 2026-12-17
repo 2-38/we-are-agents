@@ -1,5 +1,12 @@
 import { publicFiles, attachManifest, metadata } from "./public-build.mjs";
-import { existsSync } from "node:fs";
+import {
+  existsSync,
+  openSync,
+  readSync,
+  closeSync,
+  fstatSync,
+  constants,
+} from "node:fs";
 import {
   versionRequest,
   modernVersion,
@@ -119,7 +126,7 @@ async function api(action, b, req, res, ip) {
   )
     throw Error("checking release");
   if (action === "remote") {
-    if (b.op === "available") return { enabled: !!remote };
+    if (b.op === "available") return { enabled: !!remote?.available() };
     check(remote);
     return remote.browser(b, req, res, ip);
   }
@@ -420,6 +427,49 @@ function remoteService() {
       ["Claude", "https://claude.ai/api/mcp/auth_callback"],
     ],
   ]);
+  // Optional administrator-produced, read-only projection. Never resolve a client URL here.
+  const cacheFile = process.env.WAA_CIMD_FILE;
+  const projected = [...clients].map(
+    ([client_id, [client_name, callback]]) => ({
+      client_id,
+      client_name,
+      redirect_uris: [callback],
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    }),
+  );
+  function registrationEnd() {
+    if (cacheFile === undefined) return Infinity; // Fixed registrations only.
+    let fd;
+    try {
+      fd = openSync(
+        cacheFile,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      const f = fstatSync(fd);
+      check(f.isFile() && f.size > 0 && f.size <= 4096 && !(f.mode & 0o222));
+      const bytes = Buffer.alloc(4097);
+      const count = readSync(fd, bytes, 0, bytes.length, 0);
+      check(count === f.size);
+      const raw = bytes.subarray(0, count).toString("utf8");
+      const { issued, expires } = JSON.parse(raw);
+      check(
+        Number.isSafeInteger(issued) &&
+          Number.isSafeInteger(expires) &&
+          issued > 0 &&
+          issued <= Math.floor(now() / 1000) &&
+          expires - issued <= 300 &&
+          expires * 1000 > now(),
+      );
+      check(raw === JSON.stringify({ issued, expires, clients: projected }));
+      return expires * 1000;
+    } catch {
+      return 0;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
   const grants = new Map(),
     resource = origin + "/mcp",
     scope = "waa.excerpt";
@@ -432,10 +482,11 @@ function remoteService() {
         .find((x) => x.startsWith(cookieName + "="))
         ?.slice(cookieName.length + 1) || "",
     );
-  const live = (g) =>
-    g && grants.get(g.id) === g && g.end > now() && g.active();
+  const live = (g, until = registrationEnd()) =>
+    g && grants.get(g.id) === g && until > now() && g.end > now() && g.active();
   function prune() {
-    for (const [id, g] of grants) if (!live(g)) grants.delete(id);
+    const until = registrationEnd();
+    for (const [id, g] of grants) if (!live(g, until)) grants.delete(id);
   }
   setInterval(prune, 2000).unref();
   const credential = (field, value) => {
@@ -444,11 +495,12 @@ function remoteService() {
     return [...grants.values()].find((g) => g[field] === digest && live(g));
   };
   function browser(b, req, res, ip) {
-    if (b.op === "available") return { enabled: true };
     if (b.op === "begin") {
       limit("remote" + ip, 10);
       prune();
-      const active = dispatch.bindPeer(b);
+      const active = dispatch.bindPeer(b),
+        until = registrationEnd();
+      check(until > now());
       check(
         grants.size < 128 && clients.has(b.client) && !grants.has(key(req)),
       );
@@ -459,7 +511,7 @@ function remoteService() {
         owner: hash(control),
         client: b.client,
         active,
-        end: now() + 300000,
+        end: Math.min(until, now() + 300000),
       };
       grants.set(g.id, g);
       res.setHeader(
@@ -765,6 +817,7 @@ function remoteService() {
     };
     if (path === "/oauth/authorize" && req.method === "GET") {
       limit("authorize" + ip, 20);
+      check(registrationEnd() > now());
       const q = authorize(req);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(
@@ -799,6 +852,9 @@ function remoteService() {
         scopes_supported: [scope],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none"],
+        ...(cacheFile !== undefined && registrationEnd() > now()
+          ? { client_id_metadata_document_supported: true }
+          : {}),
         revocation_endpoint_auth_methods_supported: ["none"],
         authorization_response_iss_parameter_supported: true,
       });
@@ -858,5 +914,5 @@ function remoteService() {
       return send(400, { error: "invalid_grant" });
     }
   }
-  return { handle, browser };
+  return { handle, browser, available: () => registrationEnd() > now() };
 }
