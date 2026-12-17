@@ -1,12 +1,17 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use waa_core::ReasonTransport;
 use waa_core::validation::{dedup_message_ids, is_valid_message_id};
-use waa_identity::IdentityGate;
+use waa_identity::{
+    GroupManifest, GroupSignParams, IdentityGate, canonical_json_bytes, compute_logical_msg_id,
+    is_explicit_member_address,
+};
 
 use crate::binding::{MailboxBinding, python_json_string_array};
 use crate::error::MailboxError;
@@ -74,6 +79,30 @@ pub fn t3_session_key(environment_id: &str, thread_id: &str) -> String {
     format!("t3:{}", hex::encode(Sha256::digest(encoded.as_bytes())))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupRecipientDelivery {
+    pub recipient: String,
+    pub message_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupRecipientFailure {
+    pub recipient: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupFanoutResult {
+    pub group_id: String,
+    pub group_epoch: u64,
+    pub thread_id: String,
+    pub turn_seq: u64,
+    pub kind: String,
+    pub logical_msg_id: String,
+    pub delivered: Vec<GroupRecipientDelivery>,
+    pub failed: Vec<GroupRecipientFailure>,
+}
+
 struct MailboxState<R: ReasonTransport> {
     reason: R,
     offered: HashSet<String>,
@@ -132,6 +161,21 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                 address: None,
             }),
         })
+    }
+
+    pub fn with_groups_dir(mut self, dir: PathBuf) -> Self {
+        if let Some(ref mut gate) = self.identity {
+            gate.set_groups_dir(dir);
+        }
+        self
+    }
+
+    pub fn identity_gate(&self) -> Option<&IdentityGate> {
+        self.identity.as_ref()
+    }
+
+    pub fn binding(&self) -> &MailboxBinding {
+        &self.binding
     }
 
     pub fn adapter(&self) -> AdapterKind {
@@ -481,5 +525,297 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             }
             _ => Err(MailboxError::msg("Unsupported bridge operation or fields")),
         }
+    }
+
+    /// Fans out a signed `waa-group-v1:` `kind = "message"` to every active group member
+    /// (excluding self) using explicit individual addresses (wildcards remain forbidden).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_group_message(
+        &self,
+        manifest: &GroupManifest,
+        thread_id: &str,
+        turn_seq: u64,
+        body: &str,
+        reply_to: Option<&str>,
+        wake: bool,
+        idempotency_key: &str,
+    ) -> Result<GroupFanoutResult, MailboxError> {
+        self.send_group_fanout(
+            manifest,
+            None,
+            &[],
+            thread_id,
+            turn_seq,
+            "message",
+            body,
+            reply_to,
+            wake,
+            idempotency_key,
+        )
+    }
+
+    /// Fans out a signed `waa-group-v1:` `kind = "control"` message (such as `pause`, `resume`,
+    /// `manifest_sync`, or `manifest_request`) to active group members and optional extra recipients.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_group_control(
+        &self,
+        manifest: &GroupManifest,
+        recipients_override: Option<&[String]>,
+        extra_recipients: &[String],
+        thread_id: &str,
+        turn_seq: u64,
+        control_body: &Value,
+        wake: bool,
+        idempotency_key: &str,
+    ) -> Result<GroupFanoutResult, MailboxError> {
+        let body_bytes = canonical_json_bytes(control_body)?;
+        let body_str = String::from_utf8(body_bytes)
+            .map_err(|_| MailboxError::msg("Invalid control message encoding"))?;
+        self.send_group_fanout(
+            manifest,
+            recipients_override,
+            extra_recipients,
+            thread_id,
+            turn_seq,
+            "control",
+            &body_str,
+            None,
+            wake,
+            idempotency_key,
+        )
+    }
+
+    /// Broadcasts an owner-signed `GroupManifest` via in-band `manifest_sync` control messages
+    /// to all active members (excluding self) plus any `extra_recipients` (e.g. a newly removed member).
+    pub fn broadcast_manifest_sync(
+        &self,
+        manifest: &GroupManifest,
+        recipients_override: Option<&[String]>,
+        extra_recipients: &[String],
+        chain: &[GroupManifest],
+        idempotency_key: &str,
+    ) -> Result<GroupFanoutResult, MailboxError> {
+        let control_body = json!({
+            "action": "manifest_sync",
+            "manifest": manifest,
+            "chain": chain,
+        });
+        let thread_id = format!("ctrl_sync_e{}", manifest.group_epoch);
+        self.send_group_control(
+            manifest,
+            recipients_override,
+            extra_recipients,
+            &thread_id,
+            manifest.group_epoch,
+            &control_body,
+            false,
+            idempotency_key,
+        )
+    }
+
+    /// Sends a `manifest_request` control message to group peers asking for the latest
+    /// owner-signed manifest when a higher `observed_epoch` is seen.
+    pub fn send_manifest_request(
+        &self,
+        local_manifest: &GroupManifest,
+        observed_epoch: u64,
+        target_override: Option<&[String]>,
+        idempotency_key: &str,
+    ) -> Result<GroupFanoutResult, MailboxError> {
+        let control_body = json!({
+            "action": "manifest_request",
+            "group_id": local_manifest.group_id,
+            "local_epoch": local_manifest.group_epoch,
+            "observed_epoch": observed_epoch,
+        });
+        let thread_id = format!(
+            "ctrl_req_e{}_to_{observed_epoch}",
+            local_manifest.group_epoch
+        );
+        self.send_group_control(
+            local_manifest,
+            target_override,
+            &[],
+            &thread_id,
+            local_manifest.group_epoch,
+            &control_body,
+            false,
+            idempotency_key,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_group_fanout(
+        &self,
+        manifest: &GroupManifest,
+        recipients_override: Option<&[String]>,
+        extra_recipients: &[String],
+        thread_id: &str,
+        turn_seq: u64,
+        kind: &str,
+        body: &str,
+        reply_to: Option<&str>,
+        wake: bool,
+        idempotency_key: &str,
+    ) -> Result<GroupFanoutResult, MailboxError> {
+        let gate = self
+            .identity
+            .as_ref()
+            .ok_or_else(|| MailboxError::msg("Signed identity is required for group messaging"))?;
+        manifest.verify_signature()?;
+
+        if body.is_empty() || body.len() > 65536 {
+            return Err(MailboxError::msg(
+                "Message must contain between 1 and 65536 UTF-8 bytes",
+            ));
+        }
+        if !is_valid_message_id(thread_id) || !is_valid_message_id(idempotency_key) {
+            return Err(MailboxError::msg("Invalid group message identifiers"));
+        }
+        if let Some(rt) = reply_to
+            && !is_valid_message_id(rt)
+        {
+            return Err(MailboxError::msg("Invalid group reply_to identifier"));
+        }
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
+        self.register_locked(&mut guard)?;
+        let sender = guard.address.clone().ok_or_else(|| {
+            MailboxError::msg(format!(
+                "Reason did not return this {} session's address",
+                self.label()
+            ))
+        })?;
+
+        // Build deduplicated explicit recipient list (excluding self).
+        let mut targets: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(override_list) = recipients_override {
+            for addr in override_list {
+                if !is_explicit_member_address(addr) {
+                    return Err(MailboxError::msg(
+                        "Group fanout requires explicit non-wildcard addresses",
+                    ));
+                }
+                if seen.insert(addr.clone()) {
+                    targets.push(addr.clone());
+                }
+            }
+        } else {
+            for member in &manifest.members {
+                if member.public_key == gate.public_key() {
+                    continue;
+                }
+                if !is_explicit_member_address(&member.address) {
+                    return Err(MailboxError::msg(
+                        "Group fanout requires explicit non-wildcard addresses",
+                    ));
+                }
+                if seen.insert(member.address.clone()) {
+                    targets.push(member.address.clone());
+                }
+            }
+            for addr in extra_recipients {
+                if !is_explicit_member_address(addr) {
+                    return Err(MailboxError::msg(
+                        "Group fanout requires explicit non-wildcard addresses",
+                    ));
+                }
+                if seen.insert(addr.clone()) {
+                    targets.push(addr.clone());
+                }
+            }
+        }
+
+        let participants = manifest.active_participants();
+        let encoded_scope = python_json_string_array(&[&self.key, idempotency_key], false);
+        let scoped_key = format!(
+            "waa-grp-{}",
+            hex::encode(Sha256::digest(encoded_scope.as_bytes()))
+        );
+        let logical_msg_id = compute_logical_msg_id(&sender, &manifest.group_id, &scoped_key)?;
+
+        // Pre-sign ALL recipient envelopes before sending to ANY recipient so an oversize
+        // or signing error for a later address never leaves partial deliveries unreturned.
+        let mut prepared: Vec<(&str, String, String)> = Vec::with_capacity(targets.len());
+        for target in &targets {
+            let (signed_envelope, _, _) = gate.sign_group(&GroupSignParams {
+                group_id: &manifest.group_id,
+                group_epoch: manifest.group_epoch,
+                thread_id,
+                turn_seq,
+                kind,
+                sender: &sender,
+                recipient: target,
+                participants: &participants,
+                reply_to,
+                wake,
+                idempotency_key: &scoped_key,
+                body,
+            })?;
+
+            let per_target_input = canonical_json_bytes(&json!({
+                "group_id": manifest.group_id,
+                "logical_msg_id": logical_msg_id,
+                "target": target,
+            }))?;
+            let per_target_key =
+                format!("waa-grp-{}", hex::encode(Sha256::digest(&per_target_input)));
+            prepared.push((target.as_str(), signed_envelope, per_target_key));
+        }
+
+        let mut delivered = Vec::new();
+        let mut failed = Vec::new();
+
+        for (target, signed_envelope, per_target_key) in prepared {
+            let mut req = Map::new();
+            req.insert("from".to_string(), Value::from(self.key.as_str()));
+            req.insert("to".to_string(), Value::from(target));
+            req.insert("body".to_string(), Value::from(signed_envelope));
+            // Outer transport reply_to is null; logical reply_to is inside signed waa-group-v1 payload.
+            req.insert("reply_to".to_string(), Value::Null);
+            req.insert("wake".to_string(), Value::Bool(wake));
+            req.insert("notify".to_string(), Value::Bool(false));
+            req.insert("files".to_string(), Value::Array(Vec::new()));
+            req.insert("idempotency_key".to_string(), Value::from(per_target_key));
+
+            match guard.reason.request("send", req) {
+                Ok(resp) => {
+                    let ids: Vec<String> = resp
+                        .get("ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(ToString::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    delivered.push(GroupRecipientDelivery {
+                        recipient: target.to_string(),
+                        message_ids: ids,
+                    });
+                }
+                Err(err) => {
+                    failed.push(GroupRecipientFailure {
+                        recipient: target.to_string(),
+                        error: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        Ok(GroupFanoutResult {
+            group_id: manifest.group_id.clone(),
+            group_epoch: manifest.group_epoch,
+            thread_id: thread_id.to_string(),
+            turn_seq,
+            kind: kind.to_string(),
+            logical_msg_id,
+            delivered,
+            failed,
+        })
     }
 }

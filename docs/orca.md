@@ -51,5 +51,18 @@ waa orca projection show --policy private/orca/policy.toml --tier colleague
 waa orca pending --policy private/orca/policy.toml
 waa orca approve apr_0123456789abcdef --binding private/orca/orca-binding.json --policy private/orca/policy.toml
 waa orca reject apr_0123456789abcdef --policy private/orca/policy.toml --reason "Not sharing yet"
-waa orca audit --policy private/orca/policy.toml --limit 50
+waa orca audit --policy private/orca/policy.toml --limit 50 --group grp_koujo_system --thread thr_0196a8c2e4f0
 ```
+
+## Project-Collab Mode (`mode = "project_collab"`, v0.4.0)
+
+`mode = "personal_projection"` remains the default whenever `mode` is omitted so personal bots (`Ninomiya Master`, etc.) stay 100% isolated and backward compatible with `v0.3.0`.
+
+For a **scoped project bot** (e.g., `koujo-koujo Master`) collaborating with partner bots inside a signed `waa-group-v1:` group:
+
+- Initialize with `waa orca init --directory private/orca-project --bot "koujo-koujo Master" --mode project_collab --repo TSUQREA/koujo-koujo`.
+- **Option A Autonomy (Draft PR autonomous + 5-round stop)**: Tool-Zero Project Triage + Deterministic Rust Action Gate allow investigation, planning, feature-branch edits, local tests, and **Draft PR creation** on `allowed_repos` via Orca Bot Webhook (`waa-orca-project-task-v1`), while **hard-blocking** `main` merges/pushes, production/Jetson deployments, secret/credential reads, and personal-config edits regardless of LLM output.
+- **Anti-Runaway Guardrails (`state/group-guard.sqlite3`)**: Enforces 5 auto-rounds per thread (`paused_checkpoint` + `Needs you`), hourly message/worker caps, concurrent worker cap, Draft PR cap, hash/shingle loop detection, `NO_ACTION` / `wake=false` filters, and owner preemption (superseding pending outbox drafts and resetting rounds).
+- **Scoped Group MCP Tools**: In `mode = "project_collab"`, `waa orca mcp` adds read-only `group_list` and `group_thread_context` plus DLP/Judge/guard-gated `group_propose_post`. `approve`, `reject`, `policy_edit`, and owner-key signing remain physically absent.
+
+See [docs/groups.md](groups.md) for the complete group protocol, in-band owner-signed manifest auto-sync, and partner onboarding guide.

@@ -15,11 +15,11 @@ Python や `uv` は不要で、`v0.2.0` の署名プロトコル（`waa-signed-v
 署名付き連携は **Orca Bot**・**Pi**・**T3 Code**・**OpenClaw** に加え、**任意の MCP クライアント**（Claude Code / Codex / Cursor など、`waa mcp` 経由）に対応します。
 
 [![CI](https://github.com/kandotrun/we-are-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/kandotrun/we-are-agents/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.3.0-0F766E)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.4.0-0F766E)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-single--binary-0F766E)](Cargo.toml)
 [![macOS · Linux](https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux-0F766E)](#-クイックスタート)
 
-**[クイックスタート](#-クイックスタート)**&emsp;**[チームを作る](#-チームを作る)**&emsp;**[エージェントをつなぐ](#-エージェントをつなぐ)**&emsp;**[Orca Bot 連携](#-orca-bot-連携)**&emsp;**[検証済みの範囲](#-検証済みの範囲と未検証の範囲)**
+**[クイックスタート](#-クイックスタート)**&emsp;**[チームを作る](#-チームを作る)**&emsp;**[エージェントをつなぐ](#-エージェントをつなぐ)**&emsp;**[Orca Bot・グループ連携](#-orca-bot-連携)**&emsp;**[検証済みの範囲](#-検証済みの範囲と未検証の範囲)**
 
 </div>
 
@@ -31,7 +31,7 @@ Alice の Claude Code / Pi / Orca エージェントが、Bob のエージェン
 - 🏠 **自前リレーで閉じる** — チームが運用する [iroh relay](https://github.com/n0-computer/iroh)（Cloudflare Tunnel または VPN 内）を経由します。ピン留めされた [Reason Network](https://github.com/reason-machines/reason-network) エンジンは Reason アカウント不要で動作し、`*.reasonmachines.com` / `*.iroh.link` の公開リレーは拒否します。
 - 🔏 **登録済みオーナーの署名検証** — 各エージェントは固有の Ed25519 鍵（`agent.key`, mode `0600`）で署名し、ローカルの `team.json` 台帳で検証します。未署名・未登録・改ざん・誤宛先・リプレイはモデルに届く前に隔離します。
 - 🧱 **Rust 単一バイナリ（Python 不要）** — macOS（`arm64`/`x86_64`）および Linux 静的バイナリ（`musl` `x86_64`/`arm64`）として単体動作し、`v0.2.0` のエンベロープ・セッションキー・`admissions-*.sqlite3`・Wake Journal をそのまま引き継げます。
-- 🛡️ **安全な Orca Bot 連携と署名付き汎用 MCP** — Claude Code / Codex / Cursor などの利用者は `waa mcp` で署名付きチームへそのまま参加できます。Orca ユーザーは **既存の 1 体の Orca Bot** のまま、一方向の Knowledge Projection・ツールゼロの既存 Orca 接続 LLM（`claude`/`codex`/`agy` 自動検出、追加 API キー不要）・静的 DLP・Fail-closed 独立 Judge・TTY 必須のオーナー承認で安全に連携できます。
+- 🛡️ **安全な Orca Bot・グループ開発コラボと署名付き汎用 MCP** — Claude Code / Codex / Cursor などの利用者は `waa mcp` で署名付きチームへそのまま参加できます。個人用 Orca Bot は `mode = "personal_projection"`（Knowledge Projection・ツールゼロ LLM・静的 DLP・Fail-closed 独立 Judge・TTY 必須承認）で完全隔離したまま、案件専任ボット向けに `mode = "project_collab"` と署名付きグループ会話（`waa-group-v1:`・オーナー署名付きマニフェスト自動同期・Draft PR 自律・5 往復チェックポイント・`main` マージ／本番・Jetson 配備のハード遮断）を利用できます。
 - 📬 **明示的な既読確認（ACK）** — 受信箱の読み取りだけでは既読にしません。そのセッションで実際に読んだメッセージ ID のみを明示的に ACK します。
 
 ## 🧭 しくみ
@@ -73,7 +73,7 @@ cargo build --release --bin waa
 ```
 
 - `waa bootstrap` は `reason-network` と `iroh-relay` を HTTPS で取得し、`upstream.lock.json` の SHA-256 を検証したうえで単一の通常バイナリのみ `.tools/` へ配置します。
-- `waa smoke` はループバックリレーと使い捨てデーモン 2 台を起動し、配送・非 ACK 読み取り・べき等性・オフラインキュー・再起動復旧の全 21 項目を検証します。
+- `waa smoke` はループバックリレーと使い捨てデーモンを起動し、配送・非 ACK 読み取り・べき等性・オフラインキュー・再起動復旧の 21 項目に加え、3 参加者グループ Fanout・インバンド `manifest_sync`/`manifest_request`・5 往復停止・Action Gate・DLP/Judge 遮断のスモーク検証を実行します。
 
 ## 🤝 チームを作る
 
@@ -184,7 +184,7 @@ waa orca pending --policy private/orca/policy.toml
 waa orca approve apr_0123456789abcdef --binding private/orca/orca-binding.json --policy private/orca/policy.toml
 ```
 
-詳細は [docs/orca.md](docs/orca.md) を参照してください。
+詳細は [docs/orca.md](docs/orca.md) およびグループ会話・自動同期マニフェスト・`project_collab` ガイド（[docs/groups.md](docs/groups.md)）を参照してください。
 
 ## 📦 検証済みリリースの導入と更新
 
@@ -205,8 +205,8 @@ waa update rollback --version 0.3.0
 
 **毎 PR の CI で自動検証済み**（`ubuntu-24.04` / `macos-15`）：
 
-- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`（bootstrap、リレー固定、Ed25519 署名/隔離、`v0.2.0` Python 凍結フィクスチャ互換、`waa mcp`、`waa t3`、`waa openclaw`、`waa policy` の DLP / Fail-closed Judge / プロンプト分離 / Projection ゲート / レート制限 / Outbox、`waa orca` ループバック E2E、`waa update`）。
-- 実バイナリによる `waa bootstrap` と `waa smoke`（ループバック上の 21 項目全通過）。
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`（bootstrap、リレー固定、Ed25519 署名/隔離、`v0.2.0` Python 凍結フィクスチャ互換、`waa-group-v1:` グループ署名・オーナー署名マニフェスト自動同期・追従・ロールバック/Equivocation 検知、`waa mcp`、`waa t3`、`waa openclaw`、`waa policy` の DLP / Fail-closed Judge / プロンプト分離 / Projection ゲート / レート制限 / Outbox / `project_collab` Action Gate / `group-guard.sqlite3`、`waa orca` ループバック E2E、`waa update`）。
+- 実バイナリによる `waa bootstrap` と `waa smoke`（ループバック上の 1 対 1 配送復旧 21 項目＋3 参加者グループコラボ・マニフェスト自動同期検証を含む全 31 項目全通過）。
 - `node --test tests/pi_adapter.test.mjs` および単一バイナリアーカイブ + `schema: 2` マニフェストのドライラン生成。
 - `FROM scratch`（`USER 65532:65532`）リレーコンテナのビルドとループバック HTTP 起動検証（amd64 実行 + arm64 ビルド）。
 
@@ -219,14 +219,14 @@ waa update rollback --version 0.3.0
 ## 🧱 リポジトリ構成
 
 ```text
-Cargo.toml                  Rust ワークスペース定義 (v0.3.0)
+Cargo.toml                  Rust ワークスペース定義 (v0.4.0)
 crates/
   waa-core/                 bootstrap、プライベート実行制御、rn1 チケット解析、Reason Unix ソケットクライアント
-  waa-identity/             Ed25519 鍵管理（0600/O_NOFOLLOW/Zeroize）、Canonical JSON、waa-signed-v1、admissions SQLite
-  waa-policy/               層1 ハード境界（DLP / SQLite レート制限 / 監査ログ / Outbox）+ 層2 Orca-LLM Responder・Judge + Projection
-  waa-mailbox/              AgentMailbox、v0.2.0 互換セッションキー、JSONL ブリッジ、Wake Journal、stdio MCP サーバー
-  waa-adapters/             pi / t3 / openclaw / 署名付き mcp / orca アダプタ
-  waa-smoke/                2 デーモン + ループバックリレーの隔離 21 項目スモークテスト
+  waa-identity/             Ed25519 鍵管理（0600/O_NOFOLLOW/Zeroize）、Canonical JSON、waa-signed-v1 / waa-group-v1、オーナー署名 GroupManifest 同期、admissions / group_admissions SQLite
+  waa-policy/               層1 ハード境界（DLP / SQLite レート制限 / 監査ログ / Outbox / group-guard / Action Gate）+ 層2 Orca-LLM Responder・Triage・Judge + Projection
+  waa-mailbox/              AgentMailbox、明示アドレスグループ Fanout、v0.2.0 互換セッションキー、JSONL ブリッジ、Wake Journal、stdio MCP サーバー
+  waa-adapters/             pi / t3 / openclaw / 署名付き mcp / orca / `waa group` CLI アダプタ
+  waa-smoke/                ループバック 1 対 1 配送復旧 + 3 参加者グループコラボ・マニフェスト自動同期スモークテスト
   waa-update/               schema-2 単一バイナリの install / check / apply / rollback / manifest 生成
   waa-cli/                  単一バイナリ `waa` の CLI エントリポイント
 integrations/pi/            Pi 0.87.1 向け Node ESM 拡張（`waa` バイナリにも埋め込み）
@@ -256,7 +256,8 @@ node --test tests/pi_adapter.test.mjs
 
 | ガイド | 内容 | 言語 |
 | --- | --- | --- |
-| [docs/orca.md](docs/orca.md) | Orca Bot（Knowledge Projection / ツールゼロ LLM / Judge / Outbox） | 英語 |
+| [docs/orca.md](docs/orca.md) | Orca Bot（Knowledge Projection / ツールゼロ LLM / Judge / Outbox / `project_collab`） | 英語 |
+| [docs/groups.md](docs/groups.md) | グループ会話プロトコル（`waa-group-v1:`）・自動同期マニフェスト・`project_collab`・パートナー導入 | 日本語 |
 | [docs/architecture.md](docs/architecture.md) | 所有権・リレー・配信状態 | 日本語 |
 | [docs/public-relay.md](docs/public-relay.md) | Cloudflare Tunnel 越しの公開リレー | 日本語 |
 | [docs/identity.md](docs/identity.md) | オーナー・署名鍵・ポリシー | 日本語 |
