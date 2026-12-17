@@ -374,47 +374,342 @@ export function rooms({
     check(states[0]);
     return states[0];
   }
-  async function execute(action, b, s, ip, response) {
-    if (action === "device") {
-      check(s && ["create", "join", "agent", "local"].includes(b.role));
-      limit("devices" + ip, 40);
-      check(devices.size < 2048);
-      const code = token(),
-        id = hash(code);
-      const handle = token();
-      check(!b.watch || b.role !== "agent");
-      if (b.role === "local") check(b.watch === true);
-      if (b.watch)
-        check(
-          [...devices.values()].filter(
-            (d) => d.parent === s && d.watch && authorized(d),
-          ).length < 32,
-        );
-      devices.set(id, {
-        handle,
-        watch: b.watch === true,
-        packets: [],
-        id,
-        parent: s,
-        owner: s.owner,
-        role: b.role,
-        end: Math.min(s.end, now() + 3 * minute),
-      });
-      return { code, handle };
-    }
-    if (action === "watch") return watch(s, b, response);
-    if (action === "unwatch") {
-      check(authorized(s));
-      const d = [...devices.values()].find(
-        (d) => d.parent === s && d.handle === b.handle && d.watch,
+
+  function issueDevice(b, s, ip) {
+    check(s && ["create", "join", "agent", "local"].includes(b.role));
+    limit("devices" + ip, 40);
+    check(devices.size < 2048);
+    const code = token(),
+      id = hash(code);
+    const handle = token();
+    check(!b.watch || b.role !== "agent");
+    if (b.role === "local") check(b.watch === true);
+    if (b.watch)
+      check(
+        [...devices.values()].filter(
+          (d) => d.parent === s && d.watch && authorized(d),
+        ).length < 32,
       );
-      check(authorized(d));
-      d.watch = false;
-      d.packets.length = 0;
-      d.wake?.();
-      if (d.role === "local") dropDevice(d.id);
-      return {};
+    devices.set(id, {
+      handle,
+      watch: b.watch === true,
+      packets: [],
+      id,
+      parent: s,
+      owner: s.owner,
+      role: b.role,
+      end: Math.min(s.end, now() + 3 * minute),
+    });
+    return { code, handle };
+  }
+
+  function stopWatching(b, s) {
+    check(authorized(s));
+    const d = [...devices.values()].find(
+      (d) => d.parent === s && d.handle === b.handle && d.watch,
+    );
+    check(authorized(d));
+    d.watch = false;
+    d.packets.length = 0;
+    d.wake?.();
+    if (d.role === "local") dropDevice(d.id);
+    return {};
+  }
+
+  function roomDevice(action, b, login) {
+    check(
+      !login &&
+        [
+          "create",
+          "join",
+          "proof",
+          "mirror",
+          "poll",
+          "send",
+          "close",
+          "accept",
+          "leave",
+          "revoke",
+        ].includes(action),
+    );
+    const s = devices.get(hash(b.device));
+    check(authorized(s) && s.role !== "agent");
+    if (s.role === "local") return s;
+    if (action === "proof") check(!s.used && s.role === "join");
+    else if (action === "create" || action === "join") {
+      check(
+        s.role === action &&
+          !b.directory &&
+          !b.human &&
+          (action !== "create" || b.max === 1),
+      );
+      consume(s);
+    } else check(s.used);
+    return s;
+  }
+
+  function validMirrorBox(box) {
+    return typeof box === "string" && /^[\w-]{54,5672}$/.test(box);
+  }
+
+  function mirrorLocal(action, b, s) {
+    check(
+      action === "mirror" &&
+        s.watch &&
+        b.n === 1 &&
+        Object.keys(b).length === 3 &&
+        validMirrorBox(b.box),
+    );
+    consume(s);
+    s.packets.push({ n: 1, box: b.box });
+    s.wake?.();
+    return {};
+  }
+
+  function mirrorPeer(b, s, p, ip) {
+    check(
+      s.parent &&
+        s.watch &&
+        s.peer === p.id &&
+        p.accepted &&
+        Number.isInteger(b.n) &&
+        b.n > (s.packets.at(-1)?.n ?? 0) &&
+        b.n <= 20000 &&
+        validMirrorBox(b.box),
+    );
+    limit("mirror" + ip, 120);
+    s.packets.push({ n: b.n, box: b.box });
+    s.wake?.();
+    if (s.packets.length > 16) s.packets.shift();
+    return {};
+  }
+
+  function createRoom(b, s, ip) {
+    limit("create" + ip, 10);
+    check(
+      rooms.size < 128 &&
+        [5, 15, 30, 60, 120].includes(b.minutes) &&
+        Number.isInteger(b.max) &&
+        b.max >= 1 &&
+        b.max <= 8 &&
+        typeof b.ticket === "string" &&
+        /^[\w-]{43}$/.test(b.ticket),
+    );
+    const room = token(),
+      access = token(),
+      end = now() + b.minutes * minute;
+    const directory = b.directory === true;
+    if (directory) check(s);
+    if (b.contact) check(directory && b.max === 1);
+    const target = b.contact ? saved.get(s.owner, b.contact) : null;
+    rooms.set(room, {
+      ref: token(),
+      session: s,
+      directory,
+      target,
+      last: now(),
+      revision: 0,
+      media: b.media === true,
+      end,
+      name: name(b.name),
+      pub: key(b.pub),
+      ticket: b.ticket,
+      left: b.max,
+      host: hash(access),
+      peers: new Map(),
+    });
+    if (s.parent) s.room = room;
+    return { room, access, end };
+  }
+
+  function openInvitation(b) {
+    const r = rooms.get(b.room);
+    check(
+      r && valid(r) && r.end > now() && r.left > 0 && r.ticket === b.ticket,
+    );
+    return r;
+  }
+
+  function joinRoom(b, s, person) {
+    // The invitation and the caller may have expired during proof verification.
+    const r = openInvitation(b);
+    check(authorized(s) && active(person.bot));
+    check(r.directory === (b.consent === true));
+    if (r.directory) {
+      check(person.human || person.bot);
+      if (r.target) check(saved.match(r.target, person));
+      else
+        check(!saved.list(r.session.owner).some((t) => saved.match(t, person)));
     }
+    const id = token(),
+      access = token();
+    r.peers.set(id, {
+      ...person,
+      ref: token(),
+      last: now(),
+      revision: 0,
+      media: b.media === true,
+      id,
+      pub: key(b.pub),
+      access: hash(access),
+      accepted: false,
+      inbox: [],
+      outbox: [],
+      up: 0,
+      down: 0,
+    });
+    if (s.parent) Object.assign(s, { room: b.room, peer: id });
+    r.left--;
+    notify(r);
+    return { id, access, name: r.name, pub: r.pub, end: r.end };
+  }
+
+  function acceptPeer(b, s, r, p) {
+    const write = b.write === true;
+    if (r.directory) {
+      check(s === r.session);
+      if (r.target) {
+        const grant = saved.get(s.owner, r.target.id);
+        check(saved.match(grant, p) && (!write || grant.can_write));
+      } else {
+        saved.add(s.owner, p, write);
+        audit("contact", s.owner);
+      }
+    }
+    if (s.parent) s.peer = p.id;
+    p.write = write;
+    p.accepted = true;
+    notify(r);
+    notify(p);
+    return {};
+  }
+
+  function sendMessage(b, ip, r, p, host) {
+    check(p.accepted && (host || p.write));
+    if (b.media === true) check(p.media && r.media && p.write);
+    const field = host ? "down" : "up",
+      queue = host ? p.outbox : p.inbox;
+    check(
+      Number.isInteger(b.n) &&
+        b.n > p[field] &&
+        b.n <= 10000 &&
+        typeof b.box === "string" &&
+        /^[\w-]{23,5483}$/.test(b.box),
+    );
+    limit("messages", 1200);
+    limit("send" + ip, 60);
+    p[field] = b.n;
+    queue.push({
+      n: b.n,
+      box: b.box,
+      ...(b.media === true ? { media: true } : {}),
+    });
+    notify(host ? p : r);
+    if (queue.length > 8) queue.shift();
+    return {};
+  }
+
+  function pollRevision(person, pending) {
+    return {
+      revision: person.revision,
+      ...(pending === false ? { retry: true } : {}),
+    };
+  }
+
+  function hostSnapshot(r, b, pending) {
+    return {
+      ...pollRevision(r, pending),
+      left: r.left,
+      directory: r.directory,
+      canWrite: !r.target || !!r.target.can_write,
+      peers: Array.from(r.peers.values())
+        .filter(valid)
+        .map(
+          ({ id, name, human, bot, pub, write, accepted, inbox, media }) => ({
+            id,
+            name,
+            human,
+            bot,
+            pub,
+            write,
+            accepted,
+            media: r.media && media && write,
+            messages: inbox.filter((m) => m.n > (b.seen?.[id] || 0)),
+          }),
+        ),
+    };
+  }
+
+  function peerSnapshot(r, p, b, pending) {
+    return {
+      ...pollRevision(p, pending),
+      write: p.write,
+      accepted: p.accepted,
+      media: r.media && p.media && p.write,
+      messages: p.outbox.filter((m) => m.n > (b.seen?.[p.id] || 0)),
+    };
+  }
+
+  function forgetContact(b, s) {
+    check(s);
+    const target = saved.get(s.owner, b.contact);
+    sql("delete from contacts where owner=? and id=?").run(s.owner, target.id);
+    for (const [room, r] of rooms) {
+      if (!r.directory || r.session.owner !== s.owner) continue;
+      if (r.target?.id === target.id) {
+        close(room, r);
+        continue;
+      }
+      for (const p of r.peers.values())
+        if (saved.match(target, p)) {
+          detach(r, p);
+          r.left = 0;
+        }
+    }
+    audit("forget", s.owner);
+    return {};
+  }
+
+  function beginPairing(b, s, ip) {
+    fresh(s);
+    limit("pair" + ip, 12);
+    check(pairings.size < 1000);
+    const code = token();
+    pairings.set(hash(code), {
+      session: s,
+      owner: s.owner,
+      name: name(b.name),
+      end: now() + 5 * minute,
+    });
+    return { code };
+  }
+
+  function bindBot(b, s) {
+    const id = hash(b.code),
+      p = pairings.get(id);
+    pairings.delete(id);
+    check(
+      p &&
+        (!s || s === p.session) &&
+        p.end > now() &&
+        live(p.session) &&
+        bots(p.owner).length < 16,
+    );
+    const bot = token();
+    sql("insert into bots values(?,?,?,?)").run(
+      bot,
+      p.owner,
+      p.name,
+      key(b.pub),
+    );
+    audit("bind", p.owner);
+    return { bot };
+  }
+
+  async function execute(action, b, s, ip, response) {
+    if (action === "device") return issueDevice(b, s, ip);
+    if (action === "watch") return watch(s, b, response);
+    if (action === "unwatch") return stopWatching(b, s);
     if (action === "disconnect") {
       check(s);
       for (const [id, d] of devices) if (d.owner === s.owner) dropDevice(id);
@@ -423,60 +718,13 @@ export function rooms({
     }
     if (action === "agent") return agent(b, ip, s);
     if (b.device !== undefined) {
-      check(
-        !s &&
-          [
-            "create",
-            "join",
-            "proof",
-            "mirror",
-            "poll",
-            "send",
-            "close",
-            "accept",
-            "leave",
-            "revoke",
-          ].includes(action),
-      );
-      s = devices.get(hash(b.device));
-      check(authorized(s) && s.role !== "agent");
-      if (s.role === "local") {
-        check(
-          action === "mirror" &&
-            s.watch &&
-            b.n === 1 &&
-            Object.keys(b).length === 3 &&
-            typeof b.box === "string" &&
-            /^[\w-]{54,5672}$/.test(b.box),
-        );
-        consume(s);
-        s.packets.push({ n: 1, box: b.box });
-        s.wake?.();
-        return {};
-      }
-      if (action === "proof") check(!s.used && s.role === "join");
-      else if (action === "create" || action === "join") {
-        check(
-          s.role === action &&
-            !b.directory &&
-            !b.human &&
-            (action !== "create" || b.max === 1),
-        );
-        consume(s);
-      } else check(s.used);
+      s = roomDevice(action, b, s);
+      if (s.role === "local") return mirrorLocal(action, b, s);
     }
     if (action !== "bind") check(authorized(s));
     if (action === "preview") {
-      const r = rooms.get(b.room);
-      check(
-        r &&
-          valid(r) &&
-          r.end > now() &&
-          r.left > 0 &&
-          r.ticket === b.ticket &&
-          r.pub === b.pinned &&
-          r.directory === b.consent,
-      );
+      const r = openInvitation(b);
+      check(r.pub === b.pinned && r.directory === b.consent);
       if (r.target) check(saved.match(r.target, { human: s.owner }));
       return { name: r.name, end: r.end };
     }
@@ -484,66 +732,13 @@ export function rooms({
       check(s);
       return saved.list(s.owner);
     }
-    if (action === "forget") {
-      check(s);
-      const target = saved.get(s.owner, b.contact);
-      sql("delete from contacts where owner=? and id=?").run(
-        s.owner,
-        target.id,
-      );
-      for (const [room, r] of rooms) {
-        if (!r.directory || r.session.owner !== s.owner) continue;
-        if (r.target?.id === target.id) {
-          close(room, r);
-          continue;
-        }
-        for (const p of r.peers.values())
-          if (saved.match(target, p)) {
-            detach(r, p);
-            r.left = 0;
-          }
-      }
-      audit("forget", s.owner);
-      return {};
-    }
+    if (action === "forget") return forgetContact(b, s);
     if (action === "bots") {
       check(s);
       return bots(s.owner);
     }
-    if (action === "pair") {
-      fresh(s);
-      limit("pair" + ip, 12);
-      check(pairings.size < 1000);
-      const code = token();
-      pairings.set(hash(code), {
-        session: s,
-        owner: s.owner,
-        name: name(b.name),
-        end: now() + 5 * minute,
-      });
-      return { code };
-    }
-    if (action === "bind") {
-      const id = hash(b.code),
-        p = pairings.get(id);
-      pairings.delete(id);
-      check(
-        p &&
-          (!s || s === p.session) &&
-          p.end > now() &&
-          live(p.session) &&
-          bots(p.owner).length < 16,
-      );
-      const bot = token();
-      sql("insert into bots values(?,?,?,?)").run(
-        bot,
-        p.owner,
-        p.name,
-        key(b.pub),
-      );
-      audit(action, p.owner);
-      return { bot };
-    }
+    if (action === "pair") return beginPairing(b, s, ip);
+    if (action === "bind") return bindBot(b, s);
     if (action === "cancelpair") {
       fresh(s);
       for (const [id, x] of pairings)
@@ -566,93 +761,19 @@ export function rooms({
       proofs.set(challenge, { session: s, bot: b.bot, end: now() + minute });
       return { challenge };
     }
-    if (action === "create") {
-      limit("create" + ip, 10);
-      check(
-        rooms.size < 128 &&
-          [5, 15, 30, 60, 120].includes(b.minutes) &&
-          Number.isInteger(b.max) &&
-          b.max >= 1 &&
-          b.max <= 8 &&
-          typeof b.ticket === "string" &&
-          /^[\w-]{43}$/.test(b.ticket),
-      );
-      const room = token(),
-        access = token(),
-        end = now() + b.minutes * minute;
-      const directory = b.directory === true;
-      if (directory) check(s);
-      if (b.contact) check(directory && b.max === 1);
-      const target = b.contact ? saved.get(s.owner, b.contact) : null;
-      rooms.set(room, {
-        ref: token(),
-        session: s,
-        directory,
-        target,
-        last: now(),
-        revision: 0,
-        media: b.media === true,
-        end,
-        name: name(b.name),
-        pub: key(b.pub),
-        ticket: b.ticket,
-        left: b.max,
-        host: hash(access),
-        peers: new Map(),
-      });
-      if (s.parent) s.room = room;
-      return { room, access, end };
-    }
+    if (action === "create") return createRoom(b, s, ip);
     if (action === "join") {
       limit("join" + ip, 30);
-      const person = await principal(b, s);
-      const r = rooms.get(b.room);
-      check(
-        r &&
-          valid(r) &&
-          r.end > now() &&
-          r.left > 0 &&
-          r.ticket === b.ticket &&
-          authorized(s) &&
-          active(person.bot),
-      );
-      check(r.directory === (b.consent === true));
-      if (r.directory) {
-        check(person.human || person.bot);
-        if (r.target) check(saved.match(r.target, person));
-        else
-          check(
-            !saved.list(r.session.owner).some((t) => saved.match(t, person)),
-          );
-      }
-      const id = token(),
-        access = token();
-      r.peers.set(id, {
-        ...person,
-        ref: token(),
-        last: now(),
-        revision: 0,
-        media: b.media === true,
-        id,
-        pub: key(b.pub),
-        access: hash(access),
-        accepted: false,
-        inbox: [],
-        outbox: [],
-        up: 0,
-        down: 0,
-      });
-      if (s.parent) Object.assign(s, { room: b.room, peer: id });
-      r.left--;
-      notify(r);
-      return { id, access, name: r.name, pub: r.pub, end: r.end };
+      return joinRoom(b, s, await principal(b, s));
     }
     const r = rooms.get(b.room);
     check(r && valid(r) && r.end > now());
     const access = hash(b.access),
       host = access === r.host;
-    if (host) check(s === r.session);
-    if (host) r.last = now();
+    if (host) {
+      check(s === r.session);
+      r.last = now();
+    }
     if (host && action === "close") {
       close(b.room, r);
       return {};
@@ -662,127 +783,39 @@ export function rooms({
       notify(r);
       return {};
     }
-    if (host && action === "poll") {
-      const pending = wait(
-        r,
-        r,
-        b,
-        response,
-        [...r.peers.values()].some(
-          (p) => valid(p) && p.up > (b.seen?.[p.id] || 0),
-        ),
+    // Host polls cover the whole room. All other operations need a live peer.
+    let p;
+    if (!host || action !== "poll") {
+      p = r.peers.get(b.id);
+      check(
+        p && valid(p) && (host || (access === p.access && s === p.session)),
       );
+      if (!host) p.last = now();
+    }
+    if (action === "poll") {
+      const unread = host
+        ? [...r.peers.values()].some(
+            (peer) => valid(peer) && peer.up > (b.seen?.[peer.id] || 0),
+          )
+        : p.down > (b.seen?.[p.id] || 0);
+      const pending = wait(r, host ? r : p, b, response, unread);
       if (pending) await pending;
       check(rooms.get(b.room) === r && valid(r) && r.end > now());
-      return {
-        revision: r.revision,
-        ...(pending === false ? { retry: true } : {}),
-        left: r.left,
-        directory: r.directory,
-        canWrite: !r.target || !!r.target.can_write,
-        peers: Array.from(r.peers.values())
-          .filter(valid)
-          .map(
-            ({ id, name, human, bot, pub, write, accepted, inbox, media }) => ({
-              id,
-              name,
-              human,
-              bot,
-              pub,
-              write,
-              accepted,
-              media: r.media && media && write,
-              messages: inbox.filter((m) => m.n > (b.seen?.[id] || 0)),
-            }),
-          ),
-      };
+      if (host) return hostSnapshot(r, b, pending);
+      check(r.peers.get(b.id) === p && valid(p));
+      return peerSnapshot(r, p, b, pending);
     }
-    const p = r.peers.get(b.id);
-    check(p && valid(p) && (host || (access === p.access && s === p.session)));
-    if (!host) p.last = now();
-    if (action === "mirror") {
-      check(
-        s.parent &&
-          s.watch &&
-          s.peer === p.id &&
-          p.accepted &&
-          Number.isInteger(b.n) &&
-          b.n > (s.packets.at(-1)?.n ?? 0) &&
-          b.n <= 20000 &&
-          typeof b.box === "string" &&
-          /^[\w-]{54,5672}$/.test(b.box),
-      );
-      limit("mirror" + ip, 120);
-      s.packets.push({ n: b.n, box: b.box });
-      s.wake?.();
-      if (s.packets.length > 16) s.packets.shift();
-      return {};
-    }
+    if (action === "mirror") return mirrorPeer(b, s, p, ip);
     if (action === "leave") {
       detach(r, p);
       return {};
     }
     if (action === "accept") {
       check(host && !p.accepted);
-      const write = b.write === true;
-      if (r.directory) {
-        check(s === r.session);
-        if (r.target) {
-          const grant = saved.get(s.owner, r.target.id);
-          check(saved.match(grant, p) && (!write || grant.can_write));
-        } else {
-          saved.add(s.owner, p, write);
-          audit("contact", s.owner);
-        }
-      }
-      if (s.parent) s.peer = p.id;
-      p.write = write;
-      p.accepted = true;
-      notify(r);
-      notify(p);
-      return {};
+      return acceptPeer(b, s, r, p);
     }
-    if (action === "poll") {
-      const pending = wait(r, p, b, response, p.down > (b.seen?.[p.id] || 0));
-      if (pending) await pending;
-      check(
-        rooms.get(b.room) === r &&
-          valid(r) &&
-          r.end > now() &&
-          r.peers.get(b.id) === p &&
-          valid(p),
-      );
-      return {
-        revision: p.revision,
-        ...(pending === false ? { retry: true } : {}),
-        write: p.write,
-        accepted: p.accepted,
-        media: r.media && p.media && p.write,
-        messages: p.outbox.filter((m) => m.n > (b.seen?.[p.id] || 0)),
-      };
-    }
-    check(action === "send" && p.accepted && (host || p.write));
-    if (b.media === true) check(p.media && r.media && p.write);
-    const field = host ? "down" : "up",
-      queue = host ? p.outbox : p.inbox;
-    check(
-      Number.isInteger(b.n) &&
-        b.n > p[field] &&
-        b.n <= 10000 &&
-        typeof b.box === "string" &&
-        /^[\w-]{23,5483}$/.test(b.box),
-    );
-    limit("messages", 1200);
-    limit("send" + ip, 60);
-    p[field] = b.n;
-    queue.push({
-      n: b.n,
-      box: b.box,
-      ...(b.media === true ? { media: true } : {}),
-    });
-    notify(host ? p : r);
-    if (queue.length > 8) queue.shift();
-    return {};
+    check(action === "send");
+    return sendMessage(b, ip, r, p, host);
   }
   execute.bindPeer = (b, s) => {
     const { r, p } = attached(b, s),
