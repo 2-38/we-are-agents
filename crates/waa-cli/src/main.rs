@@ -1,4 +1,5 @@
 mod connect;
+mod direct;
 mod media;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -340,6 +341,11 @@ enum UpdateCommands {
 
 #[derive(Debug, Subcommand)]
 enum OrcaCommands {
+    /// Review one verified DM or write a new one on an owner-only, pinned pair.
+    Direct {
+        #[arg(long)]
+        dir: PathBuf,
+    },
     /// Inspect AI requirements offline. --run requires owner consent for possible external charges.
     Diagnose {
         #[arg(long)]
@@ -1033,6 +1039,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
         Commands::Orca { command } => match command {
+            OrcaCommands::Direct { dir } => {
+                direct::run(&dir).map_err(|_| {
+                    "Direct DM stopped. Check the connection and permissions. If submitted, confirm delivery before retrying.".to_string()
+                })?;
+                Ok(0)
+            }
             OrcaCommands::Init {
                 directory,
                 bot,

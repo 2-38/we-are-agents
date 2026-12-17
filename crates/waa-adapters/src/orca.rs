@@ -626,6 +626,16 @@ pub fn run_projection_show(policy_path: &Path, tier_raw: &str) -> Result<Value, 
     }))
 }
 
+/// Scope an owner review to the same mailbox and notification destination as the receiver.
+pub fn direct_notice_scope(
+    binding: &MailboxBinding,
+    session: &str,
+    policy: &PolicyConfig,
+    key: &str,
+) -> Option<String> {
+    notice::target_hash(policy, &orca_journal_digest(binding, session, policy), key)
+}
+
 fn orca_journal_digest(binding: &MailboxBinding, session: &str, policy: &PolicyConfig) -> String {
     let state = binding.reason_state.to_string_lossy();
     let ws = binding.workspace.to_string_lossy();

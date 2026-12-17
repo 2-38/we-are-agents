@@ -145,6 +145,7 @@ impl Delivery {
         if list["bot"] != bot
             || !chats.iter().any(|c| {
                 c["home"] == false
+                    && (c["closed"].is_null() || c["closed"] == false)
                     && c["homeOf"].is_null()
                     && c["id"].as_str() == target.strip_prefix("orca_session_id:")
             })

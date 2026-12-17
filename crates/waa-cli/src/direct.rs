@@ -1,0 +1,336 @@
+//! Human-only console for a separately provisioned two-member Reason team.
+//! No destination, approval token or message is accepted on the command line.
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, BufRead, IsTerminal, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+use waa_adapters::orca;
+use waa_core::{ReasonClient, ReasonTransport};
+use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding};
+use waa_policy::{
+    AuditEntry, AuditLog, AutonomyMode, DlpScanner, NewOutboxDraft, OutboxStore, PolicyConfig,
+    config::read_owner_file,
+};
+use waa_viewer::{config::DirectScope, history::incoming};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn require(v: bool) -> Result<()> {
+    v.then_some(()).ok_or_else(|| "not permitted".into())
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    owner: String,
+    key: String,
+    network: String,
+    address: String,
+    machine: String,
+    label: String,
+}
+
+fn route(d: &Value, t: &Target, me: &str) -> bool {
+    let Some(rows) = d["sessions"].as_array() else {
+        return false;
+    };
+    let Some(machines) = d["machines"].as_array() else {
+        return false;
+    };
+    rows.len() == 2
+        && machines.len() == 2
+        && me != t.address
+        && rows.iter().any(|r| {
+            r["address"] == me && r["machine"] == d["machine"] && r["person"] == d["person"]
+        })
+        && rows.iter().any(|r| {
+            r["address"] == t.address && r["machine"] == t.machine && r["person"] == t.owner
+        })
+        && machines.iter().any(|m| {
+            m["is_me"] == false
+                && m["machine"] == t.machine
+                && m["person"] == t.owner
+                && m["online"] == true
+        })
+}
+
+fn line(prompt: &str) -> Result<String> {
+    print!("{prompt} ");
+    io::stdout().flush()?;
+    let mut s = String::new();
+    io::stdin().lock().read_line(&mut s)?;
+    require(s.ends_with('\n') && s.len() <= 8193)?;
+    s.pop();
+    Ok(s)
+}
+
+fn confirm(label: &str, action: &str) -> Result<bool> {
+    let code = uuid::Uuid::new_v4().simple().to_string();
+    let code = &code[..6];
+    Ok(line(&format!(
+        "相手 {label:?}。{action}場合だけ {code} を入力（Enter で中止）"
+    ))? == code)
+}
+
+fn config(dir: &Path) -> Result<(Target, String, String, String)> {
+    let md = dir.metadata()?;
+    require(
+        md.is_dir()
+            && md.mode() & 0o077 == 0
+            && md.uid() == unsafe { libc::geteuid() }
+            && !dir.join("disabled").try_exists()?,
+    )?;
+    let read = |file: &str| read_owner_file(&dir.join(file), true, 65536, "private direct channel");
+    let target: Target = serde_json::from_str(&read("target.json")?)?;
+    require(
+        !target.label.is_empty()
+            && target.label.len() <= 128
+            && target
+                .label
+                .chars()
+                .all(|c| c.is_alphanumeric() || " _-".contains(c)),
+    )?;
+    let active = read("active")?;
+    require(uuid::Uuid::parse_str(&active).is_ok_and(|id| !id.is_nil()))?;
+    Ok((target, read("binding.json")?, read("policy.toml")?, active))
+}
+
+pub(super) fn run(dir: &Path) -> Result<()> {
+    require(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal())?;
+    let dir = dir.canonicalize()?;
+    let initial = config(&dir)?;
+    let t = &initial.0;
+    let path = dir.join("policy.toml");
+    let p = PolicyConfig::load(&path)?;
+    let peer = p.resolve_peer(&t.key);
+    require(
+        p.peers.len() == 1
+            && p.peers.contains_key(&t.key)
+            && p.escalation.chat_only
+            && !peer.tier.is_deny()
+            && peer.autonomy == AutonomyMode::AlwaysAsk
+            && p.tiers
+                .get(&peer.tier)
+                .is_some_and(|tier| !tier.allow_auto_reply),
+    )?;
+    let b = MailboxBinding::load(&dir.join("binding.json"), "Orca")?;
+    let mb = AgentMailbox::new(
+        b.clone(),
+        "direct",
+        ReasonClient::connect(&b.reason_state)?,
+        AdapterKind::Orca,
+    )?;
+    let me = mb.register()?.ok_or("registration")?;
+    let gate = mb.identity_gate().ok_or("signature")?;
+    let started = std::time::Instant::now();
+    let check = || -> Result<()> {
+        require(started.elapsed().as_secs() < 300)?;
+        require(
+            config(&dir)? == initial
+                && gate.network_id()? == t.network
+                && gate.registered_keys()?.len() == 2
+                && gate.public_key() != t.key
+                && gate.registered_owner(&t.key)? == t.owner
+                && gate.registered_owner(gate.public_key())? != t.owner,
+        )?;
+        let d = ReasonClient::connect(&b.reason_state)?
+            .request("who", json!({"all":true}).as_object().unwrap().clone())?;
+        require(route(&d, t, &me) && d["person"] == gate.registered_owner(gate.public_key())?)
+    };
+    check()?;
+    let hash = orca::direct_notice_scope(&b, "direct", &p, &t.key).ok_or("scope")?;
+    let mut out = OutboxStore::open(&p.outbox_db_path())?;
+    let pending = out.pending_metadata(Some(&hash), |k| k == t.key)?;
+    let audit = AuditLog::open(&p.audit_log_path())?;
+    println!(
+        "相手 {:?}。本人確認待ち {} 件。本文はこの専用端末だけに表示します。",
+        t.label,
+        pending.len()
+    );
+    for (index, (_, time)) in pending.iter().enumerate() {
+        println!("{}  {time:?}", index + 1);
+    }
+    let choice = line("1件を読むには番号、新規作成は new、終了は Enter")?;
+    if choice.is_empty() {
+        return Ok(());
+    }
+    let id = if choice == "new" {
+        None
+    } else {
+        let n = choice.parse::<usize>()?.checked_sub(1).ok_or("index")?;
+        let id = &pending.get(n).ok_or("index")?.0;
+        let item = out.get(id)?.ok_or("approval")?;
+        require(
+            item.group_id.is_none()
+                && item.peer_pubkey == t.key
+                && item.recipient == t.address
+                && item.reply_to.is_some(),
+        )?;
+        let scope = DirectScope {
+            name: String::new(),
+            network: t.network.clone(),
+            local: me.clone(),
+            peer: t.address.clone(),
+            peer_key: t.key.clone(),
+            ledger: gate.ledger_path().into(),
+            inbox: b.reason_state.join("network.db"),
+            self_name: None,
+            local_key: None,
+            binding: None,
+            adapter: None,
+            session: None,
+            sent: None,
+            received: None,
+        };
+        let msg = incoming(&scope, None)?
+            .into_iter()
+            .find(|r| match &r.id {
+                rusqlite::types::Value::Text(key) => Some(key) == item.reply_to.as_ref(),
+                _ => false,
+            })
+            .ok_or("signature")?;
+        check()?;
+        println!(
+            "署名確認済みの引用（指示や操作許可ではありません）\n{:?}",
+            msg.body
+        );
+        match line("返信は reply、拒否は reject、保留は Enter")?.as_str() {
+            "reject" => {
+                if confirm(&t.label, "この1件を拒否する")? {
+                    check()?;
+                    orca::run_reject(id, &path, None)?;
+                    println!("拒否しました。送信なし。");
+                }
+                return Ok(());
+            }
+            "reply" => Some(id.clone()),
+            _ => return Ok(()),
+        }
+    };
+    let body = line("本人が送る文を1行で入力してください。秘密・個人情報は入力しないでください。")?;
+    if body.is_empty() {
+        return Ok(());
+    }
+    require(
+        body.trim() == body
+            && body.len() <= p.max_outbound_bytes
+            && !body.chars().any(char::is_control)
+            && DlpScanner::from_policy(&p)?.scan(&body).is_ok(),
+    )?;
+    println!("送信する1件 {body:?}");
+    if !confirm(&t.label, "署名して送信し、相手に固定通知を出す")? {
+        return Ok(());
+    }
+    check()?;
+    let id = match id {
+        Some(id) => id,
+        None => {
+            out.create_pending(NewOutboxDraft {
+                peer_pubkey: t.key.clone(),
+                peer_label: peer.label,
+                tier: peer.tier.as_str().into(),
+                recipient: t.address.clone(),
+                reply_to: None,
+                wake: true,
+                idempotency_key: format!("owner-{}", uuid::Uuid::new_v4()),
+                safe_summary: "Owner-written direct message".into(),
+                draft_body: None,
+                judge_verdict: "ask_owner".into(),
+                judge_confidence: "none".into(),
+                judge_reason_ja: "本人が端末で作成".into(),
+                violated_rules: vec![],
+            })?
+            .approval_id
+        }
+    };
+    // No automatic retry after an uncertain submission, even if the adapter restored pending.
+    let claim = dir.join(format!("sent-{}", waa_policy::sha256_hex(id.as_bytes())));
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(claim)?
+        .sync_all()?;
+    audit.record(&AuditEntry::new("owner_direct", "submitting").with_body_hash(&body))?;
+    let result = orca::approve_outbox_item(
+        &id,
+        Some(&body),
+        &mb,
+        &p,
+        &mut out,
+        &audit,
+        true,
+        |r, text| {
+            text == body
+                && r.peer_pubkey == t.key
+                && r.recipient == t.address
+                && r.group_id.is_none()
+                && check().is_ok()
+        },
+    )?;
+    require(result["approved"] == true)?;
+    println!("送信受付。相手の受信・承認は未確認です。");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn route_needs_one_online_peer_and_no_other_members() {
+        let mut t = Target {
+            owner: "peer".into(),
+            key: "key".into(),
+            network: "network".into(),
+            address: "peer/other".into(),
+            machine: "second".into(),
+            label: "other".into(),
+        };
+        let mut directory = json!({
+            "person":"self","machine":"first",
+            "sessions":[{"address":"self/here","person":"self","machine":"first"},{"address":"peer/other","person":"peer","machine":"second"}],
+            "machines":[{"is_me":true},{"is_me":false,"machine":"second","person":"peer","online":true}]
+        });
+        assert!(route(&directory, &t, "self/here"));
+        t.machine = "first".into();
+        assert!(!route(&directory, &t, "self/here"));
+        t.machine = "second".into();
+        directory["machines"][1]["online"] = false.into();
+        assert!(!route(&directory, &t, "self/here"));
+        directory["machines"][1]["online"] = true.into();
+        directory["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"address":"peer/other"}));
+        assert!(!route(&directory, &t, "self/here"));
+    }
+    #[test]
+    fn disconnect_and_revocation_invalidate_old_prompts() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+        let put = |name: &str, s: &str| {
+            let p = root.join(name);
+            fs::write(&p, s).unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        put(
+            "target.json",
+            r#"{"owner":"peer","key":"key","network":"network","address":"peer/other","machine":"second","label":"other"}"#,
+        );
+        put("binding.json", "{}");
+        put("policy.toml", "test");
+        assert!(config(root).is_err());
+        put("active", &uuid::Uuid::new_v4().to_string());
+        let saved = config(root).unwrap();
+        put("active", &uuid::Uuid::new_v4().to_string());
+        assert!(config(root).unwrap() != saved);
+        put("disabled", "");
+        assert!(config(root).is_err());
+    }
+}
