@@ -76,7 +76,51 @@ fn confirm(label: &str, action: &str) -> Result<bool> {
     ))? == code)
 }
 
-fn config(dir: &Path) -> Result<(Target, String, String, String)> {
+// Compare exact file contents across prompts, including the connection generation.
+#[derive(PartialEq)]
+struct ChannelSnapshot {
+    target: Target,
+    binding: String,
+    policy: String,
+    active: String,
+}
+
+impl Target {
+    fn matching_network(&self, gate: &waa_identity::IdentityGate) -> Result<bool> {
+        Ok(gate.network_id()? == self.network && gate.registered_keys()?.len() == 2)
+    }
+
+    fn matching_owners(&self, gate: &waa_identity::IdentityGate) -> Result<bool> {
+        Ok(gate.registered_owner(&self.key)? == self.owner
+            && gate.registered_owner(gate.public_key())? != self.owner)
+    }
+
+    fn history_scope(
+        &self,
+        me: &str,
+        gate: &waa_identity::IdentityGate,
+        b: &MailboxBinding,
+    ) -> DirectScope {
+        DirectScope {
+            name: String::new(),
+            network: self.network.clone(),
+            local: me.into(),
+            peer: self.address.clone(),
+            peer_key: self.key.clone(),
+            ledger: gate.ledger_path().into(),
+            inbox: b.reason_state.join("network.db"),
+            self_name: None,
+            local_key: None,
+            binding: None,
+            adapter: None,
+            session: None,
+            sent: None,
+            received: None,
+        }
+    }
+}
+
+fn config(dir: &Path) -> Result<ChannelSnapshot> {
     let md = dir.metadata()?;
     require(
         md.is_dir()
@@ -97,7 +141,12 @@ fn config(dir: &Path) -> Result<(Target, String, String, String)> {
     )?;
     let active = read("active")?;
     require(uuid::Uuid::parse_str(&active).is_ok_and(|id| !id.is_nil()))?;
-    Ok((target, read("binding.json")?, read("policy.toml")?, active))
+    Ok(ChannelSnapshot {
+        target,
+        binding: read("binding.json")?,
+        policy: read("policy.toml")?,
+        active,
+    })
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -122,6 +171,25 @@ mod review;
 mod status;
 pub(crate) use status::summary;
 
+fn compose(t: &Target, p: &PolicyConfig) -> Result<Option<String>> {
+    let body = line("本人が送る文を1行で入力してください。秘密・個人情報は入力しないでください。")?;
+    if body.is_empty() {
+        return Ok(None);
+    }
+    require(
+        body.trim() == body
+            && body.len() <= p.max_outbound_bytes
+            && !body.chars().any(char::is_control)
+            && DlpScanner::from_policy(p)?.scan(&body).is_ok(),
+    )?;
+    println!("送信する1件 {body:?}");
+    if !confirm(&t.label, "署名して送信し、相手に固定通知を出す")? {
+        return Ok(None);
+    }
+
+    Ok(Some(body))
+}
+
 pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
     require(!draft_only || cfg!(all(target_os = "linux", target_arch = "x86_64")))?;
     require(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal())?;
@@ -129,7 +197,7 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
     let initial = config(&dir)?;
     // Serialize the entire prompt, including new messages with independent IDs.
     let _console = console_lock(&dir)?;
-    let t = &initial.0;
+    let t = &initial.target;
     let path = dir.join("policy.toml");
     let p = PolicyConfig::load(&path)?;
     let peer = p.resolve_peer(&t.key);
@@ -157,11 +225,9 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
         require(started.elapsed().as_secs() < 300)?;
         require(
             config(&dir)? == initial
-                && gate.network_id()? == t.network
-                && gate.registered_keys()?.len() == 2
+                && t.matching_network(gate)?
                 && gate.public_key() != t.key
-                && gate.registered_owner(&t.key)? == t.owner
-                && gate.registered_owner(gate.public_key())? != t.owner,
+                && t.matching_owners(gate)?,
         )?;
         let d = ReasonClient::connect(&b.reason_state)?
             .request("who", json!({"all":true}).as_object().unwrap().clone())?;
@@ -224,10 +290,8 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
                 let fresh = waa_identity::IdentityGate::from_file(gate.profile_path())?;
                 require(
                     fresh.public_key() == gate.public_key()
-                        && fresh.network_id()? == t.network
-                        && fresh.registered_keys()?.len() == 2
-                        && fresh.registered_owner(&t.key)? == t.owner
-                        && fresh.registered_owner(fresh.public_key())? != t.owner
+                        && t.matching_network(&fresh)?
+                        && t.matching_owners(&fresh)?
                         && !legacy_claim(&dir, id).try_exists()?
                         && config(&dir)? == initial
                         && started.elapsed().as_secs() < 300,
@@ -252,22 +316,7 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
                 && item.recipient == t.address
                 && item.reply_to.is_some(),
         )?;
-        let scope = DirectScope {
-            name: String::new(),
-            network: t.network.clone(),
-            local: me.clone(),
-            peer: t.address.clone(),
-            peer_key: t.key.clone(),
-            ledger: gate.ledger_path().into(),
-            inbox: b.reason_state.join("network.db"),
-            self_name: None,
-            local_key: None,
-            binding: None,
-            adapter: None,
-            session: None,
-            sent: None,
-            received: None,
-        };
+        let scope = t.history_scope(&me, gate, &b);
         let msg = incoming(&scope, None)?
             .into_iter()
             .find(|r| match &r.id {
@@ -292,9 +341,7 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
                             .pending_metadata(Some(&hash), |k| k == t.key)?
                             .iter()
                             .any(|(key, _)| key == id)
-                        && !dir
-                            .join(format!("sent-{}", waa_policy::sha256_hex(id.as_bytes())))
-                            .try_exists()?
+                        && !legacy_claim(&dir, id).try_exists()?
                         && incoming(&scope, None)?.contains(&msg),
                 )
             };
@@ -317,20 +364,9 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
             _ => return Ok(()),
         }
     };
-    let body = line("本人が送る文を1行で入力してください。秘密・個人情報は入力しないでください。")?;
-    if body.is_empty() {
+    let Some(body) = compose(t, &p)? else {
         return Ok(());
-    }
-    require(
-        body.trim() == body
-            && body.len() <= p.max_outbound_bytes
-            && !body.chars().any(char::is_control)
-            && DlpScanner::from_policy(&p)?.scan(&body).is_ok(),
-    )?;
-    println!("送信する1件 {body:?}");
-    if !confirm(&t.label, "署名して送信し、相手に固定通知を出す")? {
-        return Ok(());
-    }
+    };
     check()?;
     let id = match id {
         Some(id) => id,
