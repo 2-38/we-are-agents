@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use url::Url;
 use uuid::Uuid;
 
@@ -773,9 +773,9 @@ pub fn parse_cloudflared_prometheus_metrics(text: &str) -> Result<CloudflaredSam
             continue;
         };
 
-        // Locate value token after optional `{...}` labels.
+        // Locate value token after optional `{...}` labels (quote-aware so `}` inside `"..."` is ignored).
         let after_labels = if line[name_end..].starts_with('{') {
-            let Some(close_rel) = line[name_end..].find('}') else {
+            let Some(close_rel) = find_prometheus_label_end(&line[name_end..]) else {
                 continue;
             };
             &line[name_end + close_rel + 1..]
@@ -1610,6 +1610,7 @@ pub async fn run_collector_on_listener(
     let token = Arc::new(cfg.token);
     let max_age_days = cfg.max_age_days.max(1);
     let max_rows = cfg.max_rows.max(100);
+    let conn_slots = Arc::new(Semaphore::new(64));
 
     loop {
         tokio::select! {
@@ -1619,12 +1620,22 @@ pub async fn run_collector_on_listener(
                 }
             }
             accept_res = listener.accept() => {
-                let Ok((stream, _peer)) = accept_res else {
+                let Ok((mut stream, _peer)) = accept_res else {
+                    continue;
+                };
+                let Ok(permit) = Arc::clone(&conn_slots).try_acquire_owned() else {
+                    write_http_json(
+                        &mut stream,
+                        503,
+                        &json!({"ok": false, "error": "server_busy"}),
+                    )
+                    .await;
                     continue;
                 };
                 let st = Arc::clone(&store);
                 let tok = Arc::clone(&token);
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = handle_collector_conn(stream, st, tok, max_age_days, max_rows).await;
                 });
             }
@@ -1687,12 +1698,20 @@ async fn handle_collector_conn(
         let method = parts.next().unwrap_or("").to_string();
         let path = parts.next().unwrap_or("").to_string();
 
-        let mut content_length: usize = 0;
+        let mut content_length: Option<usize> = None;
         let mut auth_header: Option<String> = None;
         for line in lines {
             if let Some((k, v)) = line.split_once(':') {
-                if k.eq_ignore_ascii_case("content-length") {
-                    content_length = match v.trim().parse::<usize>() {
+                if k.eq_ignore_ascii_case("transfer-encoding") {
+                    write_http_json(
+                        &mut stream,
+                        400,
+                        &json!({"ok": false, "error": "transfer_encoding_not_supported"}),
+                    )
+                    .await;
+                    return Ok(());
+                } else if k.eq_ignore_ascii_case("content-length") {
+                    let parsed_len = match v.trim().parse::<usize>() {
                         Ok(n) => n,
                         Err(_) => {
                             write_http_json(
@@ -1704,13 +1723,48 @@ async fn handle_collector_conn(
                             return Ok(());
                         }
                     };
+                    if let Some(prev) = content_length
+                        && prev != parsed_len
+                    {
+                        write_http_json(
+                            &mut stream,
+                            400,
+                            &json!({"ok": false, "error": "conflicting_content_length"}),
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                    content_length = Some(parsed_len);
                 } else if k.eq_ignore_ascii_case("authorization") {
                     auth_header = Some(v.trim().to_string());
                 }
             }
         }
-        (method, path, content_length, auth_header)
+        (method, path, content_length.unwrap_or(0), auth_header)
     };
+
+    if method == "GET" && path == "/healthz" {
+        write_http_json(&mut stream, 200, &json!({"ok": true})).await;
+        return Ok(());
+    }
+
+    // Require constant-time Bearer token authentication BEFORE reading request body.
+    let provided_token = auth_header
+        .as_deref()
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !constant_time_eq(
+        provided_token.as_bytes(),
+        expected_token.expose().as_bytes(),
+    ) {
+        write_http_json(
+            &mut stream,
+            401,
+            &json!({"ok": false, "error": "unauthorized"}),
+        )
+        .await;
+        return Ok(());
+    }
 
     if content_length > MAX_TELEMETRY_HTTP_BODY_BYTES {
         write_http_json(
@@ -1746,29 +1800,6 @@ async fn handle_collector_conn(
             .await;
             return Ok(());
         }
-    }
-
-    if method == "GET" && path == "/healthz" {
-        write_http_json(&mut stream, 200, &json!({"ok": true})).await;
-        return Ok(());
-    }
-
-    // Require constant-time Bearer token authentication on all ingest endpoints.
-    let provided_token = auth_header
-        .as_deref()
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if !constant_time_eq(
-        provided_token.as_bytes(),
-        expected_token.expose().as_bytes(),
-    ) {
-        write_http_json(
-            &mut stream,
-            401,
-            &json!({"ok": false, "error": "unauthorized"}),
-        )
-        .await;
-        return Ok(());
     }
 
     let body = &buf[header_end..header_end + content_length];
@@ -1811,6 +1842,14 @@ async fn handle_collector_conn(
                 Ok(ingest) => {
                     write_http_json(&mut stream, 200, &json!({"ok": true, "accepted": ingest.accepted, "deduplicated": ingest.deduplicated, "pruned": ingest.pruned})).await;
                 }
+                Err(PolicyError::Storage(_)) => {
+                    write_http_json(
+                        &mut stream,
+                        500,
+                        &json!({"ok": false, "error": "storage_error"}),
+                    )
+                    .await;
+                }
                 Err(_) => {
                     write_http_json(
                         &mut stream,
@@ -1850,6 +1889,14 @@ async fn handle_collector_conn(
                 Ok(ingest) => {
                     write_http_json(&mut stream, 200, &json!({"ok": true, "accepted": ingest.accepted, "deduplicated": ingest.deduplicated, "pruned": ingest.pruned})).await;
                 }
+                Err(PolicyError::Storage(_)) => {
+                    write_http_json(
+                        &mut stream,
+                        500,
+                        &json!({"ok": false, "error": "storage_error"}),
+                    )
+                    .await;
+                }
                 Err(_) => {
                     write_http_json(
                         &mut stream,
@@ -1872,6 +1919,27 @@ async fn handle_collector_conn(
     Ok(())
 }
 
+fn find_prometheus_label_end(s: &str) -> Option<usize> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '}' {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -1884,6 +1952,7 @@ async fn write_http_json(stream: &mut TcpStream, status: u16, payload: &Value) {
         404 => "Not Found",
         413 => "Payload Too Large",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
