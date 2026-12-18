@@ -1,4 +1,4 @@
-// This module runs in both the browser and Node. No private key leaves this process.
+// This module runs in both the browser and Node. Private keys are never sent in plaintext.
 const subtle = crypto.subtle,
   encoder = new TextEncoder();
 export function encode(bytes) {
@@ -2146,5 +2146,210 @@ export async function watchCipher(secret) {
       read = n;
       return entry;
     },
+  };
+}
+
+// Unlike the in-memory session protocol, the endpoints can return at different
+// times. Every packet gets fresh random material. No counter is ever reset or
+// restored across tabs, browser restarts or CLI handoff.
+export const chatFormat = /^chat1\.[\w-]{43}\.[\w-]{43}\.B[\w-]{86}$/;
+export const chatToken = () =>
+  encode(crypto.getRandomValues(new Uint8Array(32)));
+const chatBytes = (v, n) => {
+  if (typeof v !== "string" || !/^[\w-]+$/.test(v)) throw Error();
+  const x = decode(v);
+  if (encode(x) !== v || (n !== undefined && x.length !== n)) throw Error();
+  return x;
+};
+const packed = (iv, encrypted) => {
+  const out = new Uint8Array(12 + encrypted.byteLength);
+  out.set(iv);
+  out.set(new Uint8Array(encrypted), 12);
+  return encode(out);
+};
+async function protect(key, info, data) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return packed(
+    iv,
+    await subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: payload(info) },
+      key,
+      data,
+    ),
+  );
+}
+async function reveal(key, info, packet) {
+  const data = chatBytes(packet);
+  return new Uint8Array(
+    await subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: data.subarray(0, 12),
+        additionalData: payload(info),
+      },
+      key,
+      data.subarray(12),
+    ),
+  );
+}
+// Each new CLI grant has its own browser-generated wrapping key. The service
+// receives only a lookup tag and a sealed, single-conversation identity.
+export async function deviceWrapper(secret) {
+  const raw = chatBytes(secret, 32);
+  try {
+    return {
+      tag: encode(await digest(payload(["waa-dialog-wrapper-v1", secret]))),
+      key: await subtle.importKey("raw", raw, "AES-GCM", false, [
+        "encrypt",
+        "decrypt",
+      ]),
+    };
+  } finally {
+    raw.fill(0);
+  }
+}
+export async function cliIdentity(wrapper) {
+  const keys = await subtle.generateKey(curve, true, ["deriveBits"]);
+  const pub = encode(await subtle.exportKey("raw", keys.publicKey));
+  const raw = new Uint8Array(await subtle.exportKey("pkcs8", keys.privateKey));
+  try {
+    const sealed = await protect(
+      wrapper.key,
+      ["waa-dialog-key-v1", wrapper.tag, pub],
+      raw,
+    );
+    return { pub, privateKey: keys.privateKey, backup: wrapper.tag + sealed };
+  } finally {
+    raw.fill(0);
+  }
+}
+export async function unwrapIdentity(wrapper, pub, backup) {
+  if (!wrapper || backup.slice(0, 43) !== wrapper.tag) throw Error();
+  const raw = await reveal(
+    wrapper.key,
+    ["waa-dialog-key-v1", wrapper.tag, pub],
+    backup.slice(43),
+  );
+  try {
+    return {
+      pub,
+      privateKey: await subtle.importKey("pkcs8", raw, curve, false, [
+        "deriveBits",
+      ]),
+    };
+  } finally {
+    raw.fill(0);
+  }
+}
+
+export async function dialogChannel(
+  self,
+  { room, id, pub, peer, host },
+  source = "watch",
+) {
+  if (pub !== self.pub || peer === pub || typeof host !== "boolean")
+    throw Error();
+  chatBytes(room, 32);
+  chatBytes(id, 32);
+  const other = await subtle.importKey(
+    "raw",
+    chatBytes(peer, 65),
+    curve,
+    false,
+    [],
+  );
+  const bits = new Uint8Array(
+    await subtle.deriveBits(
+      { name: "ECDH", public: other },
+      self.privateKey,
+      256,
+    ),
+  );
+  const base = await subtle.importKey("raw", bits, "HKDF", false, [
+    "deriveKey",
+  ]);
+  bits.fill(0);
+  const context = [
+    "waa-dialog-v1",
+    room,
+    id,
+    ...(host ? [pub, peer] : [peer, pub]),
+  ];
+  const derive = (side, kind, salt) =>
+    subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: chatBytes(salt, 32),
+        info: payload([...context, side, kind]),
+      },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  const desc = (mid, side, kind, route, via) => {
+    if (![0, 1].includes(side) || !["text", "signal"].includes(kind))
+      throw Error();
+    chatBytes(mid, 32);
+    if (
+      kind === "text" &&
+      route === undefined &&
+      ["watch", "cli"].includes(via)
+    )
+      return [...context, side, kind, mid, via];
+    if (kind !== "signal" || !route) throw Error();
+    const { from, to, n } = route;
+    chatBytes(from, 32);
+    chatBytes(to, 32);
+    if (from === to || !Number.isSafeInteger(n) || n < 1) throw Error();
+    return [...context, side, kind, mid, from, to, n];
+  };
+  async function seal(text, route) {
+    const kind = route ? "signal" : "text",
+      mid = chatToken();
+    const side = Number(host);
+    const bytes = encoder.encode(text);
+    if (
+      typeof text !== "string" ||
+      !text.trim() ||
+      bytes.length > 4096 ||
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes,
+      ) !== text
+    )
+      throw Error();
+    const info = desc(mid, side, kind, route, source);
+    return {
+      mid,
+      kind,
+      ...(route ? {} : { via: source }),
+      box: await protect(
+        await derive(side, route ? "signal" : "entry", mid),
+        info,
+        bytes,
+      ),
+    };
+  }
+  async function open({ mid, outgoing, kind, box, via }, route) {
+    const info = desc(mid, outgoing, kind, route, via);
+    if (typeof box !== "string" || box.length > 5499) throw Error();
+    const bytes = await reveal(
+      await derive(outgoing, route ? "signal" : "entry", mid),
+      info,
+      box,
+    );
+    if (bytes.length > 4096) throw Error();
+    const value = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes);
+    if (!value.trim()) throw Error();
+    return value;
+  }
+  return {
+    seal,
+    open,
+    code: encode(await digest(payload(context))).slice(0, 10),
   };
 }

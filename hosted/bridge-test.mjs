@@ -57,6 +57,7 @@ export async function bridgeTest(browser, origin) {
     writeFileSync(path, source, { mode: 0o600 });
     await page.goto(origin);
     await register(page, true);
+    await page.click("#openLive");
     await page.fill("#nickname", "動作確認用");
     await page.click("#advanced summary");
     await page.selectOption("#duration", "5");
@@ -75,7 +76,7 @@ export async function bridgeTest(browser, origin) {
     async function exchange() {
       await helper.write((await issue(page, "join")) + "\n");
       await helper.write((await page.inputValue("#link")) + "\n");
-      await page.getByText("承認する").click();
+      await page.getByRole("button", { name: "承認する", exact: true }).click();
       await page.fill("textarea", "ブラウザからの動作確認");
       await page.getByText("送信", { exact: true }).click();
       await page.getByText("端末からの動作確認").waitFor();

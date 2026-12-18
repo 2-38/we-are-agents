@@ -220,6 +220,7 @@ test(
     await phone.close();
     await a.goto(origin);
     await register(a, true);
+    await a.click("#openLive");
     await a.fill("#nickname", "Sender");
     await a.click("#start");
     await a.waitForSelector("#qr");
@@ -228,7 +229,7 @@ test(
     await b.fill("#nickname", "Reader");
     await b.click("#start");
     assert.equal(await b.locator(".handoff").count(), 0);
-    await a.getByText("承認する", { exact: true }).click();
+    await a.getByRole("button", { name: "承認する", exact: true }).click();
     for (const value of ["first", "次回は水曜日です。"]) {
       await a.fill("textarea", value);
       await a.getByText("送信", { exact: true }).click();
@@ -522,7 +523,9 @@ test(
       await shifted;
     };
     await owner.goto(origin + "/guide#muse");
-    await owner.getByText(/ログインして/).click();
+    await owner
+      .getByRole("link", { name: "ログインして最初の1件を試す", exact: true })
+      .click();
     await owner.waitForSelector("#question");
     await owner.click("#sample");
     const sample = await owner.inputValue("#question");

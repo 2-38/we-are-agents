@@ -1,4 +1,4 @@
-import { contacts } from "./contacts.mjs";
+import { contacts, dialogStore } from "./contacts.mjs";
 import { ECDH, randomInt, createPublicKey, verify } from "node:crypto";
 import { encode, decode } from "./channel.js";
 export function rooms({
@@ -22,6 +22,26 @@ export function rooms({
     "create table if not exists bots(id text primary key,owner text references users,name text,pub text unique);create index if not exists botowner on bots(owner)",
   );
   const saved = contacts(db, sql, check, token);
+  const dialogs = dialogStore({
+    db,
+    sql,
+    token,
+    now,
+    check,
+    key,
+    name,
+    limit,
+    minute,
+  });
+  const direct = directNegotiation({
+    dialogs,
+    check,
+    authorized,
+    now,
+    minute,
+    writable,
+    limit,
+  });
   const rooms = new Map(),
     pairings = new Map(),
     proofs = new Map();
@@ -56,7 +76,10 @@ export function rooms({
     return (
       !!s &&
       (s.parent
-        ? devices.get(s.id) === s && live(s.parent) && s.end > now()
+        ? devices.get(s.id) === s &&
+          live(s.parent) &&
+          s.end > now() &&
+          active(s.chatBot)
         : live(s))
     );
   }
@@ -253,6 +276,7 @@ export function rooms({
   }
   function invalidate() {
     phone.prune();
+    direct.prune();
     for (const [id, d] of devices) if (!authorized(d)) dropDevice(id);
     for (const [id, x] of agents) if (!authorized(x.device)) agents.delete(id);
     for (const [room, r] of rooms) {
@@ -292,7 +316,7 @@ export function rooms({
       authorized(person.session)
     );
   }
-  async function principal(b, s) {
+  async function principal(b, s, durable = false) {
     if (b.human) {
       check(s && !b.bot);
       return {
@@ -321,9 +345,15 @@ export function rooms({
       ["verify"],
     );
     const data = JSON.stringify([
-      b.consent === true ? "waa-bot-contact-v1" : "waa-bot-v1",
+      durable
+        ? b.op === "create"
+          ? "waa-bot-invite-v1"
+          : "waa-bot-dialog-v1"
+        : b.consent === true
+          ? "waa-bot-contact-v1"
+          : "waa-bot-v1",
       b.challenge,
-      b.room,
+      durable && b.op === "create" ? b.ticket : b.room,
       b.pub,
     ]);
     check(
@@ -404,6 +434,15 @@ export function rooms({
     const code = token(),
       id = hash(code);
     const handle = token();
+    if (b.cloud !== undefined) {
+      check(
+        s.id === b.login &&
+          !b.watch &&
+          ["create", "join"].includes(b.role) &&
+          typeof b.cloud === "string" &&
+          /^[\w-]{43}$/.test(b.cloud),
+      );
+    }
     check(!b.watch || b.role !== "agent");
     if (b.role === "local") check(b.watch === true);
     if (b.watch)
@@ -415,6 +454,7 @@ export function rooms({
     devices.set(id, {
       handle,
       watch: b.watch === true,
+      cloud: b.cloud,
       packets: [],
       id,
       parent: s,
@@ -456,8 +496,10 @@ export function rooms({
     );
     const s = devices.get(hash(b.device));
     check(authorized(s) && s.role !== "agent");
+    check(!s.cloud || action === "proof");
     if (s.role === "local") return s;
-    if (action === "proof") check(!s.used && s.role === "join");
+    if (action === "proof")
+      check(!s.used && (s.role === "join" || (s.cloud && s.role === "create")));
     else if (action === "create" || action === "join") {
       check(
         s.role === action &&
@@ -750,7 +792,93 @@ export function rooms({
     return { bot };
   }
 
+  // Separate the two protocols at device issuance. A one-shot local DM,
+  // draft, guest CLI or old temporary grant must never gain account access.
+  async function dialog(b, login, ip) {
+    let s;
+    if (b.device !== undefined) {
+      check(!login && b.login === undefined && typeof b.device === "string");
+      s = devices.get(hash(b.device));
+      check(authorized(s) && s.cloud);
+      if (["create", "join"].includes(b.op)) {
+        check(
+          b.op === s.role &&
+            (b.op !== "create" || b.max === 1) &&
+            typeof b.backup === "string" &&
+            b.backup.startsWith(s.cloud),
+        );
+        consume(s);
+      } else {
+        check(s.used && s.chatRoom);
+        if (b.op === "detach") {
+          dropDevice(s.id);
+          return {};
+        }
+        check(
+          ["requests", "read", "allow", "send", "revoke"].includes(b.op) &&
+            (s.role === "create" || ["read", "send"].includes(b.op)),
+        );
+      }
+    } else {
+      s = login;
+      check(authorized(s) && !s.parent && s.id === b.login);
+    }
+    const claiming = s.parent && (b.op === "create" || b.op === "join");
+    try {
+      return await dispatchDialog(b, s, ip);
+    } catch (error) {
+      // A failed first use must not leave a phantom connected device.
+      if (claiming && !s.chatRoom) dropDevice(s.id);
+      throw error;
+    }
+  }
+  async function dispatchDialog(b, s, ip) {
+    if (b.op === "preview") limit("preview" + ip, 80);
+    let person;
+    if (["create", "join"].includes(b.op)) {
+      check(
+        b.retain === true &&
+          !b.human &&
+          !b.directory &&
+          !b.contact &&
+          !b.consent,
+      );
+      if (b.op === "join") dialogs.liveInvite(s, b);
+      if (b.phone !== undefined) {
+        check(!s.parent && !b.bot);
+        // Proof covers only who initiated this invitation/application, not
+        // a right for the Bot to read, write or continue acting afterwards.
+        person = await phone.sign(
+          s,
+          b.op,
+          {
+            phone: b.phone,
+            room: b.op === "join" ? b.room : undefined,
+            ticket: b.ticket,
+            pub: b.pub,
+            max: b.max,
+            minutes: "dialog-v1",
+          },
+          ip,
+        );
+      } else if (b.bot !== undefined) {
+        check(s.parent && b.bot && (b.op !== "create" || b.room === undefined));
+        person = await principal(b, s, true);
+        check(active(person.bot));
+      }
+      check(authorized(s));
+      writable();
+    }
+    if (b.op === "direct") return direct.exchange(s, b, ip);
+    if (s.parent && person?.bot) s.chatBot = person.bot;
+    const out = dialogs.handle(s, b, ip, person);
+    if (b.op === "end" || b.op === "forget") direct.drop(b.id);
+    if (s.parent && ["create", "join"].includes(b.op)) out.deviceEnd = s.end;
+    return out;
+  }
+
   async function execute(action, b, s, ip, response) {
+    if (action === "dialog") return dialog(b, s, ip);
     if (action === "botlink") {
       check(!s && !b.device);
       return phone.listen(b, ip, response);
@@ -933,6 +1061,7 @@ export function rooms({
       const x = agents.get(d.number);
       if (
         d.used &&
+        !d.cloud &&
         d.role !== "local" &&
         (!x || x.end <= now() || (x.personal && !personalLive(x)))
       )
@@ -943,6 +1072,7 @@ export function rooms({
         role: d.role,
         device: true,
         watch: d.watch,
+        ...(d.cloud ? { cloud: true } : {}),
         end: d.end,
         pending: !d.used,
         ready: !!(x?.a && x.b),
@@ -966,8 +1096,12 @@ export function rooms({
     check(false);
   };
   execute.invalidate = invalidate;
+  execute.dialogs = dialogs;
   execute.phone = phone;
   execute.count = () =>
+    direct.count() +
+    [...devices.values()].filter((d) => d.cloud && d.chatRoom && authorized(d))
+      .length +
     [...rooms.values()].filter((r) => valid(r) && r.end > now()).length +
     [...agents.values()].filter((x) => x.personal && personalLive(x)).length;
   return execute;
@@ -1259,5 +1393,106 @@ function phoneLinks({
     reserved: (pub) => byKey.has(pub),
     registered: (s, id) =>
       !!id && !!lookup(s) && registration(s, lookup(s)) === id,
+  };
+}
+
+// Direct file negotiation is short lived and isolated from the durable store.
+// Each side opts in on one page. Reopening creates fresh endpoint identifiers.
+// No file bytes, names, thumbnails or transfer parameters enter the database.
+function directNegotiation({
+  dialogs,
+  check,
+  authorized,
+  now,
+  minute,
+  writable,
+  limit,
+}) {
+  const live = new Map();
+  const valid = (ep) =>
+    ep && ep.deadline > now() && ep.last + 45000 > now() && authorized(ep.s);
+  const token = (v) => typeof v === "string" && /^[\w-]{43}$/.test(v);
+  function prune() {
+    for (const [id, pair] of live) {
+      if (!pair.every((ep) => !ep || valid(ep))) live.delete(id);
+    }
+  }
+  function exchange(s, b, ip) {
+    check(!s.parent && token(b.client));
+    const t = dialogs.pair(s, b.id);
+    check(!t.closed && t.grant_mode === 1);
+    const side = Number(t.owner === s.owner);
+    let pair = live.get(b.id);
+    if (pair && !pair.every((ep) => !ep || valid(ep))) {
+      live.delete(b.id);
+      pair = undefined;
+    }
+    if (b.action === "start") {
+      writable();
+      limit("direct-start" + ip, 30);
+      if (!pair) {
+        check(live.size < 128);
+        live.set(b.id, (pair = [null, null]));
+      }
+      check(!pair[side] && pair[1 - side]?.client !== b.client);
+      pair[side] = {
+        s,
+        client: b.client,
+        last: now(),
+        deadline: Math.min(s.end, now() + 120 * minute),
+        queue: [],
+        n: 0,
+        acked: 0,
+      };
+    }
+    const self = pair?.[side],
+      peer = pair?.[1 - side];
+    check(self && self.s === s && self.client === b.client);
+    self.last = now();
+    if (b.action === "stop") {
+      live.delete(b.id);
+      return {};
+    }
+    if (b.action === "signal") {
+      limit("direct-signal" + ip, 90);
+      check(
+        peer &&
+          peer.client === b.to &&
+          token(b.mid) &&
+          b.kind === "signal" &&
+          typeof b.box === "string" &&
+          /^[\w-]{39,5499}$/.test(b.box) &&
+          peer.queue.length < 12 &&
+          b.n === peer.n + 1,
+      );
+      peer.queue.push({
+        n: ++peer.n,
+        mid: b.mid,
+        box: b.box,
+        kind: "signal",
+        outgoing: side,
+      });
+      return {};
+    }
+    check(b.action === "start" || b.action === "poll");
+    check(
+      Number.isSafeInteger(b.seen) && b.seen >= self.acked && b.seen <= self.n,
+    );
+    self.acked = b.seen;
+    self.queue = self.queue.filter((m) => m.n > self.acked);
+    return {
+      peer: peer?.client,
+      remaining: Math.min(self.deadline, peer?.deadline ?? Infinity) - now(),
+      packets: self.queue,
+    };
+  }
+  return {
+    exchange,
+    prune,
+    drop: (id) => live.delete(id),
+    count: () => {
+      prune();
+      return live.size;
+    },
   };
 }

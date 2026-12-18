@@ -1375,6 +1375,23 @@ main:has(> #watch:not([hidden])) {
   border-right: 1px solid var(--gray-a-400);
   background: var(--bg-100);
 }
+#watch.populated aside:has(#cloudIndex:not([hidden])) {
+  overflow-y: auto;
+}
+#watch aside #cloudIndex {
+  flex: none;
+  margin-bottom: 8px;
+}
+#watch aside #cloudIndex h2 {
+  margin-bottom: 6px;
+}
+#watch aside #cloudIndex:not([hidden]) ~ #threads {
+  flex: 1 0 auto;
+  overflow: visible;
+}
+#watch aside .cloudRow {
+  padding: 10px 12px;
+}
 #filter {
   min-height: 32px;
   margin: 0;
@@ -2166,4 +2183,335 @@ main:has(> #watch:not([hidden])) {
     padding: 0 7px;
     font-size: 13px;
   }
+}
+
+/* Cloud invitations and history share one set of rows. */
+.modeChoice {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 4px;
+  margin: 24px 0 16px;
+  border-radius: 12px;
+  background: var(--gray-a-100);
+}
+.modeChoice button {
+  padding: 0 8px;
+  min-height: 44px;
+  background: transparent;
+  color: var(--gray-900);
+}
+.modeChoice button[aria-pressed="true"] {
+  color: var(--gray-1000);
+  background: var(--bg-100);
+  box-shadow: var(--ring);
+}
+.modeChoice button:hover {
+  color: var(--gray-1000);
+}
+#cloudReason {
+  font-size: 16px;
+  margin: 0 0 6px;
+}
+#chatStatus:empty,
+.cloudIndex:empty,
+#chatComposer:empty,
+#chatLog:empty {
+  display: none;
+}
+#cloudSettings {
+  margin: 20px 0 28px;
+}
+#cloudSettings select {
+  margin-bottom: 6px;
+}
+#cloudLead .hint,
+#cloudSettings .hint,
+#terminalHint {
+  font-size: 14px;
+  line-height: 1.65;
+  margin: 4px 0 0;
+}
+#chatHistory {
+  margin: 24px 0 36px;
+}
+#chatHistory h2,
+#history > h2 {
+  font-size: 18px;
+}
+#chatHistory .cloudIndex h2,
+.cloudIndex h2 {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--gray-900);
+  margin: 22px 0 8px;
+}
+.cloudRows {
+  border-radius: 12px;
+  box-shadow: var(--ring);
+  overflow: hidden;
+}
+.cloudRow,
+button.cloudRow {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  text-align: start;
+  border-radius: 0;
+  min-height: 64px;
+  background: var(--bg-100);
+  color: var(--gray-1000);
+  white-space: normal;
+}
+.cloudRow + .cloudRow {
+  border-top: 1px solid var(--gray-a-400);
+}
+button.cloudRow:hover,
+button.cloudRow:focus-visible {
+  background: var(--gray-a-100);
+  outline-offset: -3px;
+}
+.cloudRow > span:first-child {
+  flex: 1 1 124px;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.cloudRow b {
+  font-size: 16px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+.cloudRow small {
+  font: 400 13px/20px var(--font-sans);
+  color: var(--gray-900);
+  overflow-wrap: anywhere;
+}
+.cloudRow > div {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.cloudRow > div button {
+  min-height: 44px;
+  padding: 0 10px;
+}
+.chatBadge,
+#chatState {
+  padding: 4px 10px;
+  border-radius: 24px;
+  font: 500 12px/20px var(--font-sans);
+  color: var(--gray-900);
+  background: var(--gray-a-100);
+  flex: none;
+}
+.chatBadge.attention {
+  color: var(--accent-text);
+  background: var(--accent-100);
+}
+#newChat {
+  display: inline-block;
+  vertical-align: top;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin: 1px 0 0 2px;
+  background: var(--accent);
+}
+#chat {
+  max-width: 720px;
+  padding-top: 24px;
+}
+.chatNav,
+.chatTitle {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: center;
+}
+.chatNav {
+  margin: 0 0 16px;
+}
+.backChat {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 15px;
+  text-decoration: none;
+}
+.chatKind,
+.chatSource,
+#cloudDeadline {
+  font-size: 14px;
+  color: var(--gray-900);
+}
+#cloudDeadline,
+.chatSource {
+  margin: 6px 0 20px;
+}
+#chatName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 24px;
+  line-height: 32px;
+}
+#chatApproval h2 {
+  font-size: 14px;
+  color: var(--gray-900);
+}
+#comparison {
+  font: 600 26px/1.5 var(--font-mono);
+  letter-spacing: 0.06em;
+}
+#chatDecisions {
+  margin-bottom: 12px;
+}
+#chatDecisions .choice {
+  font-size: 15px;
+  min-height: 44px;
+  margin: 10px 0 16px;
+}
+#chatStatus {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--gray-a-100);
+  margin-bottom: 16px;
+}
+#cloudLink {
+  margin-bottom: 16px;
+  font-size: 13px;
+  font-family: var(--font-mono);
+}
+#showCloudQR {
+  margin-top: 16px;
+}
+#cloudQR {
+  display: block;
+  width: min(100%, 230px);
+  height: auto;
+  margin: 10px auto;
+  image-rendering: pixelated;
+  background: white;
+}
+#chatActions {
+  margin: 22px 0 0;
+  border-top: 1px solid var(--gray-a-400);
+  padding-top: 14px;
+}
+#chatActions button,
+#chatEnd,
+#revokeCloud,
+#declineChat {
+  min-height: 44px;
+}
+#chatLog {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: clamp(220px, 100dvh - 435px, 720px);
+  padding-right: 8px;
+}
+#chatLog .message {
+  margin: 12px 0 20px;
+  overflow-wrap: anywhere;
+}
+#chatLog .message p {
+  font-size: 16px;
+}
+#chatLog .outgoing strong {
+  color: var(--accent-text);
+}
+#chatLog .day {
+  font-size: 12px;
+  color: var(--gray-900);
+  margin: 12px 0;
+}
+#chatComposer {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  padding: 12px 0 0;
+}
+#chatComposer textarea {
+  margin: 0;
+  min-width: 0;
+  min-height: 76px;
+  max-height: 210px;
+  resize: vertical;
+  font-size: 16px;
+  padding: 12px 14px;
+}
+#chatSend {
+  min-height: 44px;
+  flex: none;
+}
+#cloudHistory {
+  margin-bottom: 32px;
+}
+@media (max-width: 600px) {
+  #chat {
+    padding-top: 8px;
+  }
+  #chatActions {
+    margin-top: 14px;
+  }
+  #chatDecisions .shareActions button {
+    flex: 1 1 190px;
+  }
+  #chat .card {
+    padding: 16px;
+  }
+  #chatComposer {
+    gap: 8px;
+  }
+  #chatComposer textarea {
+    min-height: 68px;
+    padding: 8px 12px;
+  }
+  #cloudSettings select,
+  #nickname,
+  #display,
+  #pasteInvite {
+    font-size: 16px;
+  }
+  #chatNav {
+    margin-bottom: 8px;
+  }
+  .modeChoice {
+    margin: 16px 0 12px;
+  }
+}
+
+#chatDirect {
+  margin-top: 10px;
+}
+#chatDirect .hint {
+  margin: 0.15rem 0 0.75rem;
+}
+#directStart {
+  padding-inline: 0;
+}
+#directStatus {
+  font-size: 0.875rem;
+}
+#directPanel details {
+  padding: 1rem;
+  border: 1px solid var(--gray-a-400);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+#directPanel details > * {
+  max-width: 100%;
+}
+
+#chatLog .unverified {
+  margin: 12px 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--gray-900);
+  text-align: center;
+  border: 1px dashed var(--gray-a-400);
+  border-radius: 8px;
 }

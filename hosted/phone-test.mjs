@@ -303,6 +303,7 @@ test(
     await deny(a, "create", { ...data, login, phone: linked, directory: true });
     await deny(a, "create", { ...data, login, phone: linked, human: true });
     await a.click("#phoneUse");
+    await a.click("#openLive");
     assert.ok(await a.isChecked("#usePhone"));
     await a.click("#start");
     await a.waitForSelector("#share");
@@ -317,7 +318,7 @@ test(
     await b.click("#start");
     await b.getByText("承認待ち").waitFor();
     assert.equal(await b.locator("textarea").count(), 0);
-    await a.getByText("承認する").click();
+    await a.getByRole("button", { name: "承認する", exact: true }).click();
     await b.fill("textarea", "試験用の挨拶");
     await b.getByText("送信", { exact: true }).click();
     await a.getByText("試験用の挨拶").waitFor();
@@ -383,6 +384,7 @@ test(
     await deny(a, "botcheck", { ref: renewed.link, login });
     await ok(a, "botcheck", { ref: live.link, login });
     await a.click("#phoneUse");
+    await a.click("#openLive");
     await again.stop.abort();
     await again.loop;
     await advance(36000);

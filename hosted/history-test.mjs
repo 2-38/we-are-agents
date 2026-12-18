@@ -57,6 +57,8 @@ export async function transferChecks(browser, origin) {
   let leaked = false;
   for (const p of [old, phone, other]) {
     await nav(p, "history");
+    if (!(await p.isVisible("#unlockCode")))
+      await p.click("#localRecords > summary");
     p.on("request", (r) => {
       if (r.url().startsWith("blob:")) return;
       if (

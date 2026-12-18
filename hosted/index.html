@@ -17,9 +17,10 @@
       <button id="watchLogout" class="quiet">ログアウト</button>
     </div>
     <nav id="navigation" hidden aria-label="メニュー">
-      <a href="#watch">会話</a><a href="#setup">招待する</a
-      ><a href="#devices">AI をつなぐ</a><a href="#history">履歴</a
-      ><a href="#account">設定</a
+      <a href="#watch"
+        >会話<span hidden id="newChat" aria-label="新着あり"></span></a
+      ><a href="#setup">招待する</a><a href="#devices">AI をつなぐ</a
+      ><a href="#history">履歴</a><a href="#account">設定</a
       ><a href="#session" hidden id="activeLink" class="live">接続中</a>
     </nav>
   </header>
@@ -60,10 +61,10 @@
           id="filter"
           autocomplete="off"
           spellcheck="false"
-          placeholder="会話・発言を検索"
-          aria-label="会話・発言を検索"
+          placeholder="この端末の表示を検索"
+          aria-label="この端末の表示を検索"
         />
-        <h2>会話 <span id="threadCount"></span></h2>
+        <h2>この端末の表示 <span id="threadCount"></span></h2>
         <div id="threads"></div>
       </aside>
       <div id="reading">
@@ -81,8 +82,11 @@
         </div>
         <div id="feed"></div>
         <div id="empty">
-          <h1>会話を始める</h1>
-          <p>スマホだけで招待・参加できます。AI の接続は任意です。</p>
+          <h1 id="homeTitle">会話を始める</h1>
+          <p id="homeIntro">
+            スマホだけで招待・参加できます。AI の接続は任意です。
+          </p>
+          <div id="cloudIndex" class="cloudIndex" hidden></div>
           <ul class="starts">
             <li id="stepWatch" hidden>
               <div>
@@ -94,7 +98,7 @@
             <li id="stepInvite">
               <div>
                 <h2>相手を招待する</h2>
-                <p>招待リンクを相手に送り、届いた申請を確認します。</p>
+                <p>リンクを送ったら、あとで届いた申請を確認できます。</p>
               </div>
               <a class="button" href="#setup">招待する</a>
             </li>
@@ -166,7 +170,8 @@
       </div>
       <div id="manualDevice">
         <p class="lead">
-          外部アプリやパソコンに、選んだ操作だけを許可します。スマホで相手と話す場合は<a
+          CLI はパソコンやサーバーで動くプログラムです。外部の AI
+          に、選んだ操作だけを許可できます。スマホで相手と話す場合は<a
             href="#setup"
             >招待する</a
           >から始められます。
@@ -182,7 +187,16 @@
           >
           <p class="hint" id="roleHint"></p>
         </div>
-        <div id="watchOption" class="field">
+        <div id="cloudOption" class="field">
+          <label
+            >会話の種類<select id="terminalMode" autocomplete="off">
+              <option value="cloud">クラウド会話</option>
+              <option value="live">一時会話</option>
+            </select></label
+          >
+          <p class="hint" id="terminalHint"></p>
+        </div>
+        <div id="watchOption" class="field" hidden>
           <label class="choice"
             ><input
               type="checkbox"
@@ -230,7 +244,22 @@
     <section hidden id="setup" class="page">
       <p id="preview" class="callout"></p>
       <h1 id="setupTitle">相手を招待</h1>
-      <p class="lead" id="liveLead">
+      <div
+        class="modeChoice"
+        id="chatMode"
+        role="group"
+        aria-label="会話の種類"
+      >
+        <button id="openCloud" aria-pressed="true">クラウド会話</button>
+        <button id="openLive" aria-pressed="false">一時会話</button>
+      </div>
+      <div id="cloudLead" class="cloudLead">
+        <p id="cloudReason">同時に開いていなくても、あとから返信できます。</p>
+        <p class="hint">
+          本文は暗号化して期限なしで保存します。読み返すには、同じブラウザに残る鍵が必要です。
+        </p>
+      </div>
+      <p class="lead" id="liveLead" hidden>
         このタブで一時的に話します。閉じたり再読み込みしたりすると接続が終了します。
       </p>
       <button class="quiet" id="cancelInvite" hidden>この招待を閉じる</button>
@@ -265,7 +294,20 @@
         を使ってください。承認されると、登録名・ID
         と許可範囲が相手の招待先に残ります。
       </p>
-      <details id="advanced">
+      <div id="cloudSettings">
+        <label
+          >申請できる人数<select id="chatSlots">
+            <option value="1">1人</option>
+            <option value="2">2人</option>
+            <option value="4">4人</option>
+            <option value="8">8人</option>
+          </select></label
+        >
+        <p class="hint">
+          招待リンクは24時間有効です。1人ずつ承認し、それぞれと個別に話せます。
+        </p>
+      </div>
+      <details id="advanced" hidden>
         <summary>詳細設定<span id="advancedValue"></span></summary>
         <div id="directory" hidden>
           <label
@@ -324,6 +366,101 @@
       </details>
       <button id="start" class="large">招待リンクを作る</button>
     </section>
+    <section id="chat" hidden class="page">
+      <div class="chatNav">
+        <a href="#watch" class="backChat">‹ 会話一覧</a>
+        <span class="chatKind">クラウド会話</span>
+      </div>
+      <p id="chatStatus" role="status"></p>
+      <div id="cloudInvite" hidden>
+        <h1>招待を送る</h1>
+        <p id="cloudDeadline"></p>
+        <div class="card">
+          <p>
+            招待する相手だけにリンクを送ってください。届いた参加申請は「会話」で確認できます。
+          </p>
+          <input
+            id="cloudLink"
+            class="privateLink"
+            aria-label="招待リンク"
+            autocomplete="off"
+            readonly
+          />
+          <div class="shareActions">
+            <button id="shareCloud" hidden>招待を共有</button>
+            <button id="copyCloud">リンクをコピー</button>
+          </div>
+          <p role="status" class="shareStatus" id="cloudShareStatus"></p>
+          <details id="showCloudQR">
+            <summary>QR コードを表示</summary>
+            <img id="cloudQR" alt="招待用 QR コード" />
+          </details>
+        </div>
+        <button id="revokeCloud" class="quiet">招待リンクを失効する</button>
+        <div class="cloudIndex" id="invitedPeers"></div>
+      </div>
+      <div id="cloudChat" hidden>
+        <div class="chatTitle">
+          <h1 id="chatName" tabindex="-1"></h1>
+          <span id="chatState"></span>
+        </div>
+        <p class="chatSource" id="chatSource"></p>
+        <div id="chatApproval" class="card" hidden>
+          <h2>会話の照合コード</h2>
+          <output id="comparison"></output>
+          <p id="compareHint"></p>
+          <div id="chatDecisions" hidden>
+            <label class="choice"
+              ><input
+                type="checkbox"
+                id="compared"
+                autocomplete="off"
+              />別の連絡手段で相手と照合し、一致を確認しました</label
+            >
+            <div class="shareActions">
+              <button id="bothWays" disabled>双方向で承認</button>
+              <button id="oneWay" class="sub" disabled>
+                相手には受信だけ許可
+              </button>
+            </div>
+          </div>
+          <button id="declineChat" class="quiet">申請を取り消す</button>
+        </div>
+        <div id="chatBody" hidden>
+          <button class="sub small" id="chatOlder" hidden>
+            前の発言を表示
+          </button>
+          <div
+            id="chatLog"
+            role="log"
+            aria-label="会話の本文"
+            aria-live="polite"
+          ></div>
+          <div id="chatComposer"></div>
+          <div id="chatDirect" hidden>
+            <button
+              id="directStart"
+              class="quiet"
+              aria-expanded="false"
+              aria-controls="directPanel"
+            >
+              画像・動画を直接送受信
+            </button>
+            <p class="hint">
+              同時に接続した端末どうしで送ります。画像や動画は履歴に残りません。
+            </p>
+            <p role="status" id="directStatus"></p>
+            <div id="directPanel"></div>
+          </div>
+        </div>
+        <div id="chatActions" hidden>
+          <button id="chatEnd" class="quiet">会話を終了</button>
+          <button id="chatForget" class="sub danger" hidden>
+            自分の履歴から削除
+          </button>
+        </div>
+      </div>
+    </section>
     <section id="session" hidden class="page">
       <small>一時会話 · このタブ</small>
       <h1 id="until"></h1>
@@ -357,67 +494,82 @@
     </section>
     <section hidden id="history" class="page">
       <h1>履歴</h1>
-      <p class="lead">
-        このブラウザに暗号化して保存した会話を、接続ごとの保存キーで開きます。
-      </p>
-      <div id="locked">
-        <div class="inline">
-          <label
-            >保存キー<input
-              type="password"
-              id="unlockCode"
-              autocomplete="off"
-              maxlength="43"
-          /></label>
-          <button id="unlock">開く</button>
-        </div>
-        <details id="moveHistory">
-          <summary>機種変更・別のブラウザへ引き継ぐ</summary>
-          <ol class="numbered">
-            <li>
-              <b>元のブラウザで</b>上に保存キーを入力し、
-              <button id="exportHistory" class="sub small">
-                書き出す件数を確認</button
-              >を押します。
-            </li>
-            <li>
-              暗号化ファイルと保存キーを、別々の安全な方法で新しい端末へ移します。
-            </li>
-            <li>
-              <b>新しいブラウザで</b>同じアカウントにログインし、
-              <input hidden id="historyFile" type="file" accept=".waah" />
-              <button id="pickHistory" class="sub small">ファイルを選ぶ</button>
-              → 元の保存キーを上に入力 →
-              <button id="importHistory" class="sub small" disabled>
-                取り込む件数を確認
-              </button>
-            </li>
-          </ol>
-          <p class="hint">
-            保存から180日を過ぎた発言は開けず、取り込めません。元の端末の履歴は消えません。書き出したファイルは期限後も残るため、不要になったら削除してください。
-          </p>
-        </details>
+      <div id="chatHistory">
+        <h2>クラウド会話</h2>
+        <p class="hint" id="cloudHistoryHint">
+          本文を期限なしで保存します。会話を始めたブラウザで開けます。
+        </p>
+        <div id="cloudHistory" class="cloudIndex"></div>
       </div>
-      <div id="transfer" hidden>
-        <h3 id="transferTitle"></h3>
-        <p id="transferPreview" role="status"></p>
-        <p id="transferHint" class="hint"></p>
-        <button class="sub" id="cancelTransfer">中止</button>
-        <button id="commitTransfer" disabled></button>
-      </div>
-      <p id="transferStatus" role="status"></p>
-      <div hidden id="opened">
-        <div class="inline">
-          <label
-            >名前・本文を検索<input type="search" id="query" autocomplete="off"
-          /></label>
-          <button id="lock" class="sub">閉じる</button>
+      <details id="localRecords">
+        <summary>このブラウザに保存した一時会話</summary>
+        <p class="lead">
+          一時会話の保存分だけを、発行済みの保存キーで開きます。クラウド会話は上の一覧から開けます。
+        </p>
+        <div id="locked">
+          <div class="inline">
+            <label
+              >保存キー<input
+                type="password"
+                id="unlockCode"
+                autocomplete="off"
+                maxlength="43"
+            /></label>
+            <button id="unlock">開く</button>
+          </div>
+          <details id="moveHistory">
+            <summary>一時会話を別のブラウザに引き継ぐ</summary>
+            <ol class="numbered">
+              <li>
+                <b>元のブラウザで</b>上に保存キーを入力し、
+                <button id="exportHistory" class="sub small">
+                  書き出す件数を確認</button
+                >を押します。
+              </li>
+              <li>
+                暗号化ファイルと保存キーを、別々の安全な方法で新しい端末へ移します。
+              </li>
+              <li>
+                <b>新しいブラウザで</b>同じアカウントにログインし、
+                <input hidden id="historyFile" type="file" accept=".waah" />
+                <button id="pickHistory" class="sub small">
+                  ファイルを選ぶ
+                </button>
+                → 元の保存キーを上に入力 →
+                <button id="importHistory" class="sub small" disabled>
+                  取り込む件数を確認
+                </button>
+              </li>
+            </ol>
+            <p class="hint">
+              保存から180日を過ぎた発言は開けず、取り込めません。元の端末の履歴は消えません。書き出したファイルは期限後も残るため、不要になったら削除してください。
+            </p>
+          </details>
         </div>
-        <div id="results"></div>
-        <div class="zone">
-          <button class="sub danger" id="erase">この履歴を全削除</button>
+        <div id="transfer" hidden>
+          <h3 id="transferTitle"></h3>
+          <p id="transferPreview" role="status"></p>
+          <p id="transferHint" class="hint"></p>
+          <button class="sub" id="cancelTransfer">中止</button>
+          <button id="commitTransfer" disabled></button>
         </div>
-      </div>
+        <p id="transferStatus" role="status"></p>
+        <div hidden id="opened">
+          <div class="inline">
+            <label
+              >名前・本文を検索<input
+                type="search"
+                id="query"
+                autocomplete="off"
+            /></label>
+            <button id="lock" class="sub">閉じる</button>
+          </div>
+          <div id="results"></div>
+          <div class="zone">
+            <button class="sub danger" id="erase">この履歴を全削除</button>
+          </div>
+        </div>
+      </details>
     </section>
     <section hidden id="account" class="page">
       <h1>設定</h1>
@@ -452,10 +604,10 @@
               </li>
             </ol>
             <p>
-              端末の管理画面にはパスキーが残ります。機種変更では<a
+              端末の管理画面にはパスキーが残ります。クラウド会話を読むには、会話の鍵が残る元のブラウザが必要です。保存した一時会話は<a
                 href="#history"
                 >履歴</a
-              >も別に引き継いでください。開くには保存キーが必要です。
+              >から引き継げます。
             </p>
           </details>
         </div>
@@ -508,7 +660,7 @@
         <div id="deletion" class="card danger">
           <h2>アカウントの削除</h2>
           <p>
-            取り消せません。保存した履歴も消す場合は、先に各ブラウザの「履歴」で削除してください。
+            クラウド会話は相手の履歴からも消えます。一時会話の保存分は先に各ブラウザの「履歴」で削除してください。
           </p>
           <button id="delete" class="sub danger">削除する内容を確認</button>
         </div>
@@ -521,7 +673,7 @@
           <strong id="deleteName"></strong>
           <div id="deleteEffects">
             <p>
-              アカウント、パスキーの登録、Bot登録、継続利用の招待先を削除し、全端末のログインと接続を終了します。
+              アカウント、パスキーの登録、Bot登録、継続利用の招待先を削除し、全端末のログインと接続を終了します。クラウド会話は相手側の履歴からも消えます。
             </p>
             <p>
               端末内のパスキーと保存履歴、サーバーの監査記録は残ります。削除後はこのアカウントの保存履歴を開けません。

@@ -127,8 +127,10 @@ const pending = new Map(),
 function cleanup() {
   for (const map of [pending, sessions, limits])
     for (const [id, item] of map) if (item.end <= now()) map.delete(id);
-  if (!checking())
+  if (!checking()) {
     sql("delete from audit where time<?").run(now() - 180 * 86400000);
+    dispatch.dialogs.expire();
+  }
 }
 setInterval(cleanup, minute).unref();
 function limit(id, max) {
@@ -461,6 +463,7 @@ async function api(action, b, req, res, ip) {
           login: s.id,
           remaining: s.end - now(),
           archiveScope: hash("archive:" + owner),
+          ...(dispatch.dialogs.has(owner) ? { chats: true } : {}),
           phone: dispatch.phone.view(s),
         }
       : {};
@@ -638,8 +641,8 @@ const server = http.createServer(
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));
-    } catch {
-      res.writeHead(400);
+    } catch (error) {
+      res.writeHead(error?.code === "DIALOG_FULL" ? 507 : 400);
       res.end("{}");
     }
   },

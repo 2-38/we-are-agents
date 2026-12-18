@@ -19,7 +19,9 @@ async function api(action, body = {}) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(action === "me" ? {} : { ...body, login }),
-    keepalive: action === "remote" && body.op === "cancel",
+    keepalive:
+      (action === "remote" && body.op === "cancel") ||
+      (action === "dialog" && body.op === "direct" && body.action === "stop"),
     signal: [
       "me",
       "watch",
@@ -35,12 +37,14 @@ async function api(action, body = {}) {
         : action === "botcheck" ||
             action === "finish" ||
             action === "create" ||
-            action === "join"
+            action === "join" ||
+            action === "dialog"
           ? AbortSignal.timeout(16000)
           : action === "remote"
             ? AbortSignal.timeout(8000)
             : undefined,
   });
+  if (r.status === 507) throw new DOMException("", "QuotaExceededError");
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
   const value = await r.json();
@@ -71,7 +75,17 @@ function button(parent, label, fn) {
   return b;
 }
 import { participant, mountMedia } from "./channel.js";
-import { newCode, vault, expire, retention } from "./vault.js";
+import {
+  newCode,
+  vault,
+  expire,
+  retention,
+  prepareDialog,
+  prepareTerminal,
+  openDialog,
+  clearDialogKeys,
+} from "./vault.js";
+import { chatFormat, chatToken } from "./channel.js";
 const historyWindow = 300000;
 let scope,
   opened,
@@ -295,6 +309,7 @@ document.addEventListener("visibilitychange", () => {
     $("deviceCode").textContent = "";
     resetWatchSearch();
     needsRedraw = true;
+    cloud.conceal();
   } else {
     prune();
     if (login) void resumeView();
@@ -315,6 +330,8 @@ async function resumeView() {
     return location.replace("/");
   }
   awaitingLogin = false;
+  cloud.available(me.chats);
+  cloud.resume();
   if (panel === "devices" || (panel === "account" && $("sessions").open))
     run(permissions)();
   if (mirrors.size) resumeWatch();
@@ -445,8 +462,9 @@ function clearDevices() {
 }
 function clearAccount() {
   phoneOperation = null;
+  cloud.reset();
   closeDeletion();
-  $("keyHelp").open = $("sessions").open = false;
+  $("localRecords").open = $("keyHelp").open = $("sessions").open = false;
   resetKeys();
   generation++;
   awaitingLogin = false;
@@ -530,6 +548,7 @@ async function refresh() {
   const next = me.archiveScope;
   if (login && login !== me.login) clearAccount();
   login = me.login;
+  cloud.available(me.chats);
   updatePhone(me.phone);
   clearTimeout(expiration);
   if (login)
@@ -556,27 +575,36 @@ async function refresh() {
       target === fragment &&
       !session &&
       login === me.login;
-    const [room, secret, pinned] = target.split(".");
+    const [room, secret, pinned] = target.split(".").slice(cloudMode ? 1 : 0);
     $("start").disabled = true;
     try {
-      if (!inviteFormat.test(fragment)) throw Error();
-      const preview = await api("preview", {
+      if (!validInvite(fragment)) throw Error();
+      const preview = await api(cloudMode ? "dialog" : "preview", {
+        ...(cloudMode ? { op: "preview" } : {}),
         room,
         ticket: await ticketHash(secret),
         pinned,
         consent: memberLink,
       });
       if (!current()) return;
-      $("preview").textContent =
-        me.name +
-        " でログイン中。" +
-        (preview.bot
-          ? "招待者（登録Bot・本人が操作）　"
-          : "招待者（自己申告）　") +
-        preview.name +
-        "　期限 " +
-        new Date(preview.end).toLocaleString("ja-JP") +
-        "。申請後に照合コードを確認してください。";
+      $("preview").textContent = cloudMode
+        ? preview.name +
+          " さんからの招待です。" +
+          (preview.origin === "phone"
+            ? "招待時に Bot が接続を確認しました。"
+            : "表示名だけでは本人を確認できません。") +
+          "申請期限は" +
+          formatChatDate(preview.until) +
+          "です。"
+        : me.name +
+          " でログイン中。" +
+          (preview.bot
+            ? "招待者（登録Bot・本人が操作）　"
+            : "招待者（自己申告）　") +
+          preview.name +
+          "　期限 " +
+          new Date(preview.end).toLocaleString("ja-JP") +
+          "。申請後に照合コードを確認してください。";
       $("start").disabled = false;
     } catch (error) {
       if (!current()) return;
@@ -592,7 +620,7 @@ async function refresh() {
   $("keys").replaceChildren();
   $("code").textContent = "";
   $("bots").replaceChildren();
-  $("asMember").hidden = !joining || !me.name;
+  $("asMember").hidden = cloudMode || !joining || !me.name;
   if (!me.name) $("human").checked = false;
   $("directory").hidden = joining || !me.name;
   $("contacts").replaceChildren();
@@ -756,7 +784,9 @@ $("deleteConfirm").onclick = async () => {
     if (!active()) return;
     op.submitted = $("deleteCancel").disabled = true;
     $("deleteStatus").textContent = "削除結果を確認中です。";
+    const erased = scope;
     await api("finish", { id, response });
+    if (erased) await clearDialogKeys(erased).catch(() => {});
     await refresh();
     if (!login) $("notice").textContent = "アカウントを削除しました。";
   } catch {
@@ -833,7 +863,9 @@ function updatePhoneChoice() {
   $("phoneChoiceHint").textContent =
     chosen && (!linked || linked !== selectedPhone)
       ? "「AI をつなぐ」でつなぎ直し、Bot を選び直してください。"
-      : "相手に Bot 名と ID が表示されます。メッセージは自分で送ります。";
+      : cloudMode
+        ? "相手には Bot 名が表示されます。メッセージは自分で送ります。"
+        : "相手に Bot 名と ID が表示されます。メッセージは自分で送ります。";
   $("nicknameField").hidden = chosen || (joining && $("human").checked);
   $("human").disabled = chosen;
   $("destination").disabled = chosen;
@@ -990,7 +1022,9 @@ $("phoneStop").onclick = run(async () => {
   const ref = phone?.link;
   if (
     !ref ||
-    !confirm("この Bot の接続と、この Bot を使っている会話を終了しますか？")
+    !confirm(
+      "Bot の接続と、この Bot を使う一時会話を終了しますか？　クラウド会話は残ります。",
+    )
   )
     return;
   await api("terminate", { ref });
@@ -1073,7 +1107,16 @@ if (["first", "first-pickle"].includes(fragment)) {
   $("guideBack").href = "/guide#" + fragment;
   fragment = "devices";
 }
-const panels = ["watch", "devices", "setup", "account", "history", "session"];
+const panels = [
+  "watch",
+  "devices",
+  "setup",
+  "account",
+  "history",
+  "session",
+  "chat",
+];
+if (fragment === "chat") fragment = "watch";
 let joining = !!fragment && !panels.includes(fragment);
 let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
   login,
@@ -1086,6 +1129,7 @@ if (joining)
   $("intro").textContent =
     "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。";
 function navigate(target) {
+  if (target === "chat" && !cloud.hasView()) target = "watch";
   panel =
     target === "setup" && session
       ? "session"
@@ -1098,8 +1142,10 @@ function navigate(target) {
   $("navigation").hidden = !login;
   $("activeLink").hidden = !session;
   for (const id of panels) $(id).hidden = !login || id !== panel;
+  cloud.panel();
   for (const a of $("navigation").querySelectorAll("a")) {
-    if (a.hash === "#" + panel) a.setAttribute("aria-current", "page");
+    if (a.hash === "#" + (panel === "chat" ? "watch" : panel))
+      a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   if (panel !== "watch") $("pasteInvite").value = "";
@@ -1118,6 +1164,7 @@ document.addEventListener("click", (e) => {
   if (!a || !panels.includes(a.hash.slice(1))) return;
   e.preventDefault();
   if (!$("accessFailure").hidden) return;
+  $("notice").textContent = "";
   navigate(a.hash.slice(1));
   scrollTo(0, 0);
 });
@@ -1196,6 +1243,10 @@ function drawThreadList(list, visible, populated, current) {
   $("threadCount").textContent = visible.length;
   $("watch").classList.toggle("populated", populated);
   $("empty").hidden = populated;
+  // Pending approvals must remain reachable while a temporary feed is open.
+  const cloudList = $("cloudIndex");
+  const before = populated ? $("filter") : $("empty").querySelector(".starts");
+  if (cloudList.parentNode !== before.parentNode) before.before(cloudList);
   $("roomBar").hidden = !current;
   for (const t of visible) {
     const b = button(list, "", () => {
@@ -1303,12 +1354,25 @@ function drawMessages(feed, items, limit) {
         day === new Date().toLocaleDateString("ja-JP") ? "今日" : day,
       ).className = "day";
     }
+    if (m.unverified) {
+      element(
+        feed,
+        "div",
+        "この発言は内容を確認できないため表示しません。",
+      ).className = "unverified";
+      continue;
+    }
     const line = element(feed, "div");
-    const author = m.sent ? $("who").textContent || "自分" : m.name;
+    const author = m.sent
+      ? m.selfName || $("who").textContent || "自分"
+      : m.name;
     line.className = m.sent ? "message outgoing" : "message";
     element(line, "span", Array.from(author)[0]).className = "avatar";
     element(line, "strong", m.sent ? "自分" : m.name);
     if (m.sent) element(line, "span", author).className = "tag";
+    if (m.via)
+      element(line, "span", m.via === "cli" ? "CLI・MCP" : "Watch").className =
+        "tag via";
     element(line, "time", clockFormat.format(m.at));
     element(line, "p", m.text);
   }
@@ -1450,9 +1514,11 @@ async function permissions() {
         when(c.end) +
         " まで" +
         (c.device && ["create", "join"].includes(c.role)
-          ? c.watch
-            ? " · ライブ表示あり"
-            : " · ライブ表示なし"
+          ? c.cloud
+            ? " · クラウド会話"
+            : c.watch
+              ? " · ライブ表示あり"
+              : " · ライブ表示なし"
           : ""),
     );
     if (c.pending) element(row, "p", "端末コードの利用待ち");
@@ -1531,24 +1597,49 @@ const roleHints = {
 };
 function roleHelp() {
   $("roleHint").textContent = roleHints[$("role").value] || "";
+  const regular = ["create", "join"].includes($("role").value);
+  $("cloudOption").hidden = !regular;
+  $("watchOption").hidden = !regular || $("terminalMode").value !== "live";
+  $("terminalHint").textContent =
+    $("terminalMode").value === "cloud"
+      ? "最新版の CLI を使ってください。許可が切れても、暗号化した本文は期限なしで残ります。このブラウザの「会話」で読めます。"
+      : "接続中だけやり取りします。サーバーに会話の履歴は残りません。";
 }
 roleHelp();
-$("role").onchange = () => {
-  $("watchOption").hidden = ["local", "agent"].includes($("role").value);
+$("role").onchange = $("terminalMode").onchange = () => {
+  deviceGeneration++;
   roleHelp();
   $("mirror").checked = false;
   clearCode();
 };
 $("issue").onclick = run(async () => {
   const role = $("role").value,
-    watch = role === "local" || (role !== "agent" && $("mirror").checked);
+    durable =
+      ["create", "join"].includes(role) && $("terminalMode").value === "cloud",
+    watch =
+      role === "local" || (!durable && role !== "agent" && $("mirror").checked);
   const key = watch ? newCode() : null;
   const current = login,
     version = ++deviceGeneration;
   const cipher = watch ? await watchCipher(key) : null;
+  let wrapper;
+  if (durable) {
+    try {
+      wrapper = await prepareTerminal(scope);
+    } catch {
+      $("notice").textContent =
+        "このブラウザに会話の鍵を保存できません。プライベートブラウズや空き容量を確認してください。";
+      return;
+    }
+  }
   if (current !== login || version !== deviceGeneration) return;
-  const { code, handle } = await api("device", { role, watch });
-  const value = code + (watch ? "." + key : "");
+  const { code, handle } = await api("device", {
+    role,
+    watch,
+    cloud: wrapper?.tag,
+  });
+  const value =
+    code + (wrapper ? "." + wrapper.secret + ".chat1" : watch ? "." + key : "");
   const fingerprint =
     role === "local"
       ? Array.from(
@@ -1570,6 +1661,7 @@ $("issue").onclick = run(async () => {
     (role !== "local" && watch !== $("mirror").checked)
   )
     return;
+  if (durable) cloud.available(true);
   if (watch) follow(handle, cipher, role === "local");
   $("deviceCode").textContent = value;
   $("checkValue").textContent = fingerprint ? "照合　" + fingerprint : "";
@@ -1586,7 +1678,8 @@ $("disconnect").onclick = run(async () => {
   $("notice").textContent = "全端末の連携を取り消しました。";
 });
 $("endpoint").textContent = location.host;
-let memberLink;
+let memberLink,
+  cloudMode = true;
 $("cancelInvite").onclick = () => {
   if (!joining || session) return;
   location.replace("/");
@@ -1597,7 +1690,7 @@ $("inspect").onclick = run(async () => {
   if (!login || session || !value.startsWith(location.origin + "/#"))
     throw Error();
   fragment = value.slice(location.origin.length + 2);
-  if (!inviteFormat.test(fragment)) {
+  if (!validInvite(fragment)) {
     fragment = "";
     throw Error();
   }
@@ -1607,11 +1700,43 @@ $("inspect").onclick = run(async () => {
   await refresh();
 });
 const inviteFormat = /^[\w-]{43}\.[\w-]{43}\.B[\w-]{86}(?:\.member)?$/;
+function validInvite(value) {
+  return inviteFormat.test(value) || chatFormat.test(value);
+}
+function setChatMode(enabled) {
+  cloudMode = enabled;
+  $("openCloud").setAttribute("aria-pressed", String(enabled));
+  $("openLive").setAttribute("aria-pressed", String(!enabled));
+  $("chatMode").hidden = joining;
+  $("cloudLead").hidden = !enabled;
+  $("cloudSettings").hidden = !enabled || joining;
+  $("cloudReason").textContent = joining
+    ? "クラウド会話への招待です。承認後はいつでも返信できます。"
+    : "お互いの都合のいいときに返信できます。";
+  $("liveLead").hidden = enabled;
+  $("advanced").hidden = enabled;
+  if (enabled) {
+    $("advanced").open = false;
+    $("human").checked = false;
+    $("destination").value = "";
+    resetSaving();
+  }
+  $("start").textContent = joining
+    ? "参加を申請する"
+    : enabled
+      ? "招待リンクを作る"
+      : "一時会話の招待リンクを作る";
+  $("asMember").hidden = enabled || !joining || !login;
+  updatePhoneChoice();
+}
+$("openCloud").onclick = () => setChatMode(true);
+$("openLive").onclick = () => setChatMode(false);
 function configureInvite() {
   memberLink = joining && fragment.endsWith(".member");
   if (memberLink) choosePhone(false);
   $("required").hidden = !memberLink;
   $("cancelInvite").hidden = !joining;
+  setChatMode(!joining || chatFormat.test(fragment));
   $("setupTitle").textContent = joining ? "招待に参加" : "相手を招待";
   if (joining) {
     $("options").hidden = true;
@@ -1642,7 +1767,7 @@ addEventListener("hashchange", () => {
   history.replaceState(null, "", "/");
   if (!$("accessFailure").hidden) return;
   if (panels.includes(candidate)) return navigate(candidate);
-  if (!inviteFormat.test(candidate) || session) {
+  if (!validInvite(candidate) || session || $("cancelInvite").disabled) {
     $("notice").textContent =
       "招待を確認できません。接続中の場合は別のタブで開いてください。";
     return;
@@ -1674,6 +1799,7 @@ setInterval(async () => {
     clearAccount();
     location.replace("/");
   } else if (seq === phoneSequence && !phoneOperation) {
+    cloud.available(me.chats);
     const changed =
       me.phone?.link !== phone?.link ||
       me.phone?.elsewhere !== phone?.elsewhere;
@@ -1722,10 +1848,19 @@ function stop() {
   } else if (panel !== "session") navigate("watch");
 }
 $("start").onclick = run(async () => {
-  if (!login || session || (joining && !inviteFormat.test(fragment))) return;
+  if (
+    !login ||
+    session ||
+    (joining &&
+      (!validInvite(fragment) || cloudMode !== chatFormat.test(fragment)))
+  )
+    return;
   if (!$("nicknameField").hidden && !validName($("nickname"))) return;
   $("start").disabled = true;
-  $("cancelInvite").disabled = true;
+  $("cancelInvite").disabled =
+    $("openCloud").disabled =
+    $("openLive").disabled =
+      true;
   const asBot = $("usePhone").checked;
   const asName = asBot && phone?.name;
   $("usePhone").disabled = true;
@@ -1743,6 +1878,7 @@ $("start").onclick = run(async () => {
         "「AI をつなぐ」で接続を確認し、Bot を選び直してください。";
       return;
     }
+    if (cloudMode) return await cloud.start(asBot ? link : undefined);
     const saving = $("keep").checked;
     if (saving && !$("recorded").checked) {
       $("notice").textContent =
@@ -1838,7 +1974,10 @@ $("start").onclick = run(async () => {
       "Bot の応答か招待を確認できませんでした。「AI をつなぐ」で接続を確認してください。";
   } finally {
     $("usePhone").disabled = false;
-    $("cancelInvite").disabled = false;
+    $("cancelInvite").disabled =
+      $("openCloud").disabled =
+      $("openLive").disabled =
+        false;
     $("start").disabled = false;
   }
 });
@@ -2540,3 +2679,747 @@ async function poll(s) {
     if (s === session) stop();
   }
 }
+
+function formatChatDate(ms) {
+  return new Date(ms).toLocaleString("ja-JP", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+function createChatView() {
+  const request = (op, data = {}) => api("dialog", { ...data, op });
+  const sharing = shareActions(
+    $("cloudLink"),
+    $("shareCloud"),
+    $("copyCloud"),
+    $("cloudShareStatus"),
+  );
+  const canPaint = () => !!login && !document.hidden && !awaitingLogin;
+  const inView = (v) =>
+    !!v && v === view && v.login === login && panel === "chat";
+  const sources = {
+    phone: "開始時に Bot が本人の接続を確認",
+    bot: "登録 Bot で開始",
+    cli: "CLI で開始",
+    watch: "Watch で開始",
+  };
+  let view,
+    hasChats = false,
+    indexEpoch = 0,
+    priorIndex,
+    refreshing = false;
+  function status(message = "") {
+    $("chatStatus").textContent = message;
+  }
+  function clearShare() {
+    sharing.clear();
+    $("showCloudQR").open = false;
+    $("cloudQR").removeAttribute("src");
+    $("cloudInvite").hidden = true;
+  }
+  function leaveView() {
+    view?.direct?.close();
+    view = null;
+    clearShare();
+    status();
+    $("cloudChat").hidden =
+      $("chatBody").hidden =
+      $("chatApproval").hidden =
+      $("chatActions").hidden =
+        true;
+    $("compared").checked = false;
+    $("bothWays").disabled = $("oneWay").disabled = true;
+    for (const id of [
+      "chatName",
+      "chatSource",
+      "chatLog",
+      "chatComposer",
+      "directStatus",
+      "chatState",
+      "comparison",
+      "invitedPeers",
+      "cloudDeadline",
+      "compareHint",
+    ])
+      $(id).replaceChildren();
+  }
+  function clearIndex() {
+    indexEpoch++;
+    priorIndex = null;
+    $("cloudIndex").hidden = $("newChat").hidden = true;
+    $("cloudHistory").replaceChildren();
+    $("cloudIndex").replaceChildren();
+    $("homeTitle").textContent = "会話を始める";
+    $("homeIntro").hidden = false;
+    $("cloudHistoryHint").textContent =
+      "まだ会話はありません。招待して承認すると、ここに表示されます。";
+  }
+  function reset() {
+    hasChats = false;
+    leaveView();
+    clearIndex();
+    $("terminalMode").value = "cloud";
+    roleHelp();
+    $("chatSlots").value = "1";
+  }
+  function available(has) {
+    const prior = hasChats;
+    hasChats = !!has;
+    if (!hasChats) clearIndex();
+    else if (!prior && canPaint()) void refreshIndex();
+  }
+  function move() {
+    if (panel !== "chat") leaveView();
+    if (!login || !canPaint()) return;
+    if (hasChats && (panel === "watch" || panel === "history"))
+      void refreshIndex();
+  }
+  function conceal() {
+    $("cloudChat").hidden = $("cloudInvite").hidden = true;
+    $("chatLog").replaceChildren();
+    clearIndex();
+  }
+  function resume() {
+    if (!canPaint()) return;
+    if (view?.id) void refreshThread(view);
+    if (hasChats || view?.room) void refreshIndex();
+  }
+  function rowTitle(t) {
+    return t.closed
+      ? "終了"
+      : t.mode < 0
+        ? t.host
+          ? "参加申請"
+          : "承認待ち"
+        : t.mode === 0
+          ? t.host
+            ? "相手は受信のみ"
+            : "受信のみ"
+          : t.unread
+            ? "未読"
+            : "会話中";
+  }
+  function addThread(container, t) {
+    const row = button(container, "", () => showThread(t.id));
+    row.className = "cloudRow";
+    const name = element(row, "span");
+    element(name, "b", t.name);
+    element(
+      name,
+      "small",
+      sources[t.origin] + " · " + formatChatDate(t.changed),
+    );
+    const badge = element(row, "span", rowTitle(t));
+    badge.className = "chatBadge";
+    if (!t.closed && (t.unread || (t.host && t.mode === -1)))
+      badge.classList.add("attention");
+  }
+  function addInvite(container, invite) {
+    const row = element(container, "div");
+    row.className = "cloudRow";
+    const name = element(row, "span");
+    element(name, "b", "招待中 · あと" + invite.slots + "人");
+    element(
+      name,
+      "small",
+      invite.label + " · " + formatChatDate(invite.until) + "まで",
+    );
+    const controls = element(row, "div");
+    button(controls, "新しいリンク", async () => {
+      if (!confirm("今のリンクを無効にし、同じ期限で作り直しますか？")) return;
+      const secret = chatToken(),
+        current = login;
+      const ticket = await ticketHash(secret);
+      if (current !== login) return;
+      const next = await request("renew", { room: invite.room, ticket });
+      if (current === login) showInvite({ ...invite, ...next }, secret);
+    });
+    button(controls, "取り消す", () => revoke(invite.room)).className = "quiet";
+  }
+  function drawIndex({ threads, invites }) {
+    const open = threads.filter((t) => !t.closed);
+    const pending = open.filter((t) => t.mode < 0);
+    const list = $("cloudIndex"),
+      history = $("cloudHistory");
+    $("newChat").hidden = !open.some((t) => t.unread || (t.mode < 0 && t.host));
+    list.hidden = !open.length && !invites.length;
+    $("homeTitle").textContent = list.hidden ? "会話を始める" : "会話";
+    $("homeIntro").hidden = !list.hidden;
+    list.replaceChildren();
+    history.replaceChildren();
+    const group = (target, title, rows, render = addThread) => {
+      if (!rows.length) return;
+      element(target, "h2", title);
+      const box = element(target, "div");
+      box.className = "cloudRows";
+      for (const row of rows) render(box, row);
+    };
+    group(list, "参加申請", pending);
+    group(
+      list,
+      "クラウド会話",
+      open.filter((t) => t.mode >= 0),
+    );
+    group(list, "送った招待", invites, addInvite);
+    const records = threads.filter((t) => t.mode >= 0);
+    $("cloudHistoryHint").textContent = records.length
+      ? "本文は暗号化して期限なしで保存しています。会話を始めたブラウザで開いてください。"
+      : "まだ会話はありません。招待して承認すると、ここに表示されます。";
+    group(
+      history,
+      "継続中",
+      records.filter((t) => !t.closed),
+    );
+    group(
+      history,
+      "終了した会話",
+      records.filter((t) => t.closed),
+    );
+  }
+  async function refreshIndex() {
+    if (
+      !canPaint() ||
+      refreshing ||
+      !hasChats ||
+      !["chat", "watch", "history"].includes(panel)
+    )
+      return;
+    const epoch = indexEpoch;
+    refreshing = true;
+    try {
+      const index = await request("list");
+      if (epoch !== indexEpoch || !canPaint()) return;
+      const fingerprint = JSON.stringify(index);
+      if (fingerprint !== priorIndex) {
+        drawIndex(index);
+        priorIndex = fingerprint;
+      }
+      if (view?.room && panel === "chat") {
+        const pending = index.threads.filter((t) => t.room === view.room);
+        const invite = index.invites.find((i) => i.room === view.room);
+        if (!invite) {
+          clearShare();
+          if (!pending.length) {
+            navigate("watch");
+            $("notice").textContent = "招待の受付が終了しました。";
+            return;
+          }
+          return showThread(pending[0].id);
+        }
+        $("cloudInvite").hidden = false;
+        $("cloudDeadline").textContent =
+          formatChatDate(invite.until) +
+          "まで · あと" +
+          invite.slots +
+          "人が申請できます";
+        const change = JSON.stringify(pending);
+        if (change !== view.current) {
+          view.current = change;
+          $("invitedPeers").replaceChildren();
+          for (const t of pending) addThread($("invitedPeers"), t);
+        }
+      }
+    } catch {
+      if (epoch === indexEpoch && canPaint() && !view?.id)
+        $("notice").textContent =
+          "会話一覧を更新できませんでした。通信が戻ると自動で確認します。";
+    } finally {
+      refreshing = false;
+    }
+  }
+  $("showCloudQR").ontoggle = () => {
+    const el = $("cloudQR");
+    if (!$("showCloudQR").open || !view?.room || !$("cloudLink").value) {
+      el.removeAttribute("src");
+      return;
+    }
+    const qr = qrcode(0, "M");
+    qr.addData($("cloudLink").value);
+    qr.make();
+    el.src = qr.createDataURL(4);
+  };
+  async function revoke(room) {
+    if (!confirm("招待リンクを失効しますか？　届いた申請と会話は残ります。"))
+      return;
+    await request("revoke", { room });
+    if (view?.room === room) navigate("watch");
+    await refreshIndex();
+  }
+  $("revokeCloud").onclick = run(async () => {
+    if (view?.room) await revoke(view.room);
+  });
+  function showInvite(t, secret) {
+    leaveView();
+    view = { room: t.room, login };
+    hasChats = true;
+    navigate("chat");
+    $("cloudInvite").hidden = false;
+    $("cloudDeadline").textContent = formatChatDate(t.until) + "まで";
+    sharing.show(
+      location.origin + "/#" + ["chat1", t.room, secret, t.pub].join("."),
+      t.until,
+    );
+    scrollTo(0, 0);
+    void refreshIndex();
+  }
+  async function start(phoneRef) {
+    const activeLogin = login,
+      prior = fragment,
+      guest = joining;
+    const active = () =>
+      login === activeLogin &&
+      joining === guest &&
+      fragment === prior &&
+      cloudMode;
+    const name = $("nickname").value.trim(),
+      max = +$("chatSlots").value;
+    let pub;
+    try {
+      pub = await prepareDialog(scope);
+    } catch {
+      if (active())
+        $("notice").textContent =
+          "会話の鍵をここに保存できません。通常のブラウザで開くか、一時会話を選んでください。";
+      return;
+    }
+    const [, room, fromLink, pinned] = prior.split(".");
+    const secret = guest ? fromLink : chatToken(),
+      ticket = await ticketHash(secret);
+    if (!active()) return;
+    const data = {
+      pub,
+      ticket,
+      retain: true,
+      ...(phoneRef ? { phone: phoneRef } : { name }),
+    };
+    let result;
+    try {
+      result = guest
+        ? await request("join", { ...data, room, pinned })
+        : await request("create", { ...data, max });
+    } catch (e) {
+      if (!active()) return;
+      $("notice").textContent =
+        e.name === "QuotaExceededError"
+          ? "クラウドの保存容量が足りません。既存の会話は引き続き読めます。"
+          : ["TimeoutError", "TypeError"].includes(e.name)
+            ? "通信が途切れました。もう一度試す前に「会話」で結果を確認してください。"
+            : phoneRef
+              ? "Bot の接続と招待の期限を確認してください。"
+              : guest
+                ? "この招待は使えません。申請済みの会話や招待の期限を確認してください。"
+                : "招待を作れませんでした。受付中の招待と表示名を確認してください。";
+      return;
+    }
+    if (!active()) return;
+    hasChats = true;
+    $("preview").textContent = "";
+    $("nickname").value = "";
+    $("chatSlots").value = "1";
+    joining = false;
+    fragment = "";
+    $("intro").textContent = initialIntro;
+    $("options").hidden = false;
+    $("directory").hidden = !login;
+    choosePhone(false);
+    configureInvite();
+    if (guest) {
+      if (
+        pinned !== result.peer ||
+        result.pub !== pub ||
+        result.room !== room ||
+        result.host
+      )
+        throw Error();
+      await showThread(result.id, result);
+    } else showInvite({ ...result, pub }, secret);
+  }
+  async function showThread(id, expected) {
+    leaveView();
+    hasChats = true;
+    const v = (view = { login, id, expected, rows: [], after: 0 });
+    navigate("chat");
+    scrollTo(0, 0);
+    status("会話を開いています…");
+    await refreshThread(v);
+  }
+  async function decide(op, write) {
+    const v = view;
+    if (!inView(v) || !v.id || v.saving) return;
+    if (op === "allow" && (!$("compared").checked || !v.link || !v.t?.host))
+      return;
+    const warning = {
+      end: "会話を終了しますか？　これ以降は双方とも閲覧のみになります。",
+      forget:
+        "自分の履歴から削除しますか？　元に戻せません。相手の履歴には残ります。",
+      decline: v.t?.host
+        ? "この申請を断りますか？"
+        : "この申請を取り消しますか？",
+    }[op];
+    if (warning && !confirm(warning)) return;
+    v.saving = true;
+    try {
+      await request(op, {
+        id: v.id,
+        ...(op === "allow" ? { peer: v.t.peer, write } : {}),
+      });
+      if (!inView(v)) return;
+      if (op === "forget" || op === "decline") {
+        navigate("watch");
+        return;
+      }
+      v.serial = (v.serial || 0) + 1;
+      v.busy = false;
+      await refreshThread(v);
+    } finally {
+      v.saving = false;
+    }
+  }
+  $("compared").onchange = () => {
+    $("bothWays").disabled = $("oneWay").disabled = !$("compared").checked;
+  };
+  $("bothWays").onclick = run(() => decide("allow", true));
+  $("oneWay").onclick = run(() => decide("allow", false));
+  $("declineChat").onclick = run(() => decide("decline"));
+  $("chatEnd").onclick = run(() => decide("end"));
+  $("chatForget").onclick = run(() => decide("forget"));
+  function compose(v) {
+    const t = v.t;
+    if (!t || t.closed || !v.link || t.mode < 0 || (!t.host && !t.mode)) {
+      $("chatComposer").replaceChildren();
+      v.input = null;
+      return;
+    }
+    if (v.input) return;
+    const input = (v.input = element($("chatComposer"), "textarea"));
+    input.placeholder = "メッセージを入力";
+    input.setAttribute("aria-label", "メッセージ");
+    input.rows = 2;
+    input.autocomplete = "off";
+    input.maxLength = 4096;
+    const send = button($("chatComposer"), "送信", async () => {
+      if (
+        !inView(v) ||
+        send.disabled ||
+        !v.link ||
+        v.t.closed ||
+        !input.value.trim()
+      )
+        return;
+      const text = input.value;
+      if (new TextEncoder().encode(text).length > 4096) {
+        status("1件は4096バイトまでです。短く分けて送ってください。");
+        return;
+      }
+      send.disabled = true;
+      input.readOnly = true;
+      try {
+        const packet =
+          v.pending?.text === text ? v.pending.packet : await v.link.seal(text);
+        if (!inView(v)) return;
+        v.pending = { text, packet };
+        const result = await request("send", { id: v.id, ...packet });
+        if (!inView(v)) return;
+        if (v.pending?.packet === packet) {
+          v.pending = null;
+          input.value = "";
+        }
+        v.sent = result.seq;
+        status();
+        await refreshThread(v);
+      } catch (error) {
+        if (inView(v))
+          status(
+            error.name === "QuotaExceededError"
+              ? "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。"
+              : "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
+          );
+      } finally {
+        input.readOnly = false;
+        send.disabled = false;
+      }
+    });
+    send.className = "";
+    send.id = "chatSend";
+    input.onkeydown = (e) => {
+      if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        send.click();
+      }
+    };
+  }
+
+  // Direct mode is optional and independent of the text composer. In particular
+  // a failed transfer never falls back to an upload or to a text message.
+  function enableDirect(v) {
+    const start = $("directStart"),
+      state = $("directStatus"),
+      slot = $("directPanel");
+    const client = chatToken();
+    let peer,
+      panel,
+      timer,
+      done = false,
+      seen = 0,
+      sent = 0,
+      chain = Promise.resolve();
+    const alive = () =>
+      !done && inView(v) && v.link && !v.t.closed && v.t.mode === 1;
+    const requestDirect = (action, data = {}) =>
+      request("direct", { id: v.id, client, action, ...data });
+    function close(reason = "") {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      panel?.close();
+      if (v.login === login) void requestDirect("stop").catch(() => {});
+      if (v.direct?.close === close) {
+        v.direct = null;
+        slot.replaceChildren();
+        start.textContent = "画像・動画を直接送受信";
+        start.setAttribute("aria-expanded", "false");
+        state.textContent = reason;
+      }
+    }
+    const fail = () =>
+      close("直送を終了しました。相手と同時に直送を開けば、もう一度試せます。");
+    function send(data) {
+      const next = chain.then(async () => {
+        if (!alive() || !peer) throw Error();
+        const route = { from: client, to: peer, n: ++sent };
+        const message = await v.link.seal(JSON.stringify(data), route);
+        if (!alive()) throw Error();
+        await requestDirect("signal", { to: peer, n: sent, ...message });
+      });
+      chain = next.catch(fail);
+      return next;
+    }
+    async function poll(action = "poll") {
+      try {
+        const result = await requestDirect(action, { seen });
+        if (!alive()) return close();
+        if (result.remaining <= 0 || (peer && peer !== result.peer))
+          return fail();
+        if (!peer && result.peer) {
+          peer = result.peer;
+          panel = mountMedia(slot, send, Date.now() + result.remaining);
+          slot.querySelector("details").open = true;
+          state.textContent =
+            "相手も直送を開きました。ファイルはクラウドにも会話の履歴にも残りません。";
+        }
+        for (const m of result.packets) {
+          if (
+            !panel ||
+            m.n !== seen + 1 ||
+            m.kind !== "signal" ||
+            m.outgoing === Number(v.t.host)
+          )
+            throw Error();
+          const text = await v.link.open(m, { from: peer, to: client, n: m.n });
+          if (!alive()) return close();
+          panel.receive(JSON.parse(text));
+          seen = m.n;
+        }
+        timer = setTimeout(poll, 1500);
+      } catch {
+        fail();
+      }
+    }
+    v.direct = { close };
+    start.textContent = "直送を終了";
+    start.setAttribute("aria-expanded", "true");
+    state.textContent =
+      "相手がこの会話で「画像・動画を直接送受信」を押すのを待っています。";
+    void poll("start");
+  }
+  $("directStart").onclick = () => {
+    const v = view;
+    if (v?.direct) return v.direct.close();
+    if (inView(v) && canPaint() && v.link && !v.t.closed && v.t.mode === 1)
+      enableDirect(v);
+  };
+  addEventListener("pagehide", () => view?.direct?.close());
+
+  function paint(v, older) {
+    if (!inView(v) || !canPaint()) return;
+    const t = v.t,
+      waiting = t.mode < 0;
+    $("cloudChat").hidden = false;
+    $("chatName").textContent = t.name;
+    $("chatState").textContent = rowTitle({ ...t, unread: false });
+    $("chatSource").textContent =
+      sources[t.origin] +
+      (t.closed
+        ? " · 履歴のみ"
+        : waiting
+          ? " · 申請期限 " + formatChatDate(t.until)
+          : " · 本文の保存期限なし") +
+      (t.local === "phone" ? " · 送信は本人が操作" : "");
+    $("chatApproval").hidden = !waiting;
+    $("chatActions").hidden = waiting;
+    $("chatEnd").hidden = t.closed;
+    $("chatForget").hidden = !t.closed;
+    $("chatBody").hidden = waiting || !v.link;
+    $("chatDirect").hidden = !v.link || t.closed || t.mode !== 1;
+    if ($("chatDirect").hidden) v.direct?.close();
+    if (waiting) {
+      $("comparison").textContent = v.link?.code ?? "";
+      $("compareHint").textContent = t.host
+        ? "別の連絡手段で相手とコードを確認してください。"
+        : "招待した人にこのコードを伝えてください。承認されるとここに会話が届きます。";
+      $("chatDecisions").hidden = !t.host || !v.link;
+      $("declineChat").textContent = t.host ? "申請を断る" : "申請を取り消す";
+    }
+    compose(v);
+    if (!waiting && v.link) {
+      const log = $("chatLog");
+      if (v.dirty || !log.childElementCount) {
+        const scroll = log.scrollHeight,
+          top = log.scrollTop;
+        const near = scroll - top - log.clientHeight < 64;
+        log.replaceChildren();
+        drawMessages(log, v.rows, v.rows.length + 1);
+        if (!v.rows.length)
+          element(
+            log,
+            "p",
+            t.closed
+              ? "発言はありません。"
+              : t.host || t.mode
+                ? "会話を始めましょう。"
+                : "相手のメッセージをここに表示します。",
+          ).className = "hint";
+        $("chatOlder").hidden = !v.older;
+        if (older) log.scrollTop = log.scrollHeight - scroll + top;
+        else log.scrollTop = near || v.sent ? log.scrollHeight : top;
+        v.dirty = false;
+        v.sent = 0;
+      }
+    }
+  }
+  async function refreshThread(v, older = false) {
+    if (!inView(v) || v.busy || !canPaint()) return;
+    v.busy = true;
+    const serial = (v.serial = (v.serial || 0) + 1);
+    const active = () => inView(v) && v.serial === serial && canPaint();
+    try {
+      const page = older
+        ? { before: v.rows[0]?.seq }
+        : v.after
+          ? { after: v.after }
+          : {};
+      const t = await request("read", { id: v.id, ...page });
+      if (!active()) return;
+      const prev = v.t || v.expected;
+      if (
+        t.id !== v.id ||
+        (prev && ["peer", "room", "host", "pub"].some((k) => t[k] !== prev[k]))
+      )
+        throw Error();
+      v.t = t;
+      if (!v.link) {
+        try {
+          v.link = await openDialog(scope, t);
+        } catch {
+          if (!active()) return;
+          status(
+            "このブラウザに会話の鍵がありません。招待や参加に使ったブラウザで開いてください。",
+          );
+          paint(v, false);
+          return;
+        }
+      }
+      if (!active()) return;
+      const rows = [];
+      for (const m of t.messages) {
+        if (!active()) return;
+        if (
+          !Number.isSafeInteger(m.seq) ||
+          m.seq <= (rows.at(-1)?.seq ?? page.after ?? 0) ||
+          (older && m.seq >= page.before) ||
+          !Number.isSafeInteger(m.sent)
+        )
+          throw Error();
+        let text;
+        try {
+          if (m.kind !== "text") throw Error();
+          text = await v.link.open(m);
+        } catch {
+          // Do not render unauthenticated contents or attribution. An unreadable
+          // record must not hide the other, independently verified messages.
+          rows.push({ seq: m.seq, at: m.sent, unverified: true });
+          continue;
+        }
+        if (!active()) return;
+        if (m.mid === v.pending?.packet.mid) {
+          v.pending = null;
+          if (v.input?.value === text) v.input.value = "";
+        }
+        rows.push({
+          seq: m.seq,
+          at: m.sent,
+          sent: m.outgoing === Number(t.host),
+          selfName: t.selfName,
+          via: m.via,
+          text,
+          name: t.name,
+        });
+      }
+      if (!active()) return;
+      v.dirty = v.dirty || !v.after || rows.length > 0;
+      if (older || !v.after) v.older = t.more;
+      if (older) v.rows.unshift(...rows);
+      else if (rows.length) {
+        v.rows.push(...rows);
+        v.after = rows.at(-1).seq;
+      }
+      if (!v.pending) status();
+      paint(v, older);
+      if (
+        !older &&
+        rows.length &&
+        !v.rows.some((m) => m.unverified) &&
+        active()
+      )
+        void request("mark", { id: t.id, seq: v.after }).catch(() => {});
+      if (page.after && t.more) setTimeout(() => refreshThread(v), 0);
+    } catch (e) {
+      if (!active()) return;
+      const offline = ["TypeError", "TimeoutError"].includes(e.name);
+      status(
+        offline
+          ? "通信が戻ると会話を更新します。"
+          : "会話を確認できません。申請や接続の状態を会話一覧で確認してください。",
+      );
+      if (!offline) {
+        $("cloudChat").hidden = true;
+        $("chatLog").replaceChildren();
+        v.direct?.close();
+      }
+    } finally {
+      if (v.serial === serial) v.busy = false;
+    }
+  }
+  $("chatOlder").onclick = () => {
+    if (view?.id) void refreshThread(view, true);
+  };
+  setInterval(() => {
+    if (!canPaint()) return;
+    if (view?.id) {
+      if (!view.t?.closed) void refreshThread(view);
+    } else if (hasChats) void refreshIndex();
+  }, 3000);
+  return {
+    start,
+    reset,
+    available,
+    panel: move,
+    conceal,
+    resume,
+    hasView: () => !!view,
+  };
+}
+const cloud = createChatView();

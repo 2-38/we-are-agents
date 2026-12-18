@@ -219,6 +219,7 @@ async function isolatedHostedService(t) {
   });
   guest.setDefaultTimeout(7000);
   await page.click('nav a[href="#setup"]');
+  await page.click("#openLive");
   await page.click("#advanced summary");
   await page.check("#keep");
   const code = await page.textContent("#generated");
@@ -271,7 +272,7 @@ async function isolatedHostedService(t) {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   );
-  await page.getByText("承認する").click();
+  await page.getByRole("button", { name: "承認する", exact: true }).click();
   await guest.fill("textarea", "こんにちは");
   await guest.getByText("送信", { exact: true }).click();
   await page.getByText("こんにちは").waitFor();
@@ -369,6 +370,7 @@ async function isolatedHostedService(t) {
   await guest.waitForSelector("#entry");
   await page.reload();
   await page.click('nav a[href="#setup"]');
+  await page.click("#openLive");
   await page.fill("#nickname", "試験");
   await page.click("#start");
   await page.waitForSelector("#qr");
@@ -611,6 +613,7 @@ async function verifyMcp(t, page) {
   const invite = dir + "/invite";
   await page.reload();
   await page.click('nav a[href="#setup"]');
+  await page.click("#openLive");
   await page.fill("#nickname", "host");
   await page.click("#start");
   await page.waitForSelector("#qr");
@@ -651,7 +654,7 @@ async function verifyMcp(t, page) {
       })
     ).error,
   );
-  await page.getByText("承認する").click();
+  await page.getByRole("button", { name: "承認する", exact: true }).click();
   await page.fill("textarea", "テスト");
   await page.getByText("送信", { exact: true }).click();
   for (let i = 0; i < 12; i++) {
@@ -703,6 +706,8 @@ async function verifyVault(page, guest, code) {
   await page.waitForSelector("#member");
   const unlock = async (key) => {
     await page.click('nav a[href="#history"]');
+    if (!(await page.isVisible("#unlockCode")))
+      await page.click("#localRecords > summary");
     await page.evaluate((value) => {
       document.getElementById("unlockCode").value = value;
     }, key);

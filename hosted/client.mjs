@@ -19,6 +19,11 @@ import {
   identity,
   channel,
   watchCipher,
+  chatFormat,
+  chatToken,
+  dialogChannel,
+  deviceWrapper,
+  cliIdentity,
   encode,
   ticketHash,
   pollState,
@@ -624,10 +629,18 @@ const botFile = process.env.WAA_BOT_FILE;
 function check(ok) {
   if (!ok) throw Error();
 }
-let device, display;
+let device, display, cloudWrapper;
 async function approveDevice(raw, mcp) {
   const parts = raw.split(".");
-  check(parts.length <= 2 && /^[\w-]{43}$/.test(parts[0]));
+  check(/^[\w-]{43}$/.test(parts[0]));
+  if (parts.length === 3) {
+    check(parts[2] === "chat1" && parts[1] !== parts[0]);
+    cloudWrapper = await deviceWrapper(parts[1]);
+    const note =
+      "クラウド会話です。本文は暗号化して期限なしで記録します。Watch を開いておく必要はありません。";
+    if (mcp) process.stderr.write(note + "\n");
+    else tty().print(note);
+  } else check(parts.length <= 2);
   if (parts.length === 2) {
     check(parts[0] !== parts[1]);
     display = await watchCipher(parts[1]);
@@ -648,6 +661,12 @@ async function api(action, body, stop) {
       : AbortSignal.timeout(action === "poll" ? 15000 : 8000),
     body: JSON.stringify({ ...body, device }),
   });
+  if (response.status === 507) {
+    process.stderr.write(
+      "クラウドの保存容量が足りません。送信内容は保存されていません。\n",
+    );
+    throw Error();
+  }
   if (response.status >= 500) throw new TypeError();
   check(response.ok);
   return response.json();
@@ -727,6 +746,146 @@ async function bind() {
     closeSync(fd);
   }
 }
+async function signBot(args, durable = false) {
+  if (botFile) {
+    const credentials = JSON.parse(secretFile(botFile));
+    check(credentials.origin === origin);
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      credentials.key,
+      curve,
+      false,
+      ["sign"],
+    );
+    const bot = credentials.bot;
+    const { challenge } = await api("proof", { bot });
+    const data = JSON.stringify([
+      durable
+        ? args.room
+          ? "waa-bot-dialog-v1"
+          : "waa-bot-invite-v1"
+        : args.consent
+          ? "waa-bot-contact-v1"
+          : "waa-bot-v1",
+      challenge,
+      args.room ?? args.ticket,
+      args.pub,
+    ]);
+    Object.assign(args, {
+      bot,
+      challenge,
+      signature: encode(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          key,
+          new TextEncoder().encode(data),
+        ),
+      ),
+    });
+  }
+}
+
+// One fresh CLI grant is bound to one new chat. Expiry stops the agent,
+// not the two owners' access to messages already relayed.
+async function cloudSession(hosting, mcp) {
+  const self = await cliIdentity(cloudWrapper);
+  cloudWrapper = null;
+  const args = {
+    pub: self.pub,
+    backup: self.backup,
+    retain: true,
+    name: process.env.WAA_NAME || (hosting ? "招待者" : "参加者"),
+  };
+  let thread, end;
+  const call = (op, body = {}) => api("dialog", { ...body, op });
+  try {
+    if (hosting) {
+      const secret = chatToken();
+      Object.assign(args, { max: 1, ticket: await ticketHash(secret) });
+      await signBot(args, true);
+      const created = await call("create", args);
+      end = created.deviceEnd;
+      tty().print(
+        "申請は1人まで・24時間有効。リンクは相手に直接渡してください。\n" +
+          origin +
+          "/#" +
+          ["chat1", created.room, secret, self.pub].join("."),
+      );
+      for (;;) {
+        check(Date.now() < end);
+        thread = await call("requests");
+        if (!thread.waiting) break;
+        await delay(1200);
+      }
+      tty().print("\x1b[2J\x1b[H");
+      check(thread.room === created.room && thread.host && !thread.closed);
+    } else {
+      const invite =
+        process.argv[2] === "mcp"
+          ? secretFile(process.env.WAA_INVITE_FILE)
+          : await tty().ask("クラウド会話の招待リンク（非表示）: ", true);
+      check(invite.startsWith(origin + "/#"));
+      const part = invite.slice(origin.length + 2);
+      check(chatFormat.test(part));
+      const [, room, secret, pinned] = part.split(".");
+      Object.assign(args, { room, pinned, ticket: await ticketHash(secret) });
+      await signBot(args, true);
+      thread = await call("join", args);
+      end = thread.deviceEnd;
+      check(!thread.host && thread.room === room && thread.peer === pinned);
+    }
+    check(Number.isSafeInteger(end) && Date.now() < end);
+    const link = await dialogChannel(self, thread, "cli");
+    const { id, name, peer } = thread;
+    if (hosting) {
+      tty().print("参加申請 " + safe(name) + "\n照合コード " + link.code);
+      check(
+        (await tty().ask(
+          "別経路で一致を確認したら CONNECT と入力（90秒以内）: ",
+        )) === "CONNECT",
+      );
+      // Watch may already have granted read-only access. Require CONNECT on
+      // this terminal too and never expand an existing approval.
+      if (thread.mode < 0) await call("allow", { id, write: true, peer });
+    }
+    let cursor = 0,
+      sequence = 0;
+    const relay = async (action, body) => {
+      if (action === "send") return call("send", { ...body, id });
+      if (action === "close" || action === "leave") return call("detach");
+      check(action === "poll");
+      const result = await call("read", { id, after: cursor });
+      check(
+        !result.closed &&
+          result.peer === peer &&
+          result.pub === self.pub &&
+          result.id === id &&
+          result.host === hosting,
+      );
+      const row = {
+        id,
+        accepted: result.mode >= 0,
+        write: result.mode === 1,
+        messages: [],
+      };
+      // Authorization probes must never consume queued packets. A CLI does not
+      // download or forward attachments to models, including their metadata.
+      if (body.wait)
+        for (const m of result.messages) {
+          check(Number.isSafeInteger(m.seq) && m.seq > cursor);
+          cursor = m.seq;
+          if (m.outgoing !== Number(hosting) && m.kind === "text")
+            row.messages.push({ ...m, n: ++sequence });
+        }
+      return hosting ? { peers: [row] } : row;
+    };
+    return conversation({ id }, link, name, end, mcp, hosting, relay);
+  } catch (e) {
+    await call("detach").catch(() => {});
+    throw e;
+  }
+}
+
 // One invite, one peer, one channel. Admission lives only on the owner's TTY.
 async function host() {
   check(!botFile);
@@ -799,6 +958,7 @@ async function join(mcp) {
       : await tty().ask("招待リンク（非表示）: ", true);
   check(invite.startsWith(origin + "/#"));
   const [room, secret, pinned] = invite.slice(origin.length + 2).split(".");
+  if (chatFormat.test(invite.slice(origin.length + 2))) throw Error();
   check(
     /^[\w-]{43}$/.test(room) &&
       /^[\w-]{43}$/.test(secret) &&
@@ -823,36 +983,7 @@ async function join(mcp) {
     media: mediaEnabled,
     name: process.env.WAA_NAME || "参加者",
   };
-  if (botFile) {
-    const credentials = JSON.parse(secretFile(botFile));
-    check(credentials.origin === origin);
-    const key = await crypto.subtle.importKey(
-      "jwk",
-      credentials.key,
-      curve,
-      false,
-      ["sign"],
-    );
-    const bot = credentials.bot;
-    const { challenge } = await api("proof", { bot });
-    const data = JSON.stringify([
-      args.consent ? "waa-bot-contact-v1" : "waa-bot-v1",
-      challenge,
-      room,
-      self.pub,
-    ]);
-    Object.assign(args, {
-      bot,
-      challenge,
-      signature: encode(
-        await crypto.subtle.sign(
-          { name: "ECDSA", hash: "SHA-256" },
-          key,
-          new TextEncoder().encode(data),
-        ),
-      ),
-    });
-  }
+  await signBot(args);
   const { id, access, pub, end, name } = await api("join", args);
   check(pub === pinned);
   const link = await channel(self, pub, secret, room, id, false);
@@ -1054,7 +1185,7 @@ function watchQueue(auth, name, active) {
   };
 }
 
-function conversation(auth, link, name, end, mcp, hosting) {
+function conversation(auth, link, name, end, mcp, hosting, relay = api) {
   const { id } = auth;
   let accepted = false,
     write = false,
@@ -1073,13 +1204,13 @@ function conversation(auth, link, name, end, mcp, hosting) {
     mirror?.stop();
     session.notice?.stop();
     session.media?.close();
-    await api(hosting ? "close" : "leave", auth).catch(() => {});
+    await relay(hosting ? "close" : "leave", auth).catch(() => {});
   };
   async function poll() {
     let revision;
     while (!closed) {
       const result = await pollState(
-        api,
+        relay,
         auth,
         { [id]: seen },
         revision,
@@ -1149,7 +1280,10 @@ function conversation(auth, link, name, end, mcp, hosting) {
           typeof text === "string" &&
           text.length <= 4096,
       );
-      await api("send", { ...auth, ...(await link.seal(text, media)) });
+      await relay("send", {
+        ...auth,
+        ...(await (relay === api ? link.seal(text, media) : link.seal(text))),
+      });
       if (!media) mirror?.push(text, true);
     });
     sending = next.catch(() => {});
@@ -1164,7 +1298,7 @@ function conversation(auth, link, name, end, mcp, hosting) {
     },
     async authorized(requireUnread = true) {
       if (closed || !accepted || (requireUnread && !inbox.length)) return false;
-      const state = await api("poll", { ...auth, seen: { [id]: seen } });
+      const state = await relay("poll", { ...auth, seen: { [id]: seen } });
       return (
         !closed &&
         (!requireUnread || !!inbox.length) &&
@@ -1816,7 +1950,17 @@ async function main() {
         ),
     mode === "mcp",
   );
-  const session = mode === "host" ? await host() : await join(mcp);
+  if (cloudWrapper && mediaEnabled) {
+    tty().print(
+      "クラウド会話の画像・動画は Watch で直接送れます。CLI から直送する場合は一時会話を選んでください。",
+    );
+    throw Error();
+  }
+  const session = cloudWrapper
+    ? await cloudSession(mode === "host", mcp)
+    : mode === "host"
+      ? await host()
+      : await join(mcp);
   for (const signal of ["SIGINT", "SIGTERM"])
     process.once(signal, () => session.leave().finally(() => process.exit()));
   setTimeout(

@@ -331,3 +331,80 @@ function unpack(buffer, vault) {
   ensure(offset === buffer.byteLength);
   return rows;
 }
+
+// Persistent chat keys live in a different database from the optional, expiring
+// local history. Store neither chat text nor the bearer part of an invitation.
+import {
+  identity,
+  deviceWrapper,
+  unwrapIdentity,
+  dialogChannel,
+} from "./channel.js";
+async function keyStore(mode, fn) {
+  const db = await new Promise((resolve, reject) => {
+    const r = indexedDB.open("waa-dialog-v1", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("keys");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("keys", mode);
+      tx.onabort = () => reject(tx.error ?? Error());
+      const r = fn(tx.objectStore("keys"));
+      tx.oncomplete = () => resolve(r.result);
+    });
+  } finally {
+    db.close();
+  }
+}
+function index(scope, k) {
+  if (!/^[\w-]{43}$/.test(scope) || typeof k !== "string" || !k) throw Error();
+  return [scope, k];
+}
+async function remember(scope, id, key) {
+  const at = index(scope, id);
+  await keyStore("readwrite", (s) => s.add(key, at));
+  // Some mobile browsers allow opening the database but not cloning keys.
+  const found = await keyStore("readonly", (s) => s.get(at));
+  if (!found || !(found instanceof CryptoKey) || found.extractable)
+    throw Error();
+  return found;
+}
+export async function prepareDialog(scope) {
+  const self = await identity();
+  await remember(scope, self.pub, self.privateKey);
+  return self.pub;
+}
+export async function prepareTerminal(scope) {
+  const secret = newCode(),
+    { key, tag } = await deviceWrapper(secret);
+  await remember(scope, tag, key);
+  return { secret, tag };
+}
+export async function openDialog(scope, t) {
+  const id = t.backup ? t.backup.slice(0, 43) : t.pub;
+  const key = await keyStore("readonly", (s) => s.get(index(scope, id)));
+  if (!key || key.extractable) throw Error();
+  const self = t.backup
+    ? await unwrapIdentity({ key, tag: id }, t.pub, t.backup)
+    : { pub: t.pub, privateKey: key };
+  const link = await dialogChannel(self, t);
+  const slot = index(scope, "pin-" + t.id);
+  const binding = JSON.stringify([t.id, t.room, t.pub, t.peer, t.host]);
+  // The first open may race another tab. Inspect and pin under one lock.
+  const pinned = await keyStore("readwrite", (s) => {
+    const found = s.get(slot);
+    found.onsuccess = () => {
+      if (found.result === undefined) s.add(binding, slot);
+    };
+    return found;
+  });
+  if (pinned !== undefined && pinned !== binding) throw Error();
+  return link;
+}
+export async function clearDialogKeys(scope) {
+  const prefix = index(scope, "keys")[0];
+  const range = IDBKeyRange.bound([prefix], [prefix, []], false, true);
+  await keyStore("readwrite", (s) => s.delete(range));
+}

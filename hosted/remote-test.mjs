@@ -197,6 +197,7 @@ for (const cache of [false, true])
       for (const page of [a, b]) page.setDefaultTimeout(8000);
       await a.goto(origin);
       await register(a, true);
+      await a.click("#openLive");
       await a.fill("#nickname", "A");
       await a.click("#start");
       await a.waitForSelector("#qr");
@@ -204,7 +205,7 @@ for (const cache of [false, true])
       await register(b);
       await b.fill("#nickname", "B");
       await b.click("#start");
-      await a.getByText("承認する", { exact: true }).click();
+      await a.getByRole("button", { name: "承認する", exact: true }).click();
       const message = "合成の質問",
         draft = "合成の下書き";
       await a.fill("textarea", message);

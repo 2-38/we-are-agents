@@ -1,0 +1,900 @@
+import { test } from "node:test";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { register } from "./account-test.mjs";
+import { clientSource } from "./download.mjs";
+import {
+  identity,
+  chatToken,
+  dialogChannel,
+  cliIdentity,
+  deviceWrapper,
+  unwrapIdentity,
+} from "./channel.js";
+import { monitorChild } from "./child-test.mjs";
+
+const origin = "http://localhost:18476";
+async function usingServer(t) {
+  const clock =
+    "let offset=0;const real=Date.now;Date.now=()=>real()+offset;process.on('message',ms=>{offset+=ms;process.send(true)})";
+  const server = spawn(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(clock),
+      "server.mjs",
+    ],
+    { env: { WAA_TEST: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] },
+  );
+  t.after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      const ended = once(server, "exit");
+      server.kill();
+      await ended;
+    }
+  });
+  for (let n = 0; n < 100; n++) {
+    assert.equal(server.exitCode, null);
+    if (await fetch(origin).catch(() => null)) break;
+    await delay(80);
+  }
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  async function owner(name, width = 390) {
+    const context = await browser.newContext({
+      viewport: { width, height: 844 },
+      locale: "ja-JP",
+    });
+    const p = await context.newPage();
+    p.setDefaultTimeout(8000);
+    await p.goto(origin);
+    const auth = await register(p, false, name);
+    return { context, p, auth };
+  }
+  return {
+    browser,
+    owner,
+    advance: async (ms) => {
+      const r = once(server, "message");
+      server.send(ms);
+      await r;
+    },
+  };
+}
+test("dialog packets authenticate both endpoints, direction, packet kind and message identity", async () => {
+  const alice = await identity(),
+    wrapper = await deviceWrapper(chatToken()),
+    bob = await cliIdentity(wrapper);
+  const pair = {
+    room: chatToken(),
+    id: chatToken(),
+    pub: alice.pub,
+    peer: bob.pub,
+    host: true,
+  };
+  const a = await dialogChannel(alice, pair);
+  const reopened = await unwrapIdentity(wrapper, bob.pub, bob.backup);
+  const b = await dialogChannel(reopened, {
+    ...pair,
+    host: false,
+    pub: bob.pub,
+    peer: alice.pub,
+  });
+  assert.equal(reopened.privateKey.extractable, false);
+  assert.ok(a.code === b.code);
+  const m = { ...(await a.seal("同じ文")), outgoing: 1 };
+  const n = { ...(await a.seal("同じ文")), outgoing: 1 };
+  assert.ok(m.mid !== n.mid && m.box !== n.box);
+  assert.equal(await b.open(m), "同じ文");
+  assert.equal(await a.open(m), "同じ文");
+  await assert.rejects(a.seal("あ".repeat(1366)));
+  for (const patch of [
+    { outgoing: 0 },
+    { via: "cli" },
+    { kind: "video" },
+    { box: n.box },
+    { mid: n.mid },
+  ]) {
+    await assert.rejects(b.open({ ...m, ...patch }));
+  }
+  await assert.rejects(
+    unwrapIdentity(await deviceWrapper(chatToken()), bob.pub, bob.backup),
+  );
+  await assert.rejects(unwrapIdentity(wrapper, alice.pub, bob.backup));
+  const route = { from: chatToken(), to: chatToken(), n: 1 };
+  const signal = { ...(await a.seal("offer", route)), outgoing: 1 };
+  assert.equal(await b.open(signal, route), "offer");
+  for (const patch of [{ from: chatToken() }, { to: chatToken() }, { n: 2 }])
+    await assert.rejects(b.open(signal, { ...route, ...patch }));
+  await assert.rejects(b.open(signal));
+  await assert.rejects(b.open(m, route));
+  const other = await dialogChannel(alice, { ...pair, id: chatToken() });
+  await assert.rejects(other.open(m));
+});
+
+test(
+  "two CLI owners can close both Watch pages before the first MCP exchange",
+  { timeout: 65000 },
+  async (t) => {
+    const { owner } = await usingServer(t);
+    const dir = mkdtempSync(tmpdir() + "/waa-dialog-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(dir + "/cli.mjs", clientSource(origin));
+    const users = [await owner("招待者"), await owner("参加者")];
+    const codes = [];
+    for (const { p } of users) {
+      const role = codes.length ? "join" : "create";
+      await p.bringToFront();
+      await p.click('nav a[href="#devices"]');
+      await p.selectOption("#role", role);
+      assert.equal(await p.inputValue("#terminalMode"), "cloud");
+      await p.click("#issue");
+      await p.waitForSelector("#deviceCode:not(:empty)");
+      const code = (await p.textContent("#deviceCode")).trim();
+      assert.ok(code.endsWith(".chat1"));
+      codes.push(code);
+      await p.close();
+    }
+    const proc = spawn(
+      "python3",
+      ["pair_test.py", dir + "/cli.mjs", process.execPath, "watch"],
+      { stdio: ["pipe", "ignore", "ignore", "pipe"] },
+    );
+    const helper = monitorChild(proc);
+    try {
+      const ready = once(proc.stdio[3], "data");
+      for (const code of codes) await helper.write(code + "\n");
+      await helper.wait(ready, "closed-page exchange");
+      await helper.write("finish\n");
+      await helper.finish();
+    } finally {
+      await helper.stop();
+    }
+    for (const { context } of users) {
+      const p = await context.newPage();
+      await p.goto(origin);
+      await p.waitForSelector("#watch");
+      const result = await p.evaluate(async () => {
+        const { openDialog } = await import("/vault.js");
+        const api = async (a, b) =>
+          (
+            await fetch("/api/" + a, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(b),
+            })
+          ).json();
+        const { login, archiveScope } = await api("me", {});
+        const { threads } = await api("dialog", { op: "list", login });
+        if (threads.length !== 1 || threads[0].local !== "cli")
+          throw Error("conversation");
+        const t = await api("dialog", { op: "read", login, id: threads[0].id });
+        const [link] = await Promise.all(
+          Array.from({ length: 4 }, () => openDialog(archiveScope, t)),
+        );
+        const { identity } = await import("/channel.js");
+        const impostor = await identity();
+        let changed = false;
+        try {
+          await openDialog(archiveScope, { ...t, peer: impostor.pub });
+        } catch {
+          changed = true;
+        }
+        if (!changed) throw Error("binding");
+        if (/質問です|返答です/.test(JSON.stringify(t)))
+          throw Error("cleartext");
+        return Promise.all(t.messages.map((m) => link.open(m)));
+      });
+      assert.deepEqual(result, ["質問です", "返答です"]);
+      await p.click("#cloudIndex button.cloudRow", { timeout: 6000 });
+      await p.waitForSelector("#chatLog .message p", { timeout: 6000 });
+      assert.deepEqual(
+        await p.locator("#chatLog .message p").allTextContents(),
+        result,
+      );
+      assert.deepEqual(await p.locator("#chatLog .via").allTextContents(), [
+        "CLI・MCP",
+        "CLI・MCP",
+      ]);
+      await p.close();
+    }
+  },
+);
+
+async function inbox(context, entry = "#cloudIndex") {
+  const p = await context.newPage();
+  p.setDefaultTimeout(8000);
+  await p.goto(origin);
+  await p.waitForSelector("#navigation");
+  if (entry === "#cloudHistory") await p.click('nav a[href="#history"]');
+  await p.waitForSelector(entry + " button.cloudRow");
+  return p;
+}
+async function fromInvite(p, url) {
+  await p.goto(url).catch(() => {
+    throw Error("invitation page");
+  });
+  await p.waitForSelector("#preview:not(:empty)");
+  assert.ok(!p.url().includes("chat1."));
+  await p.waitForSelector("#start:enabled");
+  await p.click("#useDisplay");
+  await p.click("#start");
+  await p.waitForSelector("#comparison:not(:empty)");
+}
+async function messageVia(p, text) {
+  await p.bringToFront();
+  await p.fill("#chatComposer textarea", text);
+  await p.click("#chatSend");
+  await p
+    .locator("#chatLog .message p")
+    .filter({ hasText: text })
+    .first()
+    .waitFor();
+}
+async function fullWidth(p) {
+  assert.ok(
+    await p.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+}
+test(
+  "asynchronous mobile applications, peer approval and replies survive closing each tab; server login alone cannot recover history",
+  { timeout: 60000 },
+  async (t) => {
+    const { owner, browser } = await usingServer(t);
+    const host = await owner("あおい", 360),
+      a = host.p;
+    await a.evaluate(() => {
+      window.copies = 0;
+      window.shared = false;
+      Object.defineProperty(navigator, "share", {
+        value: async ({ url }) => {
+          window.shared = url === document.querySelector("#cloudLink").value;
+          throw new DOMException("", "AbortError");
+        },
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText() {
+            window.copies++;
+          },
+        },
+      });
+    });
+    await a.click('nav a[href="#setup"]');
+    assert.equal(await a.getAttribute("#openCloud", "aria-pressed"), "true");
+    await a.click("#useDisplay");
+    await a.click("#start");
+    await a.waitForSelector("#cloudLink");
+    const url = await a.inputValue("#cloudLink");
+    assert.ok(url.startsWith(origin + "/#chat1."));
+    await a.click("#shareCloud");
+    assert.ok(await a.evaluate(() => window.shared && window.copies === 0));
+    await a.click("#showCloudQR summary");
+    await a.waitForSelector("#cloudQR[src]");
+    await fullWidth(a);
+    await a.close();
+    const guest = await owner("みどり", 375),
+      b = guest.p;
+    await fromInvite(b, url);
+    const compare = await b.textContent("#comparison");
+    assert.ok(compare.length > 0);
+    assert.ok(await b.isHidden("#chatDecisions"));
+    assert.ok(await b.isHidden("#chatComposer"));
+    await fullWidth(b);
+    await b.close();
+    const p = await inbox(host.context);
+    await p.click("#cloudIndex button.cloudRow");
+    await p.waitForSelector("#comparison:not(:empty)");
+    assert.ok(compare === (await p.textContent("#comparison")));
+    assert.ok(await p.isDisabled("#bothWays"));
+    await p.check("#compared");
+    await p.click("#bothWays");
+    await messageVia(p, "一緒に確認しましょう");
+    await fullWidth(p);
+    await p.close();
+    const q = await inbox(guest.context);
+    await q.waitForSelector("#cloudIndex .attention");
+    await q.click("#cloudIndex button.cloudRow");
+    await q.waitForSelector("#chatLog .message p");
+    await messageVia(q, "確認できました");
+    assert.deepEqual(await q.locator("#chatLog .message p").allTextContents(), [
+      "一緒に確認しましょう",
+      "確認できました",
+    ]);
+    const who = await q.evaluate(async () => {
+      async function request(op, data = {}) {
+        const r = await fetch("/api/" + op, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(data),
+        });
+        if (!r.ok) throw Error("backing data");
+        return r.json();
+      }
+      const { login } = await request("me");
+      const { threads } = await request("dialog", { op: "list", login });
+      return { login, id: threads[0].id };
+    });
+    await q.close();
+    // A broken packet must not become a forged attribution or obscure the
+    // following authenticated message. Reopen to get unmodified data again.
+    const damaged = await inbox(guest.context);
+    await damaged.route("**/api/dialog", async (route) => {
+      if (route.request().postDataJSON().op !== "read") return route.continue();
+      const response = await route.fetch();
+      const json = await response.json();
+      if (json.messages.length) json.messages[0].box = chatToken();
+      await route.fulfill({ response, json });
+    });
+    await damaged.click("#cloudIndex button.cloudRow");
+    await damaged.waitForSelector("#chatLog .unverified");
+    assert.deepEqual(
+      await damaged.locator("#chatLog .message p").allTextContents(),
+      ["確認できました"],
+    );
+    assert.equal(await damaged.locator("#chatLog .via").count(), 1);
+    await damaged.close();
+    const unrelated = await owner("さくら");
+    assert.ok(
+      await unrelated.p.evaluate(async ({ id, login }) => {
+        const request = (op, body) =>
+          fetch("/api/" + op, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+        const me = await (await request("me", {})).json();
+        for (const key of [me.login, login, undefined]) {
+          for (const op of ["read", "allow", "send", "end", "forget", "mark"]) {
+            const r = await request("dialog", { id, login: key, op });
+            if (r.ok) return false;
+          }
+        }
+        return true;
+      }, who),
+    );
+    await unrelated.context.close();
+    const other = await browser.newContext();
+    await other.addCookies(await guest.context.cookies());
+    const missing = await inbox(other);
+    await missing.click("#cloudIndex button.cloudRow");
+    await missing
+      .locator("#chatStatus")
+      .filter({ hasText: "鍵がありません" })
+      .waitFor();
+    assert.ok(await missing.isHidden("#chatLog"));
+    assert.ok(await missing.isHidden("#chatComposer"));
+    await other.close();
+    const restored = await inbox(host.context, "#cloudHistory");
+    await restored.click("#cloudHistory button.cloudRow");
+    await restored.waitForSelector("#chatLog .message p");
+    assert.deepEqual(
+      await restored.locator("#chatLog .message p").allTextContents(),
+      ["一緒に確認しましょう", "確認できました"],
+    );
+    restored.on("dialog", (d) => d.accept());
+    await restored.click("#chatEnd");
+    await restored.waitForSelector("#chatForget");
+    assert.ok(await restored.isHidden("#chatComposer textarea"));
+    await restored.click("#chatForget");
+    await restored.waitForSelector("#watch");
+    await restored.waitForSelector("#cloudIndex button.cloudRow", {
+      state: "hidden",
+    });
+    const remaining = await inbox(guest.context, "#cloudHistory");
+    await remaining.click("#cloudHistory button.cloudRow");
+    await remaining.waitForSelector("#chatForget");
+    assert.deepEqual(
+      await remaining.locator("#chatLog .message p").allTextContents(),
+      ["一緒に確認しましょう", "確認できました"],
+    );
+    assert.ok(await remaining.isHidden("#chatComposer textarea"));
+  },
+);
+
+import { DatabaseSync } from "node:sqlite";
+import { dialogStore } from "./contacts.mjs";
+function database(t) {
+  const dir = mkdtempSync(tmpdir() + "/waa-history-");
+  let now = Date.now(),
+    db,
+    store;
+  const day = 86400000;
+  const sql = (q) => db.prepare(q);
+  const check = (ok) => {
+    if (!ok) throw Error("invalid");
+  };
+  function open(maxPages = 131072) {
+    db?.close();
+    db = new DatabaseSync(dir + "/test.db");
+    db.exec(
+      `pragma journal_mode=WAL; pragma foreign_keys=ON; pragma max_page_count=` +
+        maxPages +
+        `;
+    create table if not exists users(id text primary key);
+    insert or ignore into users values ('host'),('guest'),('other'),('fourth')`,
+    );
+    store = dialogStore({
+      db,
+      sql,
+      token: chatToken,
+      now: () => now,
+      check,
+      key: (x) => x,
+      name: (x) => x,
+      limit: () => {},
+      minute: 60000,
+    });
+  }
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  open();
+  const run = (s, op, data = {}) =>
+    store.handle(
+      typeof s === "string" ? { owner: s } : s,
+      { op, ...data },
+      "local",
+    );
+  const add = (pub) => ({ name: "test", pub, retain: true });
+  function invite(pub = chatToken(), max = 1) {
+    const ticket = chatToken();
+    const { room } = run("host", "create", { ticket, max, ...add(pub) });
+    return { ticket, room, pinned: pub };
+  }
+  function join(link, owner = "guest", pub = chatToken()) {
+    return run(owner, "join", { ...link, ...add(pub) });
+  }
+  return {
+    run,
+    sql,
+    open,
+    invite,
+    join,
+    advance: (days) => {
+      now += day * days;
+      store.expire();
+    },
+    has: (owner) => store.has(owner),
+  };
+}
+
+test("server restart and a year of expiry leave approved text intact while invitations and unapproved requests expire", async (t) => {
+  const { sql, run, advance, open, invite, join, has } = database(t);
+  const a = await identity(),
+    b = await identity(),
+    other = await identity();
+  const first = invite(a.pub, 4),
+    row = join(first, "guest", b.pub),
+    id = row.id;
+  const link = await dialogChannel(b, row);
+  const also = join(first, "other", other.pub);
+  const read = (s) => run(s, "read", { id });
+  const count = () => sql("select count(*) as n from chat_messages").get().n;
+  const list = (s) => run(s, "list").threads;
+  assert.ok(has("host") && has("guest") && has("other") && !has("fourth"));
+  assert.throws(() => run("guest", "allow", { id, peer: b.pub, write: true }));
+  assert.throws(() =>
+    run("host", "allow", { id, peer: other.pub, write: true }),
+  );
+  assert.throws(() => join(first, "guest"));
+  assert.throws(() => join({ ...first, pinned: b.pub }, "fourth"));
+  assert.equal(run("host", "list").invites[0].slots, 2);
+  const packet = { id, ...(await link.seal("先頭の発言")) };
+  assert.throws(() => run("guest", "send", packet));
+  run("host", "allow", { id, peer: b.pub, write: true });
+  run("host", "allow", { id, peer: b.pub, write: true });
+  assert.throws(() => run("host", "allow", { id, peer: b.pub, write: false }));
+  const receipt = run("guest", "send", packet);
+  assert.deepEqual(run("guest", "send", packet), receipt);
+  assert.equal(count(), 1);
+  const replacement = await link.seal("書き換えない");
+  for (const change of [
+    { box: replacement.box },
+    { via: "cli" },
+    { kind: "video" },
+    { kind: "image" },
+    { kind: "signal" },
+    { media: true },
+    { file: "photo.jpg" },
+  ])
+    assert.throws(() => run("guest", "send", { ...packet, ...change }));
+  assert.throws(() => run("host", "send", packet));
+  const otherCLI = {
+    parent: {},
+    role: "create",
+    cloud: true,
+    chatRoom: chatToken(),
+    owner: "host",
+  };
+  assert.throws(() => run(otherCLI, "read", { id, after: 0 }));
+  assert.throws(() => read("other"));
+  assert.throws(() => run("guest", "mark", { id, seq: receipt.seq + 1 }));
+  assert.equal(list("host").find((t) => t.id === id).unread, true);
+  assert.equal(list("guest")[0].unread, false);
+  for (let n = 1; n <= 105; n++) {
+    const message = await link.seal("テキスト " + n);
+    run("guest", "send", { id, ...message });
+  }
+  advance(1);
+  assert.throws(() =>
+    run("host", "allow", { id: also.id, peer: other.pub, write: true }),
+  );
+  assert.throws(() => join(first, "fourth"));
+  assert.ok(!has("other"));
+  assert.equal(run("host", "list").invites.length, 0);
+  assert.equal(list("host").length, 1);
+  open();
+  advance(365);
+  const tx = await dialogChannel(a, read("host"));
+  const last = read("host");
+  assert.equal(last.messages.length, 50);
+  assert.ok(last.more);
+  assert.equal(await tx.open(last.messages.at(-1)), "テキスト 105");
+  const middle = run("host", "read", { id, before: last.messages[0].seq });
+  const initial = run("host", "read", { id, before: middle.messages[0].seq });
+  assert.ok(middle.more && !initial.more);
+  assert.equal(initial.messages.length, 6);
+  const rows = [...initial.messages, ...middle.messages, ...last.messages];
+  assert.equal(new Set(rows.map((m) => m.seq)).size, 106);
+  assert.equal(await tx.open(rows[0]), "先頭の発言");
+  assert.ok(
+    !/テキスト|先頭の発言/.test(
+      JSON.stringify(sql("select * from chat_messages").all()),
+    ),
+  );
+  assert.equal(
+    sql(
+      "select count(*) n from sqlite_master where type='table' and name like 'chat_%'",
+    ).get().n,
+    3,
+  );
+  run("host", "mark", { id, seq: rows.at(-1).seq });
+  run("host", "mark", { id, seq: receipt.seq });
+  assert.equal(list("host")[0].unread, false);
+  assert.deepEqual(run("guest", "send", packet), receipt);
+  run("host", "send", { id, ...(await tx.seal("翌年の返信")) });
+  const next = run("guest", "read", { id, after: rows.at(-1).seq });
+  assert.equal(await link.open(next.messages[0]), "翌年の返信");
+  assert.ok(list("guest")[0].unread);
+  assert.throws(() => run("host", "forget", { id }));
+  run("guest", "end", { id });
+  assert.throws(() => run("host", "send", { id, ...replacement }));
+  run("host", "forget", { id });
+  assert.throws(() => read("host"));
+  assert.ok(!has("host") && has("guest"));
+  assert.ok(read("guest").closed);
+  run("guest", "forget", { id });
+  assert.equal(count(), 0);
+  advance(1);
+  assert.equal(sql("select count(*) n from chat_invites").get().n, 0);
+});
+test("no silent eviction or partial writes under storage pressure; read-only grants, link renewal, revocation and account removal", (t) => {
+  const { sql, run, open, invite, join, has } = database(t);
+  const first = invite(chatToken(), 4);
+  const ticket = chatToken();
+  run("host", "renew", { room: first.room, ticket });
+  assert.throws(() => join(first));
+  const row = join({ ...first, ticket }),
+    id = row.id;
+  run("host", "revoke", { room: first.room });
+  assert.throws(() => join({ ...first, ticket }, "other"));
+  run("host", "allow", { id, peer: row.pub, write: false });
+  const fake = () => ({
+    via: "watch",
+    kind: "text",
+    box: chatToken(),
+    mid: chatToken(),
+    id,
+  });
+  const m = fake();
+  assert.throws(() => run("guest", "send", m));
+  const saved = run("host", "send", m);
+  const pages = sql("pragma page_count").get().page_count;
+  open(pages + 8);
+  assert.throws(() => run("host", "send", fake()), { code: "DIALOG_FULL" });
+  assert.deepEqual(run("host", "send", m), saved);
+  assert.equal(run("guest", "read", { id }).messages.length, 1);
+  open();
+  sql(
+    "create trigger simulated before update of changed on chat_threads begin select raise(abort,'failure');end",
+  ).run();
+  assert.throws(() => run("host", "send", fake()));
+  assert.equal(run("guest", "read", { id }).messages.length, 1);
+  sql("delete from users where id='host'").run();
+  assert.ok(!has("guest"));
+  assert.equal(sql("select count(*) n from chat_messages").get().n, 0);
+});
+
+test(
+  "only live direct negotiation carries encrypted signaling, without adding media to either history",
+  { timeout: 60000 },
+  async (t) => {
+    const { owner } = await usingServer(t);
+    const { p: a } = await owner("あおい");
+    const { p: b } = await owner("みどり");
+    const calls = [];
+    for (const p of [a, b]) {
+      p.setDefaultTimeout(14500);
+      p.on("request", (r) => {
+        if (r.url() === origin + "/api/dialog") {
+          const data = r.postDataJSON();
+          calls.push({
+            op: data.op,
+            action: data.action,
+            kind: data.kind,
+            hasFile:
+              /specific-sample|image\/png|iVBORw0K|a=candidate|filename|thumbnail|mimeType|^data:/i.test(
+                r.postData(),
+              ),
+          });
+        }
+      });
+      await p.evaluate(() => {
+        window.showSaveFilePicker = async (opts) => {
+          const root = await navigator.storage.getDirectory();
+          window.saved = await root.getFileHandle(opts.suggestedName, {
+            create: true,
+          });
+          return window.saved;
+        };
+        window.RTCPeerConnection = class extends RTCPeerConnection {
+          constructor(config) {
+            super({ iceServers: [] });
+            if (config.iceServers.length) throw Error("test is local only");
+          }
+        };
+      });
+    }
+    await a.click('nav a[href="#setup"]');
+    await a.click("#useDisplay");
+    await a.click("#start");
+    await a.waitForSelector("#cloudLink");
+    const url = await a.inputValue("#cloudLink");
+    await fromInvite(b, url);
+    assert.ok(await b.isHidden("#directStart"));
+    await a.bringToFront();
+    await a.waitForSelector("#comparison:not(:empty)");
+    assert.ok(
+      (await a.textContent("#comparison")) ===
+        (await b.textContent("#comparison")),
+    );
+    await a.check("#compared");
+    await a.click("#bothWays");
+    await messageVia(a, "この一言だけ残します");
+    await a.click("#directStart");
+    assert.ok(await a.isHidden("#directPanel input[type=file]"));
+    await b.click("#directStart");
+    for (const p of [a, b])
+      await p.waitForSelector("#directPanel input[type=file]");
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    assert.ok(await a.isDisabled("#directPanel input[type=file]"));
+    await a.locator("#directPanel input[type=checkbox]").first().check();
+    await a.locator("#directPanel input[type=file]").setInputFiles({
+      name: "specific-sample.png",
+      mimeType: "image/png",
+      buffer: png,
+    });
+    await a.getByText("転送を申請", { exact: true }).click();
+    await b.getByText(/受信申請/).waitFor();
+    assert.ok(await b.getByText("保存先を選んで受信").isDisabled());
+    await b.locator("#directPanel input[type=checkbox]").first().check();
+    await b.getByText("保存先を選んで受信").click();
+    await b.getByText(/保存完了/).waitFor();
+    await a.getByText(/送信完了/).waitFor();
+    assert.ok(
+      png.equals(
+        Buffer.from(
+          await b.evaluate(async () =>
+            Array.from(
+              new Uint8Array(
+                await (await window.saved.getFile()).arrayBuffer(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.ok(!calls.some((c) => c.hasFile));
+    assert.equal(calls.filter((c) => c.op === "send").length, 1);
+    assert.ok(
+      calls.filter(
+        (c) =>
+          c.op === "direct" && c.action === "signal" && c.kind === "signal",
+      ).length >= 4,
+    );
+    await a.click("#directStart");
+    await b.waitForSelector("#directPanel details", { state: "detached" });
+    for (const p of [a, b]) {
+      await p.reload();
+      await p.click("#cloudIndex button.cloudRow");
+      await p.waitForSelector("#chatLog .message p");
+      assert.deepEqual(
+        await p.locator("#chatLog .message p").allTextContents(),
+        ["この一言だけ残します"],
+      );
+      assert.equal(await p.locator("#directPanel details").count(), 0);
+      assert.ok(
+        await p.evaluate(async () => {
+          const api = async (op, data) =>
+            (
+              await fetch("/api/" + op, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(data),
+              })
+            ).json();
+          const { login } = await api("me", {});
+          const { threads } = await api("dialog", { op: "list", login });
+          const r = await api("dialog", {
+            op: "read",
+            login,
+            id: threads[0].id,
+          });
+          return (
+            r.messages.length === 1 &&
+            r.messages[0].kind === "text" &&
+            !/specific-sample|file|image|この一言だけ/.test(JSON.stringify(r))
+          );
+        }),
+      );
+    }
+  },
+);
+
+test(
+  "device grants are single-use and isolated; invalid joins leave no live grant, revocation and expiry stop CLI use",
+  { timeout: 30000 },
+  async (t) => {
+    const { owner, advance } = await usingServer(t);
+    const { p } = await owner("端末の範囲");
+    const browser = async (action, body = {}) => {
+      const r = await p.request.post(origin + "/api/" + action, {
+        headers: { Origin: origin },
+        data: body,
+      });
+      assert.ok(r.ok());
+      return r.json();
+    };
+    const { login } = await browser("me");
+    const connections = async () =>
+      (await browser("permissions", { login })).connections;
+    const claim = async (role, op = role) => {
+      const wrapper = await deviceWrapper(chatToken());
+      const { code, handle } = await browser("device", {
+        role,
+        cloud: wrapper.tag,
+        login,
+        watch: false,
+      });
+      const cli = async (input, action = "dialog") =>
+        fetch(origin + "/api/" + action, {
+          method: "POST",
+          headers: { Origin: origin, "content-type": "application/json" },
+          body: JSON.stringify({ ...input, device: code }),
+        });
+      const { pub, backup } = await cliIdentity(wrapper);
+      const args = {
+        name: "利用端末",
+        op,
+        pub,
+        backup,
+        retain: true,
+        ticket: chatToken(),
+        max: 1,
+      };
+      assert.ok(!(await cli({ op: "list" })).ok);
+      assert.ok(!(await cli({ ...args, login })).ok);
+      assert.ok(!(await cli(args, "create")).ok);
+      return { cli, args, handle };
+    };
+    const invalid = await claim("join");
+    assert.ok(!(await invalid.cli(invalid.args)).ok);
+    assert.ok(!(await connections()).some((d) => d.ref === invalid.handle));
+    const first = await claim("create"),
+      next = await claim("create");
+    for (const { cli, args } of [first, next]) {
+      const started = await cli(args);
+      assert.ok(started.ok);
+      assert.ok(!(await cli(args)).ok);
+      assert.ok((await cli({ op: "requests" })).ok);
+      for (const op of ["list", "join", "end", "forget", "direct", "mark"])
+        assert.ok(!(await cli({ op })).ok);
+    }
+    const { invites } = await browser("dialog", { op: "list", login });
+    assert.equal(invites.length, 2);
+    assert.ok(
+      !(
+        await first.cli({
+          op: "revoke",
+          room: invites.find((i) => i.pub === next.args.pub).room,
+        })
+      ).ok,
+    );
+    await browser("terminate", { ref: first.handle, login });
+    assert.ok(!(await first.cli({ op: "requests" })).ok);
+    assert.ok((await next.cli({ op: "requests" })).ok);
+    await advance(121 * 60000);
+    assert.ok(!(await next.cli({ op: "requests" })).ok);
+    assert.equal(
+      (await browser("dialog", { op: "list", login })).invites.length,
+      2,
+    );
+    const last = await claim("create");
+    assert.ok((await last.cli(last.args)).ok);
+    await browser("logout", { login });
+    assert.ok(!(await last.cli({ op: "requests" })).ok);
+  },
+);
+
+test(
+  "a temporary feed does not obscure cloud approvals or apply its grants to them",
+  { timeout: 35000 },
+  async (t) => {
+    const { owner } = await usingServer(t);
+    const host = await owner("発行者", 320),
+      visitor = await owner("参加者", 375);
+    const a = host.p,
+      b = visitor.p;
+    await a.bringToFront();
+    await a.goto(origin + "/#chat");
+    await a.waitForSelector("#watch");
+    await a.click('nav a[href="#setup"]');
+    await a.click("#useDisplay");
+    await a.click("#start");
+    await a.waitForSelector("#cloudLink");
+    const invitation = await a.inputValue("#cloudLink");
+    await b.bringToFront();
+    await fromInvite(b, invitation);
+    const code = await b.textContent("#comparison");
+    await a.bringToFront();
+    await a.reload();
+    await a.waitForSelector("#cloudIndex button.cloudRow");
+    await a.click('nav a[href="#setup"]');
+    await a.click("#openLive");
+    await a.fill("#nickname", "一時利用");
+    await a.click("#start");
+    await a.waitForSelector("#session");
+    const another = await a.inputValue("#link");
+    const other = await owner("確認用");
+    const c = other.p;
+    await c.goto(another).catch(() => {
+      throw Error("temporary invite");
+    });
+    await c.waitForSelector("#preview:not(:empty)");
+    await c.fill("#nickname", "確認用");
+    await c.click("#start");
+    await a.bringToFront();
+    await a.getByRole("button", { name: "承認する", exact: true }).click();
+    await a.click('nav a[href="#watch"]');
+    await a.waitForSelector("#threads button");
+    await a.waitForSelector("aside #cloudIndex .attention");
+    await fullWidth(a);
+    await a.click("aside #cloudIndex button.cloudRow");
+    await a.waitForSelector("#comparison:not(:empty)");
+    assert.ok((await a.textContent("#comparison")) === code);
+    assert.ok(await a.isDisabled("#oneWay"));
+    await a.check("#compared");
+    await a.click("#oneWay");
+    await messageVia(a, "お知らせ");
+    await b.bringToFront();
+    await b.waitForSelector("#chatLog .message");
+    assert.ok(await b.isHidden("#chatComposer textarea"));
+    assert.ok(await b.isHidden("#directStart"));
+    await a.bringToFront();
+    await a.click("#activeLink");
+    await a.waitForSelector("#session textarea");
+    await fullWidth(a);
+  },
+);

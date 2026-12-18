@@ -251,6 +251,7 @@ test(
       for (const p of [a, b]) {
         await nav(p, "devices");
         await p.selectOption("#role", p === a ? "create" : "join");
+        await p.selectOption("#terminalMode", "live");
         await p.setChecked("#mirror", both || p === a);
         await p.click("#issue");
         await p.waitForSelector("#deviceCode:not(:empty)");

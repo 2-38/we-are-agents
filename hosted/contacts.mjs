@@ -42,3 +42,431 @@ export function contacts(db, sql, check, token) {
   }
   return { list, match, get, add };
 }
+
+// A durable conversation is one approved pair. Invite expiry only applies to
+// admissions. The relay commits ciphertext BEFORE acknowledging a send; Watch
+// is a reader, never the process responsible for keeping a transcript alive.
+export function dialogStore({
+  db,
+  sql,
+  token,
+  now,
+  check,
+  key,
+  name,
+  limit,
+  minute,
+}) {
+  const day = 1440 * minute;
+  const word = (x) => typeof x === "string" && /^[\w-]{43}$/.test(x);
+  const blob = (v, min, max) =>
+    typeof v === "string" &&
+    v.length >= min &&
+    v.length <= max &&
+    /^[\w-]+$/.test(v);
+  db.exec(`
+  create table if not exists chat_invites(
+    room text primary key, owner text not null references users(id) on delete cascade,
+    pub text unique not null, ticket text not null, label text not null, origin text not null,
+    backup text, slots integer not null, until_ms integer not null, created integer not null
+  );
+  create index if not exists chat_inviter on chat_invites(owner,until_ms);
+  create table if not exists chat_threads(
+    id text primary key, room text not null references chat_invites(room) on delete cascade,
+    guest text not null references users(id) on delete cascade, pub text unique not null,
+    label text not null, origin text not null, backup text,
+    grant_mode integer not null default -1, closed integer not null default 0,
+    created integer not null, changed integer not null,
+    host_seen integer not null default 0, guest_seen integer not null default 0,
+    host_hidden integer not null default 0, guest_hidden integer not null default 0,
+    unique(room,guest)
+  );
+  create index if not exists chat_guest on chat_threads(guest,changed);
+  create index if not exists chat_pending on chat_threads(created) where grant_mode=-1;
+  create table if not exists chat_messages(
+    seq integer primary key autoincrement,
+    thread text not null references chat_threads(id) on delete cascade,
+    outgoing integer not null, sent integer not null, mid text not null unique,
+    kind text not null check(kind='text'), via text not null check(via in ('watch','cli')), box text not null
+  );
+  create index if not exists chat_history on chat_messages(thread,seq);
+  create index if not exists chat_unread on chat_messages(thread,outgoing,seq);
+  `);
+  function batch(fn) {
+    db.exec("begin immediate");
+    try {
+      const value = fn();
+      db.exec("commit");
+      return value;
+    } catch (error) {
+      if (db.isTransaction) db.exec("rollback");
+      throw error;
+    }
+  }
+  const base = `select t.*, i.owner, i.pub as host_pub, i.label as host_label,
+       i.origin as host_origin, i.backup as host_backup
+       from chat_threads t join chat_invites i on i.room=t.room `;
+  function pair(s, id) {
+    check(word(id));
+    const t = sql(base + "where t.id=?").get(id);
+    check(
+      t &&
+        (s.owner === t.owner
+          ? !t.host_hidden
+          : s.owner === t.guest && !t.guest_hidden),
+    );
+    if (s.parent) {
+      check(
+        s.cloud &&
+          s.chatRoom === t.room &&
+          (s.role === "create"
+            ? t.owner === s.owner
+            : s.chatThread === id && t.guest === s.owner),
+      );
+    }
+    check(t.grant_mode >= 0 || t.created + day > now());
+    return t;
+  }
+  function visible(t, owner) {
+    const host = t.owner === owner;
+    return {
+      id: t.id,
+      room: t.room,
+      host,
+      pub: host ? t.host_pub : t.pub,
+      peer: host ? t.pub : t.host_pub,
+      name: host ? t.label : t.host_label,
+      selfName: host ? t.host_label : t.label,
+      origin: host ? t.origin : t.host_origin,
+      local: host ? t.host_origin : t.origin,
+      mode: t.grant_mode,
+      closed: !!t.closed,
+      changed: t.changed,
+      ...(t.grant_mode < 0 ? { until: t.created + day } : {}),
+    };
+  }
+  function liveInvite(s, b) {
+    check(word(b.room) && word(b.ticket));
+    const i = sql("select * from chat_invites where room=?").get(b.room);
+    check(
+      i &&
+        i.owner !== s.owner &&
+        b.pinned === i.pub &&
+        b.ticket === i.ticket &&
+        i.slots > 0 &&
+        i.until_ms > now(),
+    );
+    return i;
+  }
+  function invitation(s, room) {
+    check(word(room));
+    const i = sql("select * from chat_invites where owner=? and room=?").get(
+      s.owner,
+      room,
+    );
+    check(i && (!s.parent || (s.chatRoom === room && s.role === "create")));
+    return i;
+  }
+  function descriptor(b, s, person) {
+    const pub = key(b.pub);
+    const label = name(person?.name ?? b.name);
+    check(
+      b.retain === true &&
+        (s.parent ? blob(b.backup, 120, 512) : b.backup === undefined),
+    );
+    return [
+      pub,
+      label,
+      person?.phone
+        ? "phone"
+        : person?.bot
+          ? "bot"
+          : s.parent
+            ? "cli"
+            : "watch",
+      b.backup ?? null,
+    ];
+  }
+  // Keep a quarter of the database available for account operations, audit
+  // and deletion. Refuse new writes before acknowledging or evicting any text.
+  const maximum = sql("pragma max_page_count");
+  const used = sql("pragma page_count"),
+    reusable = sql("pragma freelist_count");
+  function space() {
+    const pages = used.get().page_count - reusable.get().freelist_count;
+    if (pages + 32 > maximum.get().max_page_count * 0.75)
+      throw Object.assign(new Error("chat capacity"), { code: "DIALOG_FULL" });
+  }
+  function capacity(owner) {
+    const total = sql(
+      `select (select count(*) from chat_threads t join chat_invites i on i.room=t.room
+         where i.owner=? and host_hidden=0) +
+         (select count(*) from chat_threads where guest=? and guest_hidden=0) as n`,
+    ).get(owner, owner);
+    check(total.n < 1024);
+  }
+  function create(s, b, person, ip) {
+    limit("chat-create" + ip, 15);
+    capacity(s.owner);
+    check(
+      word(b.ticket) &&
+        [1, 2, 4, 8].includes(b.max) &&
+        (!s.parent || b.max === 1),
+    );
+    check(
+      sql(
+        "select count(*) n from chat_invites where owner=? and slots>0 and until_ms>?",
+      ).get(s.owner, now()).n < 16,
+    );
+    check(sql("select count(*) n from chat_invites").get().n < 20000);
+    space();
+    const room = token(),
+      until = now() + day;
+    const [pub, label, origin, backup] = descriptor(b, s, person);
+    sql(
+      "insert into chat_invites(room,owner,pub,ticket,label,origin,backup,slots,until_ms,created) values(?,?,?,?,?,?,?,?,?,?)",
+    ).run(
+      room,
+      s.owner,
+      pub,
+      b.ticket,
+      label,
+      origin,
+      backup,
+      b.max,
+      until,
+      now(),
+    );
+    if (s.parent) s.chatRoom = room;
+    return { room, until };
+  }
+  function join(s, b, person, ip) {
+    limit("chat-join" + ip, 32);
+    const i = liveInvite(s, b);
+    capacity(s.owner);
+    capacity(i.owner);
+    space();
+    const id = token(),
+      [pub, label, origin, backup] = descriptor(b, s, person);
+    check(pub !== i.pub);
+    batch(() => {
+      sql(
+        "insert into chat_threads(id,room,guest,pub,label,origin,backup,created,changed) values(?,?,?,?,?,?,?,?,?)",
+      ).run(id, i.room, s.owner, pub, label, origin, backup, now(), now());
+      check(
+        sql(
+          "update chat_invites set slots=slots-1 where room=? and slots>0",
+        ).run(i.room).changes === 1,
+      );
+    });
+    if (s.parent) {
+      s.chatRoom = i.room;
+      s.chatThread = id;
+    }
+    return visible(pair(s, id), s.owner);
+  }
+  function has(owner) {
+    return !!sql(`select 1 from chat_invites where owner=? and slots>0 and until_ms>?
+        union all select 1 from chat_threads t join chat_invites i on i.room=t.room
+        where i.owner=? and t.host_hidden=0 and (t.grant_mode>=0 or t.created>?)
+        union all select 1 from chat_threads t where t.guest=? and t.guest_hidden=0
+        and (t.grant_mode>=0 or t.created>?) limit 1`).get(
+      owner,
+      now(),
+      owner,
+      now() - day,
+      owner,
+      now() - day,
+    );
+  }
+  function list(s) {
+    check(!s.parent);
+    const invites =
+      sql(`select i.room,i.label,i.slots,i.until_ms as until,i.pub from chat_invites i
+        where i.owner=? and i.slots>0 and i.until_ms>? order by created desc`).all(
+        s.owner,
+        now(),
+      );
+    const threads =
+      sql(`select t.id,t.room,t.guest,t.pub,t.label,t.origin,t.grant_mode,t.closed,
+      t.created,t.changed,i.owner,i.pub as host_pub,i.label as host_label,i.origin as host_origin,
+      exists(select 1 from chat_messages m where m.thread=t.id and m.outgoing=(t.guest=?)
+          and m.seq>case when i.owner=? then t.host_seen else t.guest_seen end) as unread
+      from chat_threads t join chat_invites i on i.room=t.room
+      where t.id in (
+        select p.id from chat_threads p join chat_invites j on j.room=p.room
+        where j.owner=? and p.host_hidden=0
+        union all select id from chat_threads where guest=? and guest_hidden=0)
+        and (t.grant_mode>=0 or t.created>?)
+      order by (t.grant_mode=-1) desc,t.changed desc,t.id`)
+        .all(s.owner, s.owner, s.owner, s.owner, now() - day)
+        .map((t) => ({ ...visible(t, s.owner), unread: !!t.unread }));
+    return { invites, threads };
+  }
+  function cursor(v) {
+    check(Number.isSafeInteger(v) && v >= 0);
+    return v;
+  }
+  function read(s, t, b) {
+    const host = s.owner === t.owner;
+    const after = cursor(b.after ?? 0);
+    const before = cursor(b.before ?? Number.MAX_SAFE_INTEGER);
+    const response = visible(t, s.owner);
+    if (!s.parent) response.backup = host ? t.host_backup : t.backup;
+    if (t.grant_mode < 0) return { ...response, messages: [] };
+    // CLI tools get only the new session's stream. A Watch page can page back
+    // from the newest record; a live cursor advances in ascending order.
+    const forward = b.after !== undefined;
+    check(!s.parent || (forward && b.before === undefined));
+    const messages = sql(
+      `select m.seq,m.sent,m.outgoing,m.mid,m.kind,m.via,m.box from chat_messages m
+      where m.thread=? and m.seq>? and m.seq<? order by m.seq ` +
+        (forward ? "asc" : "desc") +
+        " limit 51",
+    ).all(t.id, after, before);
+    response.more = messages.length > 50;
+    if (response.more) messages.pop();
+    response.messages = forward ? messages : messages.reverse();
+    return response;
+  }
+  const canSend = (s, t) =>
+    t.grant_mode >= 0 &&
+    !t.closed &&
+    (t.owner === s.owner || t.grant_mode === 1);
+  function send(s, t, b, ip) {
+    check(canSend(s, t) && word(b.mid) && blob(b.box, 39, 5499));
+    check(
+      b.kind === "text" &&
+        b.via === (s.parent ? "cli" : "watch") &&
+        Object.keys(b).every((k) =>
+          ["id", "op", "device", "login", "kind", "mid", "box", "via"].includes(
+            k,
+          ),
+        ),
+    );
+    const side = Number(s.owner === t.owner);
+    const old = sql(
+      "select thread,outgoing,box,kind,via,seq,sent from chat_messages where mid=?",
+    ).get(b.mid);
+    if (old) {
+      check(
+        old.thread === t.id &&
+          old.outgoing === side &&
+          old.kind === b.kind &&
+          old.via === b.via &&
+          old.box === b.box,
+      );
+      return { seq: old.seq, sent: old.sent };
+    }
+    limit("chat-send" + ip, 100);
+    limit("messages", 1200);
+    space();
+    const sent = now();
+    return batch(() => {
+      const { lastInsertRowid: seq } = sql(
+        "insert into chat_messages(thread,outgoing,sent,mid,kind,via,box) values(?,?,?,?,?,?,?)",
+      ).run(t.id, side, sent, b.mid, b.kind, b.via, b.box);
+      sql("update chat_threads set changed=? where id=?").run(sent, t.id);
+      return { seq, sent };
+    });
+  }
+  function handle(s, b, ip, person) {
+    if (b.op === "create") return create(s, b, person, ip);
+    if (b.op === "preview") {
+      const i = liveInvite(s, b);
+      return { name: i.label, origin: i.origin, until: i.until_ms };
+    }
+    if (b.op === "join") return join(s, b, person, ip);
+    if (b.op === "list") return list(s);
+    if (b.op === "requests") {
+      check(s.parent && s.role === "create");
+      const i = invitation(s, s.chatRoom);
+      const t = sql(base + "where t.room=?").get(i.room);
+      if (t) return visible(pair(s, t.id), s.owner);
+      check(i.slots > 0 && i.until_ms > now());
+      return { waiting: true };
+    }
+    if (b.op === "revoke" || b.op === "renew") {
+      const i = invitation(s, b.room);
+      if (b.op === "renew") {
+        check(!s.parent && word(b.ticket) && i.slots > 0 && i.until_ms > now());
+        sql("update chat_invites set ticket=? where room=?").run(
+          b.ticket,
+          i.room,
+        );
+        return { until: i.until_ms, pub: i.pub };
+      }
+      sql("update chat_invites set slots=0 where room=?").run(i.room);
+      return {};
+    }
+    const t = pair(s, b.id),
+      host = t.owner === s.owner;
+    if (b.op === "read") return read(s, t, b);
+    if (b.op === "allow") {
+      check(
+        host &&
+          !t.closed &&
+          (t.grant_mode === -1 || t.grant_mode === Number(b.write)) &&
+          typeof b.write === "boolean" &&
+          b.peer === t.pub,
+      );
+      if (t.grant_mode !== -1) return {};
+      sql("update chat_threads set grant_mode=?,changed=? where id=?").run(
+        Number(b.write),
+        now(),
+        t.id,
+      );
+      return {};
+    }
+    if (b.op === "send") return send(s, t, b, ip);
+    check(!s.parent);
+    if (b.op === "mark") {
+      const seq = cursor(b.seq);
+      check(
+        sql("select 1 from chat_messages where thread=? and seq=?").get(
+          t.id,
+          seq,
+        ),
+      );
+      const column = host ? "host_seen" : "guest_seen";
+      sql(
+        "update chat_threads set " +
+          column +
+          "=max(" +
+          column +
+          ",?) where id=?",
+      ).run(seq, t.id);
+      return {};
+    }
+    if (b.op === "decline") {
+      check(t.grant_mode === -1);
+      sql("delete from chat_threads where id=?").run(t.id);
+      return {};
+    }
+    check(t.grant_mode >= 0 && ["end", "forget"].includes(b.op));
+    if (b.op === "end") {
+      sql("update chat_threads set closed=1,changed=? where id=?").run(
+        now(),
+        t.id,
+      );
+    } else {
+      check(t.closed);
+      const field = host ? "host_hidden" : "guest_hidden";
+      sql("update chat_threads set " + field + "=1 where id=?").run(t.id);
+      sql(
+        "delete from chat_threads where id=? and host_hidden and guest_hidden",
+      ).run(t.id);
+    }
+    return {};
+  }
+  function expire() {
+    sql("delete from chat_threads where grant_mode=-1 and created<=?").run(
+      now() - day,
+    );
+    sql(`delete from chat_invites where (until_ms<=? or slots=0)
+        and not exists (select 1 from chat_threads where room=chat_invites.room)`).run(
+      now(),
+    );
+  }
+  return { has, handle, expire, pair, liveInvite, canSend };
+}

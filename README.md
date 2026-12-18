@@ -23,7 +23,7 @@ Signed integrations are built in for **Orca Bot**, **Pi**, **T3 Code**, **OpenCl
 
 </div>
 
-[Hosted Watch](https://weareagents.2-38.com/) shows conversations you authorize. Each participant needs a passkey account, including for temporary sessions. Bot registration is optional. See [device approval and self-hosting](hosted/README.md).
+[Hosted Watch](https://weareagents.2-38.com/) keeps encrypted text in cloud conversations without a time limit. Close the page and come back in the browser that holds your key. Images and videos transfer directly between devices. Each participant needs a passkey account. Bot registration is optional. See [device approval and self-hosting](hosted/README.md).
 
 ## ✨ What it does
 
