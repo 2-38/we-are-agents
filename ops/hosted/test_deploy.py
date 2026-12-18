@@ -189,6 +189,48 @@ class Deployment(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.split((p.BUNDLE + 1).to_bytes(4, "big") + b"x", self.new)
 
+    def test_verified_layout_and_pre_font_rollback(self):
+        for name in ("channel.js", "client.mjs", "index.html", "app.js", "style.css", "vault.js",
+                     "node_modules/qrcode-generator/dist/qrcode.js",
+                     "node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js"):
+            path = self.old / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(name)
+        (self.old / "guide.html").write_text(
+            '<title>Guide</title><template id="participantPage">join</template>'
+            '<template id="poppySkill">---\nname: unit\ndescription: test\n---</template>'
+        )
+
+        def responses(brand, count):
+            assets = audit.expected_assets(self.old, self.origin)
+            self.assertIn(f"<title>{brand}</title>".encode(), assets["/agent"])
+            self.assertEqual(json.loads(assets["/.well-known/poppy.json"])["organization"]["name"], brand)
+            assets["/verify"] = b"verify"
+            self.assertEqual(len(assets), count)
+            files = {path: p.digest(body) for path, body in assets.items()}
+            assets["/.well-known/waa-build.json"] = json.dumps(dict(self.first, files=files)).encode()
+            return assets
+
+        with patch.object(audit, "web", side_effect=lambda path, external: served[path]):
+            old = served = responses("We Are Agents", 14)
+            audit.check_web(self.old, False)
+            fonts = self.old / "fonts"
+            fonts.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                audit.check_web(self.old, False)
+            for name in ("Geist-Variable.woff2", "GeistMono-Variable.woff2", "OFL.txt"):
+                (fonts / name).write_text(name)
+            with self.assertRaises(ValueError):
+                audit.check_web(self.old, False)
+            served = responses("WeAreAgents", 17)
+            audit.check_web(self.old, True)
+            served["/fonts/Geist-Variable.woff2"] = b"modified"
+            with self.assertRaises(ValueError):
+                audit.check_web(self.old, True)
+            fonts.rename(self.home / "removed")
+            served = old
+            audit.check_web(self.old, True)
+
     def test_same_bytes_updates_only_provenance(self):
         info = self.info | {"sha256": self.first["sha256"]}
         a.switch("8-1", info, self.home / "archive", self.old, {})

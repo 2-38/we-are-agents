@@ -10,6 +10,13 @@ export const paths = [
   ["/channel.js", "channel.js", "text/javascript"],
   ["/qr.js", "node_modules/qrcode-generator/dist/qrcode.js", "text/javascript"],
   ["/style.css", "style.css", "text/css"],
+  ["/fonts/Geist-Variable.woff2", "fonts/Geist-Variable.woff2", "font/woff2"],
+  [
+    "/fonts/GeistMono-Variable.woff2",
+    "fonts/GeistMono-Variable.woff2",
+    "font/woff2",
+  ],
+  ["/fonts/OFL.txt", "fonts/OFL.txt", "text/plain"],
   [
     "/auth.js",
     "node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js",
@@ -41,7 +48,7 @@ export function publicFiles(origin) {
     type: "text/html",
     body:
       guide.split("<title>")[0] +
-      '<title>We Are Agents</title><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>' +
+      '<title>WeAreAgents</title><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>' +
       fragment +
       "</html>",
   });
@@ -78,7 +85,7 @@ export function publicFiles(origin) {
     type: "application/json",
     body: JSON.stringify({
       protocol_version: "1.0",
-      organization: { name: "We Are Agents", domain: new URL(origin).host },
+      organization: { name: "WeAreAgents", domain: new URL(origin).host },
       auth: { disabled: true },
       web: { disabled: false },
       tasks: { endpoint: origin + tasks },

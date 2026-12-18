@@ -43,10 +43,11 @@ def probe(data, end=None, body=BODY, main=COMMIT, expected=ARCHIVE):
 
 class Delivery(unittest.TestCase):
     def test_generations(self):
-        for paths, n in [(check.OLD, 10), (check.INTERMEDIATE, 12), (check.CURRENT, 14)]:
+        for paths, n in [(check.OLD, 10), (check.INTERMEDIATE, 12), (check.POPPY, 14),
+                         (check.CURRENT, 17)]:
             result, code, count = probe(manifest(paths))
             self.assertEqual((result["status"], count), ("consistent", n * 2 + 2))
-            self.assertEqual(code, int(n != 14))
+            self.assertEqual(code, int(n != 17))
             self.assertFalse(result["signature_verified"])
 
     def test_independent_comparisons(self):

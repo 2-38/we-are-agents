@@ -13,6 +13,8 @@ if (accountChanges)
 const $ = (id) => document.getElementById(id);
 let generation = 0,
   deviceGeneration = 0;
+// What this tab already knows about the start steps. No extra API call.
+const progress = { issued: false, device: false, room: false };
 async function api(action, body = {}) {
   const started = generation;
   const r = await fetch("/api/" + action, {
@@ -266,6 +268,7 @@ function resetSaving() {
   $("keep").checked = false;
   $("recorded").checked = false;
   $("saving").hidden = true;
+  summarizeOptions();
 }
 function prune() {
   expire().catch(() => {});
@@ -304,7 +307,8 @@ async function resumeView() {
     return location.replace("/");
   }
   awaitingLogin = false;
-  if (panel === "devices") run(permissions)();
+  if (panel === "devices" || (panel === "account" && $("sessions").open))
+    run(permissions)();
   if (mirrors.size) resumeWatch();
   else {
     needsRedraw = false;
@@ -315,6 +319,7 @@ $("keep").onchange = () => {
   if (!$("keep").checked) return resetSaving();
   $("generated").textContent = newCode();
   $("saving").hidden = false;
+  summarizeOptions();
   $("scope").textContent = "再閲覧にはこのアカウントと保存キーが必要です。";
 };
 async function currentScope() {
@@ -432,7 +437,8 @@ function clearDevices() {
 }
 function clearAccount() {
   closeDeletion();
-  $("keyHelp").open = false;
+  $("keyHelp").open = $("sessions").open = false;
+  progress.issued = progress.device = progress.room = false;
   resetKeys();
   generation++;
   awaitingLogin = false;
@@ -507,6 +513,7 @@ async function refresh() {
       $("intro").textContent = initialIntro;
       $("options").hidden = false;
       $("start").textContent = initialStart;
+      summarizeOptions();
       $("start").disabled = false;
     }
   }
@@ -768,12 +775,13 @@ import {
 function destinationHelp() {
   const value = $("destination").value;
   $("directoryInfo").textContent = !value
-    ? "一時接続の許可は今回限りです。"
+    ? "許可はこの接続の間だけです。"
     : value === "new"
       ? "承認した本人・Bot と許可範囲を個別に保存します。登録済みの相手には専用の招待を使ってください。"
       : "指定した本人または Bot だけが申請できます。許可範囲を変えるには一度取り消してください。";
   $("count").disabled = !!value && value !== "new";
   if ($("count").disabled) $("count").value = "1";
+  summarizeOptions();
 }
 $("destination").onchange = destinationHelp;
 async function showContacts() {
@@ -818,7 +826,7 @@ async function showBots() {
 }
 $("pair").onclick = run(async () => {
   const { code } = await api("pair", { name: $("botname").value });
-  $("code").textContent = "5分以内にCLIで入力　" + code;
+  $("code").textContent = code;
   setTimeout(() => {
     if ($("code").textContent.includes(code)) $("code").textContent = "";
   }, 300000);
@@ -874,6 +882,7 @@ function navigate(target) {
     closeDeletion();
     resetKeys();
     $("code").textContent = "";
+    $("sessions").open = false;
   }
   drawWatch();
 }
@@ -918,7 +927,7 @@ function watchThreads(peers, mirrors, messages, q) {
         id,
         name: row.name,
         items: row.items,
-        source: "一時接続",
+        source: "招待",
       });
   for (const [id, d] of mirrors)
     if (d.items.length)
@@ -926,14 +935,14 @@ function watchThreads(peers, mirrors, messages, q) {
         id,
         name: d.items[0].name,
         items: d.items,
-        source: d.local ? "新規 DM" : "端末連携",
+        source: d.local ? "新規 DM" : "CLI",
       });
   if (messages) {
     const groups = new Map();
     for (const m of messages) {
       const id = "saved:" + m.name;
       if (!groups.has(id))
-        groups.set(id, { id, name: m.name, items: [], source: "端末の履歴" });
+        groups.set(id, { id, name: m.name, items: [], source: "履歴" });
       groups.get(id).items.push(m);
     }
     for (const t of groups.values()) {
@@ -1014,6 +1023,7 @@ function drawWatch() {
   );
   const current = visible.find((t) => t.id === selected) ?? visible[0];
   drawThreadList(list, visible, populated, current);
+  if (!populated) drawStart();
   feed.replaceChildren();
   $("threadActions").replaceChildren();
   if (!current) {
@@ -1035,6 +1045,33 @@ function drawWatch() {
     });
   }
   drawMessages(feed, current.items, watchPage.limit);
+}
+// The next step is the first unfinished one after the last finished one.
+function drawStart() {
+  const connected = progress.device || mirrors.size > 0;
+  const done = [connected || progress.issued, !!session || progress.room];
+  const last = done.lastIndexOf(true);
+  const next = [...done, false].findIndex((d, i) => !d && i > last);
+  ["stepDevice", "stepInvite", "stepWatch"].forEach((id, i) => {
+    const step = $(id);
+    step.classList.toggle("done", !!done[i]);
+    step.classList.toggle("next", i === next);
+    for (const a of step.querySelectorAll("a.button"))
+      a.classList.toggle("sub", i !== next);
+  });
+  $("deviceState").textContent = connected
+    ? "接続済み"
+    : progress.issued
+      ? "端末コードを発行済み"
+      : "";
+  $("inviteState").textContent = session
+    ? joining
+      ? "参加を申請済み"
+      : "招待リンクを作成済み"
+    : progress.room
+      ? "CLI で接続中"
+      : "";
+  $("openSession").hidden = !session;
 }
 function drawMessages(feed, items, limit) {
   if (items.length > limit)
@@ -1132,7 +1169,7 @@ function resumeWatch() {
       if (id !== monitor) return;
       clearDevices();
       $("notice").textContent =
-        "Watch の確認に失敗したため表示を停止しました。端末連携を確認してください。";
+        "Watch の確認に失敗したため表示を停止しました。「AI をつなぐ」を確認してください。";
     }
   }
   void poll();
@@ -1155,7 +1192,15 @@ async function permissions() {
   $("permissions").replaceChildren();
   $("logins").replaceChildren();
   const { connections, logins } = await api("permissions");
-  if (id !== permissionsEpoch || panel !== "devices" || !login) return;
+  if (id !== permissionsEpoch || !["devices", "account"].includes(panel))
+    return;
+  if (!login) return;
+  // Remembered for the start steps on the conversation screen, which never
+  // calls this API on its own.
+  progress.device = connections.some(
+    (c) => (c.device || c.role === "remote") && !c.pending,
+  );
+  progress.room = connections.some((c) => ["create", "join"].includes(c.role));
   const rows = $("permissions");
   rows.replaceChildren();
   const when = (ms) => new Date(ms).toLocaleString("ja-JP", { hour12: false });
@@ -1240,6 +1285,9 @@ async function reauth(mode, ref) {
   else await refresh();
 }
 $("logoutAll").onclick = run(() => reauth("logoutall"));
+$("sessions").ontoggle = () => {
+  if ($("sessions").open && login && panel === "account") run(permissions)();
+};
 $("reloadPermissions").onclick = run(permissions);
 function clearCode() {
   $("deviceCode").textContent = $("checkValue").textContent = "";
@@ -1248,9 +1296,21 @@ $("mirror").onchange = () => {
   clearCode();
   deviceGeneration++;
 };
+const roleHints = {
+  create: "CLI で招待リンクを作ります。接続は最長2時間です。",
+  join: "届いた招待に CLI・MCP で参加します。接続は最長2時間です。",
+  agent:
+    "AI の専用ブラウザで参加ページを開き、本人が端末コードを入力します。返信案は最長3分です。",
+  local:
+    "自分の端末で受信した、または返信して配送を確認した署名済みの新規 DM 1件だけを暗号化して表示します。画面の照合値10文字を CLI に入力して許可します。過去の発言の取得や送信はできません。",
+};
+function roleHelp() {
+  $("roleHint").textContent = roleHints[$("role").value] || "";
+}
+roleHelp();
 $("role").onchange = () => {
   $("watchOption").hidden = ["local", "agent"].includes($("role").value);
-  $("localHelp").hidden = $("role").value !== "local";
+  roleHelp();
   $("mirror").checked = false;
   clearCode();
 };
@@ -1286,6 +1346,7 @@ $("issue").onclick = run(async () => {
   )
     return;
   if (watch) follow(handle, cipher, role === "local");
+  progress.issued = true;
   $("deviceCode").textContent = value;
   $("checkValue").textContent = fingerprint ? "照合　" + fingerprint : "";
   run(permissions)();
@@ -1321,11 +1382,27 @@ const inviteFormat = /^[\w-]{43}\.[\w-]{43}\.B[\w-]{86}(?:\.member)?$/;
 function configureInvite() {
   memberLink = joining && fragment.endsWith(".member");
   $("required").hidden = !memberLink;
+  $("setupTitle").textContent = joining ? "招待に参加" : "相手を招待";
   if (joining) {
     $("options").hidden = true;
     $("start").textContent = "参加を申請する";
   }
+  summarizeOptions();
 }
+// The closed 詳細設定 summary shows the values that will be used.
+function summarizeOptions() {
+  const minutes = +$("duration").value;
+  $("advancedValue").textContent = [
+    ...($("options").hidden
+      ? []
+      : [
+          minutes < 60 ? minutes + "分" : minutes / 60 + "時間",
+          $("count").value + "人まで",
+        ]),
+    $("keep").checked ? "保存する" : "保存しない",
+  ].join(" · ");
+}
+$("duration").onchange = $("count").onchange = summarizeOptions;
 configureInvite();
 // Same-document links do not reload the entry module. Strip before any async work.
 addEventListener("hashchange", () => {
@@ -1658,7 +1735,7 @@ function handoff(s, p, row, text) {
         element(
           remotePanel,
           "p",
-          "試験機能。選んだ抜粋1件と返信案を WAA サーバーと外部 AI が平文で扱います。外部で保存・課金される場合があります。実アプリ未確認です。",
+          "試験機能。選んだ抜粋1件と返信案を WeAreAgents のサーバーと外部 AI が平文で扱います。外部で保存・課金される場合があります。実アプリ未確認です。",
         );
         const actions = element(remotePanel, "div");
         const menu = () => {
@@ -1892,24 +1969,32 @@ async function render(s, p) {
           ? "（本人 " + p.human.slice(0, 10) + "）"
           : p.bot
             ? "（登録Bot " + p.bot.slice(0, 10) + "）"
-            : "（一時接続）"),
+            : "（今回だけ）"),
     );
-    element(card, "div", "会話の照合コード　" + link.code);
+    element(card, "div", "会話の照合コード　" + link.code).className = "code";
     const controls = element(card, "div", joining ? "承認待ち" : "");
+    // Shows the comparison reminder until this request is decided.
+    controls.className = "decide";
     if (!joining) {
       const save = s.destination === "new";
       const allow = async (write) => {
         await call("accept", { id: p.id, write });
         if (save) await showContacts();
       };
-      if (s.canWrite)
-        button(controls, save ? "双方向で承認して保存" : "承認する", () =>
-          allow(true),
-        );
-      button(controls, save ? "受信のみ許可して保存" : "受信のみ許可", () =>
-        allow(false),
+      const both = s.canWrite
+        ? button(controls, save ? "双方向で承認して保存" : "承認する", () =>
+            allow(true),
+          )
+        : null;
+      const receive = button(
+        controls,
+        save ? "受信のみ許可して保存" : "受信のみ許可",
+        () => allow(false),
       );
-      button(card, "切断・拒否", () => call("leave", { id: p.id }));
+      (both ?? receive).className = "";
+      // Shown last in the card so the destructive choice is never first.
+      button(card, "切断・拒否", () => call("leave", { id: p.id })).className =
+        "sub danger leave";
     }
     let chain = Promise.resolve();
     const send = (text, media = false, valid = () => true) => {
@@ -1976,6 +2061,7 @@ async function render(s, p) {
         )
           input.value = "";
       });
+      submit.className = "";
       const status = element(row.card, "p");
       status.setAttribute("role", "status");
       const resume = button(row.card, "相手に確認したので送信を再開", () => {
@@ -2103,61 +2189,3 @@ async function poll(s) {
     if (s === session) stop();
   }
 }
-
-async function showRequirements() {
-  const current = $("feature").value;
-  $("aiInfo").hidden = current !== "ai";
-  const display = (message) => {
-    if ($("feature").value === current) $("available").textContent = message;
-  };
-  if (current === "mcp")
-    return display(
-      "専用端末と Node.js 22 以降、stdio MCP 対応クライアントが必要です。この画面では接続未確認。WAA_CHECK=1 で起動し初期化と読み取りを端末で確認してください。",
-    );
-  if (current === "ai")
-    return display(
-      "文章の復元、引用指示の無視、許可・拒否・保留の区別を確認します。専用端末で WAA_CHECK=1 を付けて起動し、session_check を使います。",
-    );
-  try {
-    if (!isSecureContext) throw Error();
-    await identity();
-  } catch {
-    return display(
-      "要件未達。安全な接続と暗号鍵の生成が必要です。HTTPS とブラウザの設定を確認してください。",
-    );
-  }
-  if (current === "text")
-    return display(
-      "暗号鍵の生成を確認済み。相手への通信は承認後に互いの短い発言で確認してください。",
-    );
-  let rtc = false;
-  try {
-    const pc = new RTCPeerConnection({ iceServers: [] });
-    try {
-      pc.createDataChannel("test").close();
-      rtc = true;
-    } finally {
-      pc.close();
-    }
-  } catch {}
-  const writable =
-    typeof globalThis.showSaveFilePicker === "function" &&
-    typeof globalThis.FileSystemFileHandle?.prototype?.createWritable ===
-      "function";
-  display(
-    [
-      rtc
-        ? "送信　対応（チャンネル作成済み）"
-        : "送信　要件未達。WebRTC が必要です。",
-      rtc && writable
-        ? "受信　分割保存 API あり。保存先と空き容量を確認してください。"
-        : "受信要件未達。スマホでも WebRTC と分割保存が必要です。PC 版 Chrome や Edge をお試しください。",
-      "相手との直通　未確認。双方の IP 開示同意が必要です。",
-      "AI の理解力にかかわらず人が転送できます。分割・復元・照合はアプリが行います。",
-    ].join("\n"),
-  );
-}
-$("feature").onchange = showRequirements;
-$("requirements").ontoggle = () => {
-  if ($("requirements").open) showRequirements();
-};

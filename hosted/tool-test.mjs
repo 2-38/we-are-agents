@@ -333,7 +333,7 @@ test("website discovery is scoped to the self-host authority", () => {
   assert.equal(p.type, "application/json");
   assert.deepEqual(JSON.parse(p.body), {
     protocol_version: "1.0",
-    organization: { name: "We Are Agents", domain: "example.test:8462" },
+    organization: { name: "WeAreAgents", domain: "example.test:8462" },
     auth: { disabled: true },
     web: { disabled: false },
     tasks: { endpoint: "https://example.test:8462/poppy/tasks.json" },

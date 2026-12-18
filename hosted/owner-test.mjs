@@ -201,8 +201,9 @@ test(
     assert.equal(list.logins.length, 2);
     const ref = list.logins.find((l) => !l.current).ref;
     await reject(a, "begin", { mode: "lost", ref });
-    await nav(second, "devices");
+    await nav(second, "account");
     second.on("dialog", (d) => d.accept());
+    await second.click("#sessions summary");
     await second.click("#logins button");
     await second.waitForSelector("#logins button", { state: "detached" });
     await reject(owner, "permissions", {});
@@ -223,9 +224,10 @@ test(
     });
     await third.click("#login");
     await third.waitForSelector("#watch");
-    await nav(third, "devices");
+    await nav(third, "account");
     third.on("dialog", (d) => d.accept());
     const pendingDevice = await issue(second, "create");
+    await third.click("#sessions summary");
     await third.click("#logoutAll");
     await third.waitForSelector("#entry");
     await reject(third, "permissions", {});

@@ -30,7 +30,7 @@ test("isolated synthetic diagnostics require opt-in and stay separate from trans
   await page.addInitScript(() => {
     window.showSaveFilePicker = undefined;
   });
-  await page.goto(origin);
+  await page.goto(origin + "/guide#checks");
   await page.click("#requirements summary");
   await page.selectOption("#feature", "media");
   await page.getByText(/受信要件未達/).waitFor();

@@ -27,7 +27,9 @@ MANIFEST = "/.well-known/waa-build.json"
 OLD = ("/", "/vault.js", "/app.js", "/channel.js", "/qr.js", "/style.css",
        "/auth.js", "/waa-session.mjs", "/guide", "/verify")
 INTERMEDIATE = OLD + ("/agent", "/.well-known/poppy.json")
-CURRENT = INTERMEDIATE + ("/poppy/tasks.json", "/poppy/waa-reply-draft/SKILL.md")
+POPPY = INTERMEDIATE + ("/poppy/tasks.json", "/poppy/waa-reply-draft/SKILL.md")
+CURRENT = POPPY + ("/fonts/Geist-Variable.woff2", "/fonts/GeistMono-Variable.woff2",
+                   "/fonts/OFL.txt")
 WINDOW = 512
 LIMIT = 2 * 1024 * 1024
 
@@ -70,7 +72,7 @@ def parse(raw):
     require(data.keys() == keys)
     files = data["files"]
     require(type(files) is dict and all(hexadecimal(v, 64) for v in files.values()))
-    for paths in (OLD, INTERMEDIATE, CURRENT):
+    for paths in (OLD, INTERMEDIATE, POPPY, CURRENT):
         if files.keys() == set(paths):
             return data, paths
     raise Invalid
@@ -153,7 +155,8 @@ def inspect_public(expected):
             return result
         result.update(commit=data["commit"], files=len(paths), signed_claim=data["signed"],
                       archive_claim_match=None if expected is None else data["sha256"] == expected)
-        result["generation"] = {10: "legacy", 12: "intermediate", 14: "current"}[len(paths)]
+        result["generation"] = {10: "legacy", 12: "intermediate", 14: "poppy",
+                                17: "current"}[len(paths)]
         profiles = result["profiles"] = {}
         for name in ("identity", "release"):
             report = profiles[name] = {"matched": 0, "issues": {}}

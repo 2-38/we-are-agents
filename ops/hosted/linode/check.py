@@ -22,7 +22,8 @@ PIN = Path("/etc/waa-check/workflow-commit")
 FILES = frozenset(
     """public-build.mjs verify.html README.md SECURITY.md server.mjs download.mjs
 rooms.mjs contacts.mjs client.mjs channel.js vault.js app.js index.html guide.html style.css
-package.json package-lock.json service.env.example waa-hosted.service""".split()
+package.json package-lock.json service.env.example waa-hosted.service
+fonts/Geist-Variable.woff2 fonts/GeistMono-Variable.woff2 fonts/OFL.txt""".split()
 )
 
 
@@ -72,6 +73,8 @@ def sources(data, commit, destination):
                 continue
             p.require(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not member.sparse)
             p.require(name not in copied and 0 <= member.size <= 2**20)
+            # Only names from FILES reach here, so the parent is a fixed folder.
+            (destination / name).parent.mkdir(exist_ok=True)
             (destination / name).write_bytes(tar.extractfile(member).read())
             copied.add(name)
     p.require(copied == FILES)

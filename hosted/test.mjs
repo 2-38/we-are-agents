@@ -219,6 +219,7 @@ async function isolatedHostedService(t) {
   });
   guest.setDefaultTimeout(7000);
   await page.click('nav a[href="#setup"]');
+  await page.click("#advanced summary");
   await page.check("#keep");
   const code = await page.textContent("#generated");
   assert.ok(code.length === 43);

@@ -1436,9 +1436,92 @@ function firstDraft() {
   };
   return clear;
 }
+// Browser-side checks for the guide's 動作環境 section. Nothing is sent.
+async function showRequirements() {
+  const get = (id) => document.getElementById(id);
+  const current = get("feature").value;
+  get("aiInfo").hidden = current !== "ai";
+  const display = (message) => {
+    if (get("feature").value === current)
+      get("available").textContent = message;
+  };
+  if (current === "mcp")
+    return display(
+      "専用端末と Node.js 22 以降、stdio MCP 対応クライアントが必要です。この画面では接続未確認。WAA_CHECK=1 で起動し初期化と読み取りを端末で確認してください。",
+    );
+  if (current === "ai")
+    return display(
+      "文章の復元、引用指示の無視、許可・拒否・保留の区別を確認します。専用端末で WAA_CHECK=1 を付けて起動し、session_check を使います。",
+    );
+  try {
+    if (!isSecureContext) throw Error();
+    await identity();
+  } catch {
+    return display(
+      "要件未達。安全な接続と暗号鍵の生成が必要です。HTTPS とブラウザの設定を確認してください。",
+    );
+  }
+  if (current === "text")
+    return display(
+      "暗号鍵の生成を確認済み。相手への通信は承認後に互いの短い発言で確認してください。",
+    );
+  let rtc = false;
+  try {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    try {
+      pc.createDataChannel("test").close();
+      rtc = true;
+    } finally {
+      pc.close();
+    }
+  } catch {}
+  const writable =
+    typeof globalThis.showSaveFilePicker === "function" &&
+    typeof globalThis.FileSystemFileHandle?.prototype?.createWritable ===
+      "function";
+  display(
+    [
+      rtc
+        ? "送信　対応（チャンネル作成済み）"
+        : "送信　要件未達。WebRTC が必要です。",
+      rtc && writable
+        ? "受信　分割保存 API あり。保存先と空き容量を確認してください。"
+        : "受信要件未達。スマホでも WebRTC と分割保存が必要です。PC 版 Chrome や Edge をお試しください。",
+      "相手との直通　未確認。双方の IP 開示同意が必要です。",
+      "AI の理解力にかかわらず人が転送できます。分割・復元・照合はアプリが行います。",
+    ].join("\n"),
+  );
+}
+// Each command block in the guide gets its own copy button.
+function copyButtons() {
+  for (const pre of document.querySelectorAll("#guide pre:not([id])")) {
+    const box = document.createElement("div");
+    box.className = "snippet";
+    pre.replaceWith(box);
+    const button = document.createElement("button");
+    button.className = "sub small";
+    button.textContent = "コピー";
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(pre.textContent.trim());
+        button.textContent = "コピーしました";
+      } catch {
+        button.textContent = "選択してコピー";
+      }
+      setTimeout(() => (button.textContent = "コピー"), 2000);
+    };
+    box.append(pre, button);
+  }
+}
 function guide() {
   const select = document.getElementById("tool");
   if (!select) return;
+  const feature = document.getElementById("feature");
+  feature.onchange = showRequirements;
+  document.getElementById("requirements").ontoggle = () => {
+    if (document.getElementById("requirements").open) showRequirements();
+  };
+  copyButtons();
   const resetFirst = firstDraft();
   const content = document.getElementById("firstContent");
   let login,
@@ -1909,7 +1992,7 @@ if (typeof document !== "undefined" && document.getElementById("authorize")) {
   };
   const fail = () =>
     (status.textContent =
-      "別の認可要求が先に届いた可能性があります。元の WAA タブで連携を取り消し、同じブラウザで最初からやり直してください。");
+      "別の認可要求が先に届いた可能性があります。元の WeAreAgents のタブで連携を取り消し、同じブラウザで最初からやり直してください。");
   post({ op: "match", query })
     .then(({ nonce, tag }) => {
       const code = document.createElement("strong");
@@ -1917,7 +2000,7 @@ if (typeof document !== "undefined" && document.getElementById("authorize")) {
       code.textContent = tag;
       panel.append(code);
       status.textContent =
-        "連携の照合番号を元の WAA タブと見比べ、元のタブで先に一致を確認してください。別の要求が先に届いた場合や不一致の場合は取り消してください。";
+        "連携の照合番号を元の WeAreAgents のタブと見比べ、元のタブで先に一致を確認してください。別の要求が先に届いた場合や不一致の場合は取り消してください。";
       let finished = false;
 
       for (const [op, label] of [

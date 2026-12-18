@@ -40,8 +40,8 @@ python3 -B ops/delivery/check.py --main "$MAIN" --sha256 "$SHA256" --db "$DB" --
   `signed_claim` も自己申告。配布物本体や署名は取得しない。
   [署名、再ビルド、verify-public.mjs による独立検証](../../hosted/README.md)
   を引き続き実施する。申告内容を信頼の起点にしない。
-- 公式 HTTPS の固定パスに匿名 GET のみ。既知の 10、12、14 件の完全な組だけを受理し、
-  generation は順に legacy、intermediate、current。旧形式とハッシュ不一致は別判定。
+- 公式 HTTPS の固定パスに匿名 GET のみ。既知の 10、12、14、17 件の完全な組だけを受理し、
+  generation は順に legacy、intermediate、poppy、current。旧形式とハッシュ不一致は別判定。
   マニフェストを前後 2 回取得する。公開先に最大 30 回、各静的ファイル 2 MiB、
   マニフェスト 16 KiB、GitHub を含む通信合計 45 秒。切替を検出した場合は再試行する。
   同一応答に戻る切替、キャッシュや他の配信地点、バックエンドの状態までは保証できない。

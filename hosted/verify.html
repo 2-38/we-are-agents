@@ -4,27 +4,46 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   />
-  <title>公開版を検証 | We Are Agents</title>
+  <title>公開版の検証 · WeAreAgents</title>
   <link rel="stylesheet" href="/style.css" />
-  <header><a href="/">WAA</a>　<span>公開版を検証</span></header>
-  <main id="guide">
+  <header class="app">
+    <div class="bar">
+      <a class="brand" href="/"
+        ><span class="logo" role="img" aria-label="WeAreAgents"></span
+        ><span class="product">公開版の検証</span></a
+      >
+      <a class="button sub small" href="/guide">使い方</a>
+    </div>
+  </header>
+  <main class="doc">
     <section>
-      <small>__STATUS__</small>
       <h1>公開版とソースを照合</h1>
-      <p>ソースのコミット</p>
-      <pre>__COMMIT__</pre>
-      <p>配布物の SHA-256</p>
-      <pre>__SHA__</pre>
-      <a href="__SOURCE__">GitHub でソースを見る</a>
-      __PROVENANCE__
-      <a href="/.well-known/waa-build.json">公開ファイルのハッシュ一覧</a>
+      <p class="lead">
+        このサイトが配信しているファイルが、どのソースから作られたかを示します。
+      </p>
+      <div class="result">
+        <div><span class="status-badge">__STATUS__</span></div>
+        <div>
+          <span class="label">ソースのコミット</span>
+          <pre>__COMMIT__</pre>
+        </div>
+        <div>
+          <span class="label">配布物の SHA-256</span>
+          <pre>__SHA__</pre>
+        </div>
+        <div class="links">
+          <a href="__SOURCE__">GitHub でソースを見る</a
+          ><a href="/.well-known/waa-build.json">公開ファイルのハッシュ一覧</a>
+        </div>
+        <div>__PROVENANCE__</div>
+      </div>
     </section>
     <section>
-      <h2>手元で確かめるには</h2>
+      <h2>手元で確かめる</h2>
       <ol>
         <li>
           信頼できる端末で GitHub
-          の公開リポジトリを取得し、上記コミットを確認します。
+          の公開リポジトリを取得し、上のコミットを確認します。
         </li>
         <li>
           署名付き版では Actions の成果物を取得し、GitHub CLI
@@ -36,9 +55,10 @@
         </li>
       </ol>
       <p><a href="__SOURCE__#公開版を照合する">検証コマンドと手順</a></p>
-      <p>
+      <p class="callout">
         このページと一覧はサーバーの申告です。外部から検証できるのは配布物の来歴と、取得した公開ファイルの一致までです。稼働中のバックエンドや他の端末への応答が常に同じであることは証明できません。
       </p>
     </section>
   </main>
+  <footer><a href="/">Watch</a>　<a href="/guide">使い方</a></footer>
 </html>

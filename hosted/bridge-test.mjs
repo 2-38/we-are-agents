@@ -58,6 +58,7 @@ export async function bridgeTest(browser, origin) {
     await page.goto(origin);
     await register(page, true);
     await page.fill("#nickname", "動作確認用");
+    await page.click("#advanced summary");
     await page.selectOption("#duration", "5");
     await page.click("#start");
     await page.waitForSelector("#qr");

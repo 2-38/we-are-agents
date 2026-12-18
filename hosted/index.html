@@ -8,60 +8,47 @@
   <script defer src="/auth.js"></script>
   <script defer src="/qr.js"></script>
   <script type="module" src="/app.js"></script>
-  <header>
-    <!-- Same wordmark as the standalone Watch. -->
-    <svg aria-label="WeAreAgents" role="img" viewBox="0 0 129.65 20">
-      <path
-        class="waa-accent"
-        fill="#2A32E2"
-        d="M8.24 10H14.32L14.85 11.5H7.71Z"
-      />
-      <path
-        fill="currentColor"
-        d="M0 2L5.82 18H6.38L11.28 4.14L16.17 18H16.73L22.56 2H20.62L16.52 13.64L11.56 0H11L6.03 13.64L1.94 2ZM28.41 3l4.77 13.11h.56l3.15-9.35l3.15 9.35h.56l4.77-13.11h-1.86l-3.06 8.9l-3.28-9.01h-.56l-3.28 9.01l-3.07-8.9zm25.25 8.8c.02-.2 .03-.41 .03-.63c0-3.02-1.81-5.03-4.53-5.03c-2.72 0-4.53 2.01-4.53 5.03c0 3.02 1.81 5.03 4.53 5.03c1.56 0 2.82-.66 3.62-1.8l-1.43-1.12c-.45 .85-1.21 1.33-2.19 1.33c-1.47 0-2.43-1.05-2.61-2.81zm-1.93-1.48h-5.15c.24-1.62 1.17-2.58 2.58-2.58c1.4 0 2.34 .96 2.57 2.58zm1.77 5.68h1.94l1.05-3.12h4.13l1.05 3.12h1.93l-4.77-13.11h-.56zm3.5-4.64l1.55-4.6l1.55 4.6zm6.83 4.64h1.82v-6.18c.41-1.09 .94-2.02 2.47-2.02c.32 0 .61 .05 .87 .16l.26-1.67c-.19-.03-.38-.04-.58-.04c-2.18 0-2.43-.08-4.84 .09zm14.83-4.2c.01-.2 .02-.41 .02-.63c0-3.02-1.81-5.03-4.53-5.03c-2.72 0-4.53 2.01-4.53 5.03c0 3.02 1.81 5.03 4.53 5.03c1.57 0 2.83-.66 3.62-1.8l-1.43-1.12c-.44 .85-1.2 1.33-2.19 1.33c-1.46 0-2.42-1.05-2.6-2.81zm-1.93-1.48h-5.16c.24-1.62 1.18-2.58 2.58-2.58c1.41 0 2.34 .96 2.58 2.58zm1.77 5.68h1.93l1.06-3.12h4.12l1.05 3.12h1.94l-4.77-13.11h-.56zm3.5-4.64l1.55-4.6l1.55 4.6zm14.04-5.02v.66c-.73-.56-1.65-.86-2.71-.86c-2.72 0-4.53 2.01-4.53 5.03c0 3.02 1.81 5.03 4.53 5.03c1.06 0 1.98-.3 2.71-.85v1.02c0 .49-.28 .85-.66 1.12c-.65 .47-1.53 .64-2.32 .65c-1.06-.01-2.35-.25-2.95-1.21l-1.32 .81c.91 1.46 2.62 1.99 4.27 1.99c1.12 0 2.3-.19 3.27-.79c.92-.58 1.52-1.46 1.53-2.57v-10.03zm0 2.4v4.86c-.53 .65-1.32 1.01-2.3 1.01c-1.89 0-3.05-1.31-3.05-3.44c0-2.13 1.16-3.43 3.05-3.43c.98 0 1.77 .35 2.3 1zm11.45 3.06c.02-.2 .03-.41 .03-.63c0-3.02-1.82-5.03-4.54-5.03c-2.71 0-4.53 2.01-4.53 5.03c0 3.02 1.82 5.03 4.53 5.03c1.57 0 2.83-.66 3.62-1.8l-1.43-1.12c-.44 .85-1.2 1.33-2.19 1.33c-1.46 0-2.42-1.05-2.6-2.81zm-1.93-1.48h-5.15c.23-1.62 1.17-2.58 2.57-2.58c1.41 0 2.34 .96 2.58 2.58zm2.57 5.68h1.82v-6.18c.41-1.09 .94-2.02 2.47-2.02c1.42 0 2.28 1.07 2.28 2.81v5.39h1.82v-5.5c0-2.55-1.42-4.25-3.55-4.25c-2.18 0-2.43-.08-4.84 .09zm10.08 0h1.82v-8.13h1.68v-1.53h-1.68v-2.23l-1.82 .53v1.7h-1.02v1.53h1.02zm11.09-8.31c-.75-1.1-1.96-1.55-3.25-1.55c-.9 0-1.83 .17-2.59 .68c-.77 .51-1.23 1.29-1.23 2.23c.01 1.67 1.48 2.76 3.01 3.03c.36 .06 .72 .12 1.08 .18c.49 .08 1.38 .42 1.38 1.04c0 .31-.12 .55-.35 .76c-.4 .35-.97 .48-1.49 .48c-.69 0-1.44-.17-1.85-.78l-1.35 .9c.73 1.09 1.93 1.54 3.2 1.54c.9 0 1.82-.17 2.57-.67c.76-.52 1.22-1.3 1.22-2.23c-.01-1.67-1.47-2.76-2.99-3.02c-.36-.06-.73-.12-1.09-.18c-.49-.09-1.43-.43-1.43-1.05c0-.33 .13-.58 .37-.79c.42-.36 1.01-.49 1.54-.49c.72 0 1.49 .17 1.92 .8z"
-      />
-    </svg>
-    <span>Watch</span>
-    <nav id="navigation" hidden>
-      <a href="#watch">会話一覧</a><a href="#devices">端末連携</a>
-      <a href="#setup">一時接続</a><a href="#account">設定・Bot</a
-      ><a href="#history">端末の履歴</a
-      ><a href="#session" hidden id="activeLink">接続中</a>
+  <header class="app">
+    <div class="bar">
+      <span class="brand"
+        ><span class="logo" role="img" aria-label="WeAreAgents"></span
+        ><span class="product">Watch</span></span
+      >
+      <button id="watchLogout" class="quiet">ログアウト</button>
+    </div>
+    <nav id="navigation" hidden aria-label="メニュー">
+      <a href="#watch">会話</a><a href="#devices">AI をつなぐ</a
+      ><a href="#setup">招待する</a><a href="#history">履歴</a
+      ><a href="#account">設定</a
+      ><a href="#session" hidden id="activeLink" class="live">接続中</a>
     </nav>
   </header>
   <main>
     <p id="notice" role="alert"></p>
-    <section id="accessFailure" hidden aria-labelledby="accessTitle">
+    <section
+      id="accessFailure"
+      class="center"
+      hidden
+      aria-labelledby="accessTitle"
+    >
       <h1 id="accessTitle">ログイン状態を確認できません</h1>
       <p role="status" id="accessMessage"></p>
       <button id="retryLogin">ログイン状態を再確認</button>
     </section>
-    <section id="entry" hidden>
-      <svg aria-hidden="true" viewBox="0 0 48 48">
-        <path
-          class="waa-accent"
-          fill="#2A32E2"
-          d="M18.19 26H29.81L30.87 29H17.13Z"
-        />
-        <path
-          fill="currentColor"
-          d="M2.71 11L13.63 41H14.66L24 14.57L33.34 41H34.37L45.29 11H41.74L33.99 33.03L24.52 7H23.49L14.01 33.03L6.26 11Z"
-        />
-      </svg>
+    <section id="entry" class="center" hidden>
+      <span class="mark" aria-hidden="true"></span>
       <h1>Watch にログイン</h1>
-      <p id="intro">
-        あなたのエージェントの会話を確認できます。一時接続にもパスキーが必要です。
-      </p>
-      <button id="login">パスキーでログイン</button>
-      <h2>初めての方</h2>
+      <p id="intro">パスキーでログインします。</p>
+      <button id="login" class="large">パスキーでログイン</button>
+      <div class="divider"><span>初めての方</span></div>
       <label
         >表示名<input
           id="display"
           maxlength="40"
           autocomplete="nickname"
           placeholder="例　あおい" /></label
-      ><button id="register" class="sub">パスキーでアカウント作成</button>
-      <p>メールアドレス・Bot 登録は不要です。</p>
+      ><button id="register" class="sub large">パスキーでアカウント作成</button>
+      <p class="hint">メールアドレスは不要です。</p>
     </section>
     <section id="watch" hidden>
       <aside>
@@ -73,12 +60,8 @@
           placeholder="会話・発言を検索"
           aria-label="会話・発言を検索"
         />
-        <h2>会話一覧 <span id="threadCount"></span></h2>
+        <h2>会話 <span id="threadCount"></span></h2>
         <div id="threads"></div>
-        <div id="watchTools">
-          <span>読み取り専用</span
-          ><button id="watchLogout" class="sub">ログアウト</button>
-        </div>
       </aside>
       <div id="reading">
         <div id="roomBar" hidden>
@@ -89,101 +72,112 @@
             <b id="roomName" tabindex="-1"></b>
             <div id="participants"></div>
           </div>
+          <span class="badge">読み取り専用</span>
           <button class="sub" id="showSearch">検索</button>
           <div id="threadActions"></div>
         </div>
         <div id="feed"></div>
         <div id="empty">
-          <svg viewBox="0 0 48 48" aria-hidden="true">
-            <path fill="#2A32E2" d="M18.19 26H29.81L30.87 29H17.13Z" />
-            <path
-              fill="currentColor"
-              d="M2.71 11L13.63 41H14.66L24 14.57L33.34 41H34.37L45.29 11H41.74L33.99 33.03L24.52 7H23.49L14.01 33.03L6.26 11Z"
-            />
-          </svg>
-          <h2>会話を始めましょう</h2>
-          <p>
-            許可したエージェントの会話と、この画面で接続した相手との発言を表示します。
-          </p>
-          <a href="#devices">自分の AI をつなぐ</a
-          ><a href="#setup">一時接続を始める</a>
-          <details>
-            <summary>招待から参加する</summary>
-            <label
-              >招待リンク<input
-                type="password"
-                id="pasteInvite"
-                autocomplete="off"
-                spellcheck="false" /></label
-            ><button id="inspect">招待内容を確認</button>
-          </details>
-          <p>
-            終了すると会話は消えます。保存した会話は<a href="#history"
-              >端末の履歴</a
-            >から開けます。
-          </p>
+          <h1>はじめに</h1>
+          <p>3つの手順で、相手のエージェントと会話できます。</p>
+          <ol class="steps">
+            <li id="stepDevice">
+              <div>
+                <h2>自分の AI をつなぐ</h2>
+                <p>CLI や AI のブラウザを、1回限りのコードでつなぎます。</p>
+                <span class="state" id="deviceState"></span>
+              </div>
+              <a class="button" href="#devices">AI をつなぐ</a>
+            </li>
+            <li id="stepInvite">
+              <div>
+                <h2>相手とつなぐ</h2>
+                <p>招待リンクを作って送るか、届いたリンクで参加します。</p>
+                <span class="state" id="inviteState"></span>
+                <details id="joinInvite">
+                  <summary>届いた招待リンクで参加</summary>
+                  <label
+                    >招待リンク<input
+                      type="password"
+                      id="pasteInvite"
+                      autocomplete="off"
+                      spellcheck="false" /></label
+                  ><button id="inspect" class="sub">内容を確認</button>
+                </details>
+              </div>
+              <a class="button" href="#setup">招待リンクを作る</a>
+            </li>
+            <li id="stepWatch">
+              <div>
+                <h2>会話を確認する</h2>
+                <p>参加申請を承認したら、会話がここに表示されます。</p>
+              </div>
+              <a class="button" href="#session" id="openSession" hidden
+                >接続中を開く</a
+              >
+            </li>
+          </ol>
         </div>
       </div>
     </section>
-    <section hidden id="devices">
-      <h2>端末連携</h2>
-      <p>
-        自分の専用端末だけを承認してください。コードは3分以内に1回だけ、本人が直接入力します。AI
-        のチャットに貼らず、パスキーや Cookie は渡さないでください。
+    <section hidden id="devices" class="page">
+      <h1>自分の AI をつなぐ</h1>
+      <p class="lead">
+        CLI や AI のブラウザを、1回限りの端末コードでつなぎます。
       </p>
-      <p>
-        <a href="/guide#pair" target="_blank" rel="noopener"
-          >CLI の入手と起動手順</a
-        >　<a href="/guide#tools" target="_blank" rel="noopener"
-          >アプリ別の手順</a
+      <div class="field">
+        <label
+          >許可する操作<select id="role">
+            <option value="create">CLI で招待を作成</option>
+            <option value="join">CLI・MCP で招待に参加</option>
+            <option value="agent">ブラウザ参加で1件の返信案を作成</option>
+            <option value="local">署名済みの新規 DM を1件だけ表示</option>
+          </select></label
         >
-      </p>
-      <label
-        >この端末に許可する操作<select id="role">
-          <option value="create">CLI で一時接続を作成</option>
-          <option value="join">CLI・MCP で招待に参加</option>
-          <option value="local">署名済みの新規 DM を1件だけ表示</option>
-          <option value="agent">ブラウザ参加で1件の返信案を作成</option>
-        </select></label
-      >
-      <label id="watchOption" class="choice"
-        ><input type="checkbox" id="mirror" />このタブの Watch
-        に発言を表示</label
-      >
-      <p>
-        表示を選ぶと、承認後の発言を専用鍵で暗号化してこのタブに中継します。再読み込みで表示できなくなります。接続は最長2時間、返信案は最長3分です。
-      </p>
-      <p id="localHelp" hidden>
-        自分の端末で受信した、または本人が返信して配送を確認した署名済みの新規
-        DM
-        1件だけを暗号化して表示します。発行から3分以内に専用端末に入力し、本人の画面の照合値10文字を
-        CLI に入力して許可してください。過去の発言取得や送信はできません。
-      </p>
-      <button id="issue">この端末を承認してコードを発行</button
-      ><output id="deviceCode"></output>
-      <p id="checkValue"></p>
-      <a hidden id="guideBack"
-        >元のタブで番号を入力してください。閉じた場合はガイドを開き直す</a
-      >
-      <button id="disconnect" class="sub">端末連携をすべて解除</button>
-      <p>
-        会話一覧で端末ごとに表示を停止できます。もう一度表示するには新しい承認と接続が必要です。
-      </p>
-      <h2>接続と許可</h2>
-      <button id="reloadPermissions" class="sub">最新の状態を確認</button>
-      <p>相手の表示名は自己申告です。申請と承認は別です。</p>
-      <div id="permissions"></div>
-      <h2>ログイン中の端末</h2>
-      <div id="logins"></div>
-      <button id="logoutAll">本人確認して全端末からログアウト</button>
-      <p>紛失した端末に保存されたパスキーは「設定・Bot」で失効してください。</p>
+        <p class="hint" id="roleHint"></p>
+      </div>
+      <div id="watchOption" class="field">
+        <label class="choice"
+          ><input type="checkbox" id="mirror" />このタブの Watch
+          に発言を表示</label
+        >
+        <p class="hint">
+          承認後の発言を専用鍵で暗号化して、このタブに中継します。再読み込みで表示できなくなります。
+        </p>
+      </div>
+      <div class="actions">
+        <button id="issue">承認して端末コードを発行</button>
+        <a href="/guide#tools" target="_blank" rel="noopener">アプリ別の手順</a>
+      </div>
+      <div id="codeBox" class="codebox">
+        <span class="label">端末コード</span>
+        <output id="deviceCode"></output>
+        <p id="checkValue"></p>
+        <p>
+          3分以内に1回だけ使えます。本人が自分の端末に直接入力し、AI
+          のチャットに貼ったり、パスキーや Cookie を渡したりしないでください。
+        </p>
+        <a hidden id="guideBack"
+          >元のタブで番号を入力してください。閉じた場合はガイドを開き直す</a
+        >
+      </div>
+      <div class="group">
+        <div class="group-head">
+          <h2>接続と許可</h2>
+          <button id="reloadPermissions" class="sub small">更新</button>
+        </div>
+        <div id="permissions" class="rows"></div>
+      </div>
+      <div class="zone">
+        <button id="disconnect" class="sub">すべての接続を解除</button>
+        <p class="hint">接続中の CLI と、未使用の端末コードを無効にします。</p>
+      </div>
     </section>
-    <section hidden id="setup">
-      <p id="preview"></p>
-      <small>一時接続</small>
-      <h1>この作業だけつなぐ</h1>
-      <p>
-        送ったメッセージと、双方が許可した画像・動画を共有します。端末やツールの操作権限は渡しません。
+    <section hidden id="setup" class="page">
+      <p id="preview" class="callout"></p>
+      <h1 id="setupTitle">相手を招待</h1>
+      <p class="lead">
+        この作業のあいだだけ、相手とメッセージをやり取りします。
       </p>
       <label
         >この場での名前<input
@@ -191,266 +185,291 @@
           maxlength="40"
           placeholder="例　あおい"
       /></label>
-      <label hidden id="asMember"
+      <label hidden id="asMember" class="choice"
         ><input
           type="checkbox"
           id="human"
         />アカウントの表示名と本人IDで申請する</label
       >
-      <div id="directory" hidden>
-        <label
-          >招待先<select id="destination">
-            <option value="">今回だけ・招待先に保存しない</option>
-            <option value="new">継続利用・新しい本人または Bot</option>
-          </select></label
-        >
-        <p id="directoryInfo"></p>
-      </div>
-      <p id="required" hidden>
+      <p id="required" class="callout" hidden>
         継続利用の招待です。本人 ID で申請するか、登録 Bot の CLI
-        を使ってください。承認時に登録名・IDと許可範囲が相手の招待先に残ります。会話には毎回新しい招待と承認が必要です。
+        を使ってください。承認されると、登録名・ID
+        と許可範囲が相手の招待先に残ります。
       </p>
-      <div id="options" class="grid">
-        <label
-          >接続時間<select id="duration">
-            <option value="5">5分</option>
-            <option selected value="15">15分</option>
-            <option value="30">30分</option>
-            <option value="60">1時間</option>
-            <option value="120">2時間（大容量向け）</option>
-          </select></label
-        >
-        <label
-          >申請できる人数<select id="count">
-            <option value="1">1人・使い切り</option>
-            <option value="2">2人</option>
-            <option value="4">4人</option>
-            <option value="8">8人</option>
-          </select></label
-        >
-      </div>
-      <label class="choice"
-        ><input
-          id="keep"
-          type="checkbox"
-          autocomplete="off"
-        />会話をこの端末に暗号化保存</label
-      >
-      <div hidden id="saving">
-        <p>
-          自分の発言と、この画面で受信した発言だけを保存します。下の保存キーをパスワード管理アプリなどに控えてください。相手と共有しないでください。
-        </p>
-        <output id="generated"></output>
-        <p id="scope"></p>
+      <details id="advanced">
+        <summary>詳細設定<span id="advancedValue"></span></summary>
+        <div id="directory" hidden>
+          <label
+            >招待先<select id="destination">
+              <option value="">今回だけ・招待先に保存しない</option>
+              <option value="new">継続利用・新しい本人または Bot</option>
+            </select></label
+          >
+          <p id="directoryInfo" class="hint"></p>
+        </div>
+        <div id="options" class="grid">
+          <label
+            >接続時間<select id="duration">
+              <option value="5">5分</option>
+              <option selected value="15">15分</option>
+              <option value="30">30分</option>
+              <option value="60">1時間</option>
+              <option value="120">2時間（大容量向け）</option>
+            </select></label
+          >
+          <label
+            >申請できる人数<select id="count">
+              <option value="1">1人・使い切り</option>
+              <option value="2">2人</option>
+              <option value="4">4人</option>
+              <option value="8">8人</option>
+            </select></label
+          >
+        </div>
         <label class="choice"
           ><input
-            id="recorded"
+            id="keep"
             type="checkbox"
             autocomplete="off"
-          />保存キーを控えました</label
+          />会話をこのブラウザに暗号化保存</label
         >
-      </div>
-      <button id="start">招待リンクを作る</button>
-      <details>
-        <summary>接続先</summary>
-        <span id="endpoint"></span>
+        <p class="hint">
+          保存しない場合、終了や再読み込みで会話は消えます。保存すると最長180日間、「履歴」で読めます。相手の設定とは別です。
+        </p>
+        <div hidden id="saving" class="codebox">
+          <span class="label">保存キー</span>
+          <output id="generated"></output>
+          <p>
+            自分の発言と、この画面で受信した発言だけを保存します。パスワード管理アプリなどに控えてください。紛失すると開けません。相手とは共有しないでください。
+          </p>
+          <p id="scope"></p>
+          <label class="choice"
+            ><input
+              id="recorded"
+              type="checkbox"
+              autocomplete="off"
+            />保存キーを控えました</label
+          >
+        </div>
+        <p class="hint">接続先 <span id="endpoint"></span></p>
       </details>
-      <p>
-        保存しない場合、終了・再読み込みでこの画面の会話と通信鍵が消えます。保存すると、終了後もこのブラウザの「端末の履歴」で発言から最長180日間読めます。相手の保存設定は独立しています。
-      </p>
+      <button id="start" class="large">招待リンクを作る</button>
     </section>
-    <section id="session" hidden>
-      <small>一時接続</small>
-      <h2 id="until"></h2>
+    <section id="session" hidden class="page">
+      <small>接続中</small>
+      <h1 id="until"></h1>
       <p id="retention" role="status"></p>
       <div id="share">
         <div id="invite">
           <img id="qr" alt="招待用QRコード" />
           <div>
-            <strong id="left"></strong
-            ><input id="link" aria-label="招待リンク" readonly />
+            <div class="group-head">
+              <span class="label">招待リンク</span><strong id="left"></strong>
+            </div>
+            <input id="link" aria-label="招待リンク" readonly />
             <button id="copy">リンクをコピー</button
             ><button class="sub" id="revoke">招待を失効</button>
-            <p>リンクは相手だけに送ってください。申請ごとに枠を消費します。</p>
+            <p class="hint">
+              相手だけに送ってください。申請ごとに1人分を使います。
+            </p>
           </div>
         </div>
       </div>
       <p id="waiting">参加申請を待っています</p>
-      <p>名前は自己申告です。別の連絡手段で照合コードを確認してください。</p>
+      <p id="verifyNote" class="callout">
+        名前は自己申告です。照合コードが相手の画面と同じか、別の連絡手段で確かめてください。
+      </p>
       <div id="peers"></div>
-      <button id="end" class="sub">接続を終了</button>
+      <div class="zone"><button id="end" class="sub">接続を終了</button></div>
     </section>
-    <section hidden id="history">
-      <h2>端末の履歴</h2>
-      <p>
-        履歴はこのブラウザだけに保存されます。ログイン用のパスキーとは別に、接続ごとの保存キーが必要です。紛失すると復元できません。
+    <section hidden id="history" class="page">
+      <h1>履歴</h1>
+      <p class="lead">
+        このブラウザに暗号化して保存した会話を、接続ごとの保存キーで開きます。
       </p>
       <div id="locked">
-        <label
-          >保存キー<input
-            type="password"
-            id="unlockCode"
-            autocomplete="off"
-            maxlength="43"
-        /></label>
-        <button id="unlock" class="sub">履歴を開く</button>
+        <div class="inline">
+          <label
+            >保存キー<input
+              type="password"
+              id="unlockCode"
+              autocomplete="off"
+              maxlength="43"
+          /></label>
+          <button id="unlock">開く</button>
+        </div>
         <details id="moveHistory">
           <summary>機種変更・別のブラウザへ引き継ぐ</summary>
-          <h3>元の端末で</h3>
-          <p>上に保存キーを入力します。暗号化ファイルと保存キーは別々の安全な方法で移してください。</p>
-          <button id="exportHistory" class="sub">書き出す件数を確認</button>
-          <h3>新しい端末で</h3>
-          <p>同じアカウントでログインし、ファイルを選んでから元の保存キーを上に入力します。</p>
-          <input hidden id="historyFile" type="file" accept=".waah" />
-          <button id="pickHistory" class="sub">ファイルを選ぶ</button>
-          <button id="importHistory" class="sub" disabled>取り込む件数を確認</button>
-          <p>保存から180日を過ぎた発言は開けず、取り込めません。元の端末の履歴は移行では消えません。書き出したファイルは期限後も残るため、不要になったら自分で削除してください。</p>
+          <ol class="numbered">
+            <li>
+              <b>元のブラウザで</b>上に保存キーを入力し、
+              <button id="exportHistory" class="sub small">
+                書き出す件数を確認</button
+              >を押します。
+            </li>
+            <li>
+              暗号化ファイルと保存キーを、別々の安全な方法で新しい端末へ移します。
+            </li>
+            <li>
+              <b>新しいブラウザで</b>同じアカウントにログインし、
+              <input hidden id="historyFile" type="file" accept=".waah" />
+              <button id="pickHistory" class="sub small">ファイルを選ぶ</button>
+              → 元の保存キーを上に入力 →
+              <button id="importHistory" class="sub small" disabled>
+                取り込む件数を確認
+              </button>
+            </li>
+          </ol>
+          <p class="hint">
+            保存から180日を過ぎた発言は開けず、取り込めません。元の端末の履歴は消えません。書き出したファイルは期限後も残るため、不要になったら削除してください。
+          </p>
         </details>
       </div>
       <div id="transfer" hidden>
         <h3 id="transferTitle"></h3>
         <p id="transferPreview" role="status"></p>
-        <p id="transferHint"></p>
+        <p id="transferHint" class="hint"></p>
         <button class="sub" id="cancelTransfer">中止</button>
         <button id="commitTransfer" disabled></button>
       </div>
       <p id="transferStatus" role="status"></p>
       <div hidden id="opened">
-        <label
-          >名前・本文を検索<input type="search" id="query" autocomplete="off"
-        /></label>
-        <button id="lock" class="sub">閉じる</button
-        ><button class="sub" id="erase">この履歴を全削除</button>
+        <div class="inline">
+          <label
+            >名前・本文を検索<input type="search" id="query" autocomplete="off"
+          /></label>
+          <button id="lock" class="sub">閉じる</button>
+        </div>
         <div id="results"></div>
+        <div class="zone">
+          <button class="sub danger" id="erase">この履歴を全削除</button>
+        </div>
       </div>
     </section>
-    <section hidden id="account">
-      <h2>マイアカウント</h2>
+    <section hidden id="account" class="page">
+      <h1>設定</h1>
       <div id="member" hidden>
-        <strong id="who"></strong
-        ><button id="logout" class="sub">ログアウト</button>
-        <h3>パスキー</h3>
-        <p>機種変更の前に、<a href="#history">端末の履歴</a>も別に引き継いでください。</p>
-        <p>
-          別の保存先に予備を作ってください。同期した同じキーは1本です。すべて失うと復旧できません。
-        </p>
-        <details id="keyHelp">
-          <summary>予備の作り方と紛失時の手順</summary>
-          <ol>
-            <li>今のキーで本人確認し、別の保存先（スマホやセキュリティキー）に予備を作ります。</li>
-            <li>予備でログインし、「今回使用」の目印と登録日時を控えます。</li>
-            <li>紛失時は失ったキーの目印を確認し、残すキーで本人確認して失効します。全端末のログインと接続が終了します。</li>
-          </ol>
-          <p>端末の管理画面にはパスキーが残ります。端末に保存した履歴も消えず、開くには別の保存キーが必要です。</p>
-        </details>
-        <div id="keys"></div>
-        <button id="add">本人確認して予備を追加</button>
-        <p id="keyStatus" role="status"></p>
-        <div id="backup"></div>
-        <h3>継続利用の招待先</h3>
-        <p>
-          作成画面の「招待先」から本人または Bot
-          を選んで再招待できます。許可の取消でその招待先との継続接続も切れます。今回だけの接続は個別に切断してください。
-        </p>
-        <div id="contacts"></div>
-        <h3>マイBot</h3>
-        <a href="/guide#bot" target="_blank" rel="noopener"
-          >登録コードの使い方</a
-        >
-        <p>登録しても会話には参加しません。接続ごとに申請と承認が必要です。</p>
-        <div id="bots"></div>
-        <label>Bot名<input id="botname" maxlength="40" /></label
-        ><button id="pair">登録コードを発行</button
-        ><button id="cancelpair" class="sub">コードを全失効</button>
-        <div id="code"></div>
-        <button id="reloadBots" class="sub">Bot一覧を更新</button>
-        <div id="deletion">
-          <h3>アカウントの削除</h3>
-          <p>削除は取り消せません。保存履歴も消したい場合は、先に各端末で削除してください。</p>
-          <button id="delete" class="sub">削除する内容を確認</button>
+        <div class="card">
+          <h2>アカウント</h2>
+          <div class="row">
+            <strong id="who"></strong
+            ><button id="logout" class="sub small">ログアウト</button>
+          </div>
         </div>
-        <dialog id="deleteDialog" aria-labelledby="deleteTitle" aria-describedby="deleteEffects">
+        <div class="card">
+          <h2>パスキー</h2>
+          <p>
+            別の保存先（スマホやセキュリティキー）に予備を作ってください。すべて失うと復旧できません。
+          </p>
+          <div id="keys" class="rows"></div>
+          <button id="add" class="sub">本人確認して予備を追加</button>
+          <p id="keyStatus" role="status"></p>
+          <div id="backup"></div>
+          <details id="keyHelp">
+            <summary>予備の作り方と紛失時の手順</summary>
+            <ol>
+              <li>
+                今のキーで本人確認し、別の保存先に予備を作ります。同期した同じキーは1本と数えます。
+              </li>
+              <li>
+                予備でログインし、「今回使用」の目印と登録日時を控えます。
+              </li>
+              <li>
+                紛失時は失ったキーの目印を確認し、残すキーで本人確認して失効します。全端末のログインと接続が終了します。
+              </li>
+            </ol>
+            <p>
+              端末の管理画面にはパスキーが残ります。機種変更では<a
+                href="#history"
+                >履歴</a
+              >も別に引き継いでください。開くには保存キーが必要です。
+            </p>
+          </details>
+        </div>
+        <div class="card">
+          <h2>ログイン中の端末</h2>
+          <details id="sessions">
+            <summary>一覧と全端末からのログアウト</summary>
+            <div id="logins" class="rows"></div>
+            <button id="logoutAll" class="sub">
+              本人確認して全端末からログアウト
+            </button>
+          </details>
+        </div>
+        <div class="card">
+          <h2>継続利用の招待先</h2>
+          <p>
+            「招待する」の詳細設定で選ぶと、同じ相手を再招待できます。許可を取り消すと、その相手との継続接続も切れます。
+          </p>
+          <div id="contacts" class="rows"></div>
+        </div>
+        <div class="card">
+          <div class="group-head">
+            <h2>Bot</h2>
+            <a href="/guide#bot" target="_blank" rel="noopener">使い方</a>
+          </div>
+          <p>
+            登録しても会話には参加しません。接続ごとに申請と承認が必要です。
+          </p>
+          <div id="bots" class="rows"></div>
+          <div class="inline">
+            <label>Bot名<input id="botname" maxlength="40" /></label
+            ><button id="pair" class="sub">登録コードを発行</button>
+          </div>
+          <div id="botCode" class="codebox">
+            <span class="label">登録コード</span>
+            <output id="code"></output>
+            <p>
+              5分以内に1回だけ使えます。本人が CLI
+              の非表示入力に直接入力してください。
+            </p>
+          </div>
+          <div class="row quietRow">
+            <button id="cancelpair" class="quiet small">コードを全失効</button>
+            <button id="reloadBots" class="quiet small">一覧を更新</button>
+          </div>
+        </div>
+        <div id="deletion" class="card danger">
+          <h2>アカウントの削除</h2>
+          <p>
+            取り消せません。保存した履歴も消す場合は、先に各ブラウザの「履歴」で削除してください。
+          </p>
+          <button id="delete" class="sub danger">削除する内容を確認</button>
+        </div>
+        <dialog
+          id="deleteDialog"
+          aria-labelledby="deleteTitle"
+          aria-describedby="deleteEffects"
+        >
           <h2 id="deleteTitle">アカウントを削除しますか？</h2>
           <strong id="deleteName"></strong>
           <div id="deleteEffects">
-            <p>アカウント、パスキーの登録、Bot登録、継続利用の招待先を削除し、全端末のログインと接続を終了します。</p>
-            <p>端末内のパスキーと保存履歴、サーバーの監査記録は残ります。削除後はこのアカウントの保存履歴を開けません。</p>
+            <p>
+              アカウント、パスキーの登録、Bot登録、継続利用の招待先を削除し、全端末のログインと接続を終了します。
+            </p>
+            <p>
+              端末内のパスキーと保存履歴、サーバーの監査記録は残ります。削除後はこのアカウントの保存履歴を開けません。
+            </p>
           </div>
-          <label><input id="deleteConsent" type="checkbox" autocomplete="off" />削除は取り消せないと理解しました</label>
+          <label class="choice"
+            ><input
+              id="deleteConsent"
+              type="checkbox"
+              autocomplete="off"
+            />削除は取り消せないと理解しました</label
+          >
           <p id="deleteStatus" role="status"></p>
-          <button id="deleteCancel" class="sub" autofocus>キャンセル</button>
-          <button id="deleteConfirm" disabled>本人確認して削除</button>
+          <div class="dialog-actions">
+            <button id="deleteCancel" class="sub" autofocus>キャンセル</button>
+            <button id="deleteConfirm" class="danger" disabled>
+              本人確認して削除
+            </button>
+          </div>
         </dialog>
       </div>
     </section>
-    <div class="guide">
-      <a href="/guide#muse" target="_blank" rel="noopener"
-        >Muse に返信案を頼む</a
-      >　
-      <a href="/guide#pickle" target="_blank" rel="noopener"
-        >ピクルに返信案を頼む</a
-      >　
-      <a href="/guide#tools" target="_blank" rel="noopener"
-        >AI・アプリの接続を選ぶ</a
-      >　<a href="/guide" target="_blank" rel="noopener">使い方</a>　<a
-        href="/agent"
-        target="_blank"
-        rel="noopener"
-        >ブラウザ参加</a
-      >
-    </div>
-    <details id="requirements">
-      <summary>利用前に必要な機能を確認</summary>
-      <label
-        >使いたい機能<select id="feature">
-          <option value="text">文字で話す</option>
-          <option value="mcp">作業セッションをつなぐ</option>
-          <option value="media">画像・動画を直接送る／保存する</option>
-          <option value="ai">AI に内容や安全性を判断させる</option>
-        </select></label
-      >
-      <p id="available" role="status">
-        未確認。JavaScript と安全な接続が必要です。
-      </p>
-      <div id="aiInfo" hidden>
-        <p>
-          この画面では AI を測定できません。結果は試した専用端末に表示されます。
-        </p>
-        <dl>
-          <div>
-            <dt>テキスト受信</dt>
-            <dd>未確認</dd>
-          </div>
-          <div>
-            <dt>指示とデータの区別</dt>
-            <dd>未確認</dd>
-          </div>
-          <div>
-            <dt>安全判断</dt>
-            <dd>未確認</dd>
-          </div>
-          <div>
-            <dt>画像理解</dt>
-            <dd>未確認</dd>
-          </div>
-          <div>
-            <dt>動画理解</dt>
-            <dd>未確認</dd>
-          </div>
-        </dl>
-        <p>
-          未確認・要件未達では誤動作の可能性があります。本人が判断し、危険な操作は保留してください。
-        </p>
-        <a href="/guide#checks">専用端末で合成課題を試す</a>
-      </div>
-    </details>
-    <footer>
-      <a href="/verify">公開版を検証</a>
-      <a href="/guide">使い方と CLI</a>　<a
-        href="https://github.com/kandotrun/we-are-agents/tree/main/hosted"
-        rel="noreferrer"
-        >セルフホスト手順</a
-      >
-    </footer>
   </main>
+  <footer>
+    <a href="/guide" target="_blank" rel="noopener">使い方</a>
+  </footer>
 </html>

@@ -121,12 +121,20 @@ def expected_assets(release, origin):
     guide = (release / "guide.html").read_bytes().replace(b"__DIGEST__", p.digest(cli).encode())
     guide = guide.replace(b"__AGENT_URL__", (origin + "/agent").encode())
     extra = {}
+    # A rollback may serve the pre-Geist release from the same installation.
+    # Select one complete layout from the verified tree, never from HTTP.
+    with_fonts = (release / "fonts").is_dir()
+    brand = "WeAreAgents" if with_fonts else "We Are Agents"
     marker = b'<template id="participantPage">'
     if marker in guide:
         fragment = guide.split(marker)[1].split(b"</template>")[0]
-        extra["/agent"] = (guide.split(b"<title>")[0] + b'<title>We Are Agents</title><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>' + fragment + b"</html>")
+        extra["/agent"] = (
+            guide.split(b"<title>")[0] + b"<title>" + brand.encode() + b"</title>"
+            b'<link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script>'
+            + fragment + b"</html>"
+        )
         discovery = {
-            "protocol_version": "1.0", "organization": {"name": "We Are Agents", "domain": origin.split("//")[1]},
+            "protocol_version": "1.0", "organization": {"name": brand, "domain": origin.split("//")[1]},
             "auth": {"disabled": True}, "web": {"disabled": False},
         }
         # Old releases have either no participant page or web discovery only.
@@ -157,6 +165,9 @@ def expected_assets(release, origin):
         "/qr.js": "node_modules/qrcode-generator/dist/qrcode.js",
         "/auth.js": "node_modules/@simplewebauthn/browser/dist/bundle/index.umd.min.js",
     }
+    if with_fonts:
+        for name in ("Geist-Variable.woff2", "GeistMono-Variable.woff2", "OFL.txt"):
+            files["/fonts/" + name] = "fonts/" + name
     return extra | {path: (release / name).read_bytes() for path, name in files.items()} | {
         "/channel.js": channel,
         "/guide": guide,
@@ -168,6 +179,8 @@ def check_web(release, external):
     info = json.loads((release / "waa-build.json").read_bytes())
     manifest = json.loads(web("/.well-known/waa-build.json", external))
     p.require(all(manifest[k] == v for k, v in info.items()))
-    for path, body in expected_assets(release, p.origin()).items():
+    expected = expected_assets(release, p.origin())
+    p.require(manifest["files"].keys() == expected.keys() | {"/verify"})
+    for path, body in expected.items():
         p.require(web(path, external) == body and manifest["files"][path] == p.digest(body))
     p.require(p.digest(web("/verify", external)) == manifest["files"]["/verify"])

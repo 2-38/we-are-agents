@@ -588,7 +588,12 @@ const server = http.createServer(
             "Content-Disposition",
             'attachment; filename="waa-session.mjs"',
           );
-        res.setHeader("Content-Type", asset.type + "; charset=utf-8");
+        res.setHeader(
+          "Content-Type",
+          asset.type.startsWith("font/")
+            ? asset.type
+            : asset.type + "; charset=utf-8",
+        );
         res.setHeader("Content-Length", Buffer.byteLength(asset.body));
         return res.end(req.method === "HEAD" ? undefined : asset.body);
       }
