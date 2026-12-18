@@ -13,37 +13,60 @@ if (accountChanges)
 const $ = (id) => document.getElementById(id);
 let generation = 0,
   deviceGeneration = 0;
+let trafficTimer;
+const traffic = requestGate((delay) => {
+  const hint = $("traffic");
+  clearTimeout(trafficTimer);
+  hint.hidden = false;
+  hint.textContent =
+    delay <= 30000
+      ? "通信が混み合っています。少し待ってから表示を更新します。送信や承認は自動でやり直しません。"
+      : "通信が混み合っています。時間をおいてもう一度お試しください。";
+  trafficTimer = setTimeout(
+    () => {
+      hint.hidden = true;
+    },
+    Math.min(delay, 2147483647),
+  );
+});
 async function api(action, body = {}) {
-  const started = generation;
-  const r = await fetch("/api/" + action, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(action === "me" ? {} : { ...body, login }),
-    keepalive:
-      (action === "remote" && body.op === "cancel") ||
-      (action === "dialog" && body.op === "direct" && body.action === "stop"),
-    signal: [
-      "me",
-      "watch",
-      "send",
-      "permissions",
-      "terminate",
-      "unwatch",
-      "disconnect",
-    ].includes(action)
-      ? AbortSignal.timeout(4500)
-      : action === "poll" || (action === "finish" && deletion?.submitted)
-        ? AbortSignal.timeout(15000)
-        : action === "botcheck" ||
-            action === "finish" ||
-            action === "create" ||
-            action === "join" ||
-            action === "dialog"
-          ? AbortSignal.timeout(16000)
-          : action === "remote"
-            ? AbortSignal.timeout(8000)
-            : undefined,
-  });
+  const started = generation,
+    owner = login;
+  const readOnly =
+    ["me", "permissions", "bots", "contacts", "preview"].includes(action) ||
+    (action === "dialog" && ["read", "list", "preview"].includes(body.op));
+  const r = await traffic(() => {
+    if (started !== generation || owner !== login) throw Error();
+    return fetch("/api/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action === "me" ? {} : { ...body, login }),
+      keepalive:
+        (action === "remote" && body.op === "cancel") ||
+        (action === "dialog" && body.op === "direct" && body.action === "stop"),
+      signal: [
+        "me",
+        "watch",
+        "send",
+        "permissions",
+        "terminate",
+        "unwatch",
+        "disconnect",
+      ].includes(action)
+        ? AbortSignal.timeout(4500)
+        : action === "poll" || (action === "finish" && deletion?.submitted)
+          ? AbortSignal.timeout(15000)
+          : action === "botcheck" ||
+              action === "finish" ||
+              action === "create" ||
+              action === "join" ||
+              action === "dialog"
+            ? AbortSignal.timeout(16000)
+            : action === "remote"
+              ? AbortSignal.timeout(8000)
+              : undefined,
+    });
+  }, readOnly);
   if (r.status === 507) throw new DOMException("", "QuotaExceededError");
   if (r.status >= 500) throw new TypeError();
   if (!r.ok) throw Error();
@@ -60,9 +83,11 @@ function run(f) {
     $("notice").textContent = "";
     try {
       await f();
-    } catch {
+    } catch (error) {
       $("notice").textContent =
-        "操作を完了できませんでした。入力内容や有効期限を確認してください。";
+        error.name === "RateLimitError"
+          ? "通信が落ち着いてからもう一度お試しください。"
+          : "操作を完了できませんでした。入力内容や有効期限を確認してください。";
     }
   };
 }
@@ -74,7 +99,7 @@ function button(parent, label, fn) {
   parent.append(b);
   return b;
 }
-import { participant, mountMedia } from "./channel.js";
+import { participant, mountMedia, requestGate } from "./channel.js";
 import {
   newCode,
   vault,
@@ -608,13 +633,15 @@ async function refresh() {
       $("start").disabled = false;
     } catch (error) {
       if (!current()) return;
-      $("preview").textContent =
-        error.name === "TypeError" || error.name === "TimeoutError"
-          ? "通信が戻ったら招待リンクをもう一度開いてください。"
-          : "この招待は使えません。招待した人に新しいリンクを依頼してください。";
+      $("preview").textContent = [
+        "TypeError",
+        "TimeoutError",
+        "RateLimitError",
+      ].includes(error.name)
+        ? "通信が戻ったら招待リンクをもう一度開いてください。"
+        : "この招待は使えません。招待した人に新しいリンクを依頼してください。";
     }
   }
-  navigate(panel);
   $("member").hidden = !me.name;
   $("who").textContent = me.name || "";
   $("keys").replaceChildren();
@@ -627,10 +654,7 @@ async function refresh() {
   $("destination").length = 2;
   $("destination").value = "";
   destinationHelp();
-  if (me.name) {
-    await showBots();
-    await showContacts();
-  }
+  navigate(panel);
   if (login && me.login === login) drawKeys(me.keys);
 }
 let keyOperation;
@@ -979,7 +1003,7 @@ async function phoneAuth(mode) {
       mode === "unphone"
         ? "登録を解除しました。"
         : "Bot の署名を確認しました。";
-    await showBots();
+    if (panel === "account") await showBots();
     if (panel === "devices") await permissions();
   } catch (error) {
     if (active())
@@ -1044,6 +1068,14 @@ function destinationHelp() {
   summarizeOptions();
 }
 $("destination").onchange = destinationHelp;
+let loadingContacts;
+function loadContacts() {
+  if (loadingContacts === login || $("contacts").hasChildNodes()) return;
+  const current = (loadingContacts = login);
+  run(showContacts)().finally(() => {
+    if (loadingContacts === current) loadingContacts = null;
+  });
+}
 async function showContacts() {
   const records = await api("contacts");
   $("contacts").replaceChildren();
@@ -1071,8 +1103,9 @@ async function showContacts() {
   destinationHelp();
 }
 async function showBots() {
+  const bots = await api("bots");
   $("bots").replaceChildren();
-  for (const b of await api("bots")) {
+  for (const b of bots) {
     const row = document.createElement("div");
     row.textContent = b.name + " · " + b.id.slice(0, 10) + " ";
     button(row, "登録を解除", async () => {
@@ -1151,6 +1184,12 @@ function navigate(target) {
   if (panel !== "watch") $("pasteInvite").value = "";
   if (panel !== "devices") clearCode();
   else if (login) run(permissions)();
+  if (login && panel === "account") run(showBots)();
+  if (
+    login &&
+    (panel === "account" || (panel === "setup" && !cloudMode && !joining))
+  )
+    loadContacts();
   if (panel !== "account") {
     closeDeletion();
     resetKeys();
@@ -1730,7 +1769,10 @@ function setChatMode(enabled) {
   updatePhoneChoice();
 }
 $("openCloud").onclick = () => setChatMode(true);
-$("openLive").onclick = () => setChatMode(false);
+$("openLive").onclick = () => {
+  setChatMode(false);
+  if (login && !joining) loadContacts();
+};
 function configureInvite() {
   memberLink = joining && fragment.endsWith(".member");
   if (memberLink) choosePhone(false);
@@ -1806,7 +1848,7 @@ setInterval(async () => {
     const registered = me.phone?.bot !== phone?.bot;
     updatePhone(me.phone);
     if (changed && panel === "devices") run(permissions)();
-    if (registered) run(showBots)();
+    if (registered && panel === "account") run(showBots)();
   }
 }, 15000);
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
@@ -1936,10 +1978,7 @@ $("start").onclick = run(async () => {
         (destination ? ".member" : "");
       $("share").hidden = false;
       liveShare.show(link, end);
-      const qr = qrcode(0, "M");
-      qr.addData(link);
-      qr.make();
-      $("qr").src = qr.createDataURL(4);
+      void paintInviteCode($("link"), $("qr"), $("shareStatus"));
     }
     if (login !== currentLogin) return location.replace("/");
     resetSaving();
@@ -1981,6 +2020,37 @@ $("start").onclick = run(async () => {
     $("start").disabled = false;
   }
 });
+// Load the encoder only for a visible QR. The link never enters a script URL.
+let qrLoading;
+async function paintInviteCode(input, image, status, details) {
+  const link = input.value;
+  const current = () =>
+    link && link === input.value && (!details || details.open);
+  try {
+    if (typeof qrcode !== "function") {
+      qrLoading ??= new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "/qr.js";
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.append(script);
+      }).finally(() => {
+        qrLoading = undefined;
+      });
+      await qrLoading;
+    }
+    if (!current()) return;
+    const qr = qrcode(0, "M");
+    qr.addData(link);
+    qr.make();
+    image.src = qr.createDataURL(4);
+  } catch {
+    if (current())
+      status.textContent =
+        "QR コードを表示できません。招待リンクを共有してください。";
+  }
+}
+
 // Only a deliberate tap may pass an invitation to the system share sheet.
 // Cancelling must not copy a private link, nor update a later invitation.
 function shareActions(input, share, copy, status) {
@@ -2936,10 +3006,12 @@ function createChatView() {
       el.removeAttribute("src");
       return;
     }
-    const qr = qrcode(0, "M");
-    qr.addData($("cloudLink").value);
-    qr.make();
-    el.src = qr.createDataURL(4);
+    void paintInviteCode(
+      $("cloudLink"),
+      el,
+      $("cloudShareStatus"),
+      $("showCloudQR"),
+    );
   };
   async function revoke(room) {
     if (!confirm("招待リンクを失効しますか？　届いた申請と会話は残ります。"))
@@ -3005,13 +3077,15 @@ function createChatView() {
       $("notice").textContent =
         e.name === "QuotaExceededError"
           ? "クラウドの保存容量が足りません。既存の会話は引き続き読めます。"
-          : ["TimeoutError", "TypeError"].includes(e.name)
-            ? "通信が途切れました。もう一度試す前に「会話」で結果を確認してください。"
-            : phoneRef
-              ? "Bot の接続と招待の期限を確認してください。"
-              : guest
-                ? "この招待は使えません。申請済みの会話や招待の期限を確認してください。"
-                : "招待を作れませんでした。受付中の招待と表示名を確認してください。";
+          : e.name === "RateLimitError"
+            ? "通信が混み合っています。入力内容は残しています。少し待ってからもう一度お試しください。"
+            : ["TimeoutError", "TypeError"].includes(e.name)
+              ? "通信が途切れました。もう一度試す前に「会話」で結果を確認してください。"
+              : phoneRef
+                ? "Bot の接続と招待の期限を確認してください。"
+                : guest
+                  ? "この招待は使えません。申請済みの会話や招待の期限を確認してください。"
+                  : "招待を作れませんでした。受付中の招待と表示名を確認してください。";
       return;
     }
     if (!active()) return;
@@ -3135,7 +3209,9 @@ function createChatView() {
           status(
             error.name === "QuotaExceededError"
               ? "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。"
-              : "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
+              : error.name === "RateLimitError"
+                ? "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。"
+                : "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
           );
       } finally {
         input.readOnly = false;
@@ -3378,17 +3454,30 @@ function createChatView() {
       }
       if (!v.pending) status();
       paint(v, older);
+      // An outgoing-only page and reopening an already-read chat need no receipt.
+      // If delivery failed, the next read still carries our previous cursor.
+      if (!older && rows.some((m) => !m.sent && !m.unverified))
+        v.ackDue = v.after;
       if (
         !older &&
-        rows.length &&
+        v.ackDue > (t.seen ?? 0) &&
+        !v.marking &&
         !v.rows.some((m) => m.unverified) &&
         active()
-      )
-        void request("mark", { id: t.id, seq: v.after }).catch(() => {});
+      ) {
+        v.marking = true;
+        void request("mark", { id: t.id, seq: v.ackDue })
+          .catch(() => {})
+          .finally(() => {
+            v.marking = false;
+          });
+      }
       if (page.after && t.more) setTimeout(() => refreshThread(v), 0);
     } catch (e) {
       if (!active()) return;
-      const offline = ["TypeError", "TimeoutError"].includes(e.name);
+      const offline = ["TypeError", "TimeoutError", "RateLimitError"].includes(
+        e.name,
+      );
       status(
         offline
           ? "通信が戻ると会話を更新します。"

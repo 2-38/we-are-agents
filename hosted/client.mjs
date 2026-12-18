@@ -27,6 +27,7 @@ import {
   encode,
   ticketHash,
   pollState,
+  requestGate,
   mountMedia,
   profiles,
   clientConfig,
@@ -651,16 +652,27 @@ async function approveDevice(raw, mcp) {
   }
   device = parts[0];
 }
+const traffic = requestGate(() => {
+  process.stderr.write(
+    "通信が混み合っています。送信や承認は自動でやり直しません。\n",
+  );
+});
 async function api(action, body, stop) {
-  const response = await fetch(origin + "/api/" + action, {
-    method: "POST",
-    headers: { origin, "Content-Type": "application/json" },
-    redirect: "error",
-    signal: stop
-      ? AbortSignal.any([stop, AbortSignal.timeout(4000)])
-      : AbortSignal.timeout(action === "poll" ? 15000 : 8000),
-    body: JSON.stringify({ ...body, device }),
-  });
+  const readOnly =
+    !stop && action === "dialog" && ["read", "requests"].includes(body.op);
+  const response = await traffic(
+    () =>
+      fetch(origin + "/api/" + action, {
+        method: "POST",
+        headers: { origin, "Content-Type": "application/json" },
+        redirect: "error",
+        signal: stop
+          ? AbortSignal.any([stop, AbortSignal.timeout(4000)])
+          : AbortSignal.timeout(action === "poll" ? 15000 : 8000),
+        body: JSON.stringify({ ...body, device }),
+      }),
+    readOnly,
+  );
   if (response.status === 507) {
     process.stderr.write(
       "クラウドの保存容量が足りません。送信内容は保存されていません。\n",
@@ -1206,66 +1218,91 @@ function conversation(auth, link, name, end, mcp, hosting, relay = api) {
     session.media?.close();
     await relay(hosting ? "close" : "leave", auth).catch(() => {});
   };
-  async function poll() {
-    let revision;
-    while (!closed) {
-      const result = await pollState(
-        relay,
-        auth,
-        { [id]: seen },
-        revision,
-        () => !closed && Date.now() < end,
-        () => {
-          mirror?.stop();
-          session.media?.close();
-        },
+  let revision;
+  async function receive() {
+    const result = await pollState(
+      relay,
+      auth,
+      { [id]: seen },
+      revision,
+      () => !closed && Date.now() < end,
+      () => {
+        mirror?.stop();
+        session.media?.close();
+      },
+    );
+    revision = result.revision;
+    if (closed) return;
+    if (hosting)
+      check(
+        result.peers.length === 1 &&
+          result.peers[0].id === id &&
+          result.peers[0].accepted,
       );
-      revision = result.revision;
-      if (closed) return;
-      if (hosting)
-        check(
-          result.peers.length === 1 &&
-            result.peers[0].id === id &&
-            result.peers[0].accepted,
-        );
-      const state = hosting ? { ...result.peers[0], write: true } : result;
-      if (!accepted && state.accepted && !mcp)
-        tty().print(state.write ? "承認されました。" : "受信専用です。");
-      if (accepted && !state.accepted) mirror?.stop();
-      accepted = state.accepted === true;
-      write = state.write === true;
-      if (accepted && session.media && !state.media && !session.warned) {
-        tty().print("転送には相手の対応版と双方向の許可が必要です。");
-        session.warned = true;
-      }
-      const enabled = !!(accepted && write && state.media);
-      if (session.mediaReady && !enabled) session.media?.close();
-      session.mediaReady = enabled;
-      for (const m of state.messages) {
-        if (m.media) {
-          const data = await link.open(m);
-          seen = m.n;
-          if (session.mediaReady && !closed)
-            session.media?.receive(JSON.parse(data));
-          continue;
-        }
-        const message = { gap: m.n !== seen + 1, text: await link.open(m) };
+    const state = hosting ? { ...result.peers[0], write: true } : result;
+    if (!accepted && state.accepted && !mcp)
+      tty().print(state.write ? "承認されました。" : "受信専用です。");
+    if (accepted && !state.accepted) mirror?.stop();
+    accepted = state.accepted === true;
+    write = state.write === true;
+    if (accepted && session.media && !state.media && !session.warned) {
+      tty().print("転送には相手の対応版と双方向の許可が必要です。");
+      session.warned = true;
+    }
+    const enabled = !!(accepted && write && state.media);
+    if (session.mediaReady && !enabled) session.media?.close();
+    session.mediaReady = enabled;
+    for (const m of state.messages) {
+      if (m.media) {
+        const data = await link.open(m);
         seen = m.n;
-        mirror?.push(message.text, false);
-        if (mcp) {
-          if (closed || !accepted) return;
-          inbox.push(message);
-          if (ready && inbox.length === 1) session.notice?.schedule();
-          if (inbox.length > 32) {
-            inbox.shift();
-            inbox[0].gap = true;
-          }
-        } else
-          tty().print(
-            (message.gap ? "欠落あり " : "") + "相手 " + safe(message.text),
-          );
+        if (session.mediaReady && !closed)
+          session.media?.receive(JSON.parse(data));
+        continue;
       }
-      if (result.retry || revision === undefined) await delay(1500);
+      const message = { gap: m.n !== seen + 1, text: await link.open(m) };
+      seen = m.n;
+      mirror?.push(message.text, false);
+      if (mcp) {
+        if (closed || !accepted) return;
+        inbox.push(message);
+        if (ready && inbox.length === 1) session.notice?.schedule();
+        if (inbox.length > 32) {
+          inbox.shift();
+          inbox[0].gap = true;
+        }
+      } else
+        tty().print(
+          (message.gap ? "欠落あり " : "") + "相手 " + safe(message.text),
+        );
+    }
+    return result.retry || revision === undefined;
+  }
+  // A cloud read already checks the live grant and returns the newest packets.
+  // Give each MCP read a fresh request, serialized with background delivery so
+  // exactly one consumer advances the cursor. A probe for LINK or a notification
+  // still has no access to the inbox. Never poll a temporary room twice.
+  let receiving = Promise.resolve(),
+    refreshed = 0;
+  function readCloud(background) {
+    const next = receiving.then(async () => {
+      if (background && Date.now() - refreshed < 1000) return;
+      check(!closed && Date.now() < end);
+      await receive();
+      check(!closed && Date.now() < end);
+      refreshed = Date.now();
+    });
+    receiving = next;
+    return next;
+  }
+  async function poll() {
+    while (!closed) {
+      if (relay !== api) {
+        await readCloud(true);
+        await delay(1500);
+      } else if (await receive()) {
+        await delay(1500);
+      }
     }
   }
   let sending = Promise.resolve();
@@ -1313,7 +1350,16 @@ function conversation(auth, link, name, end, mcp, hosting, relay = api) {
     code: link.code,
     name,
     end,
-    read: () => {
+    async readForTool() {
+      if (!accepted) return { accepted: false, write: false, messages: [] };
+      if (relay !== api) {
+        await readCloud(false);
+        check(accepted);
+      } else check(await session.authorized(false));
+      return session.read();
+    },
+    read() {
+      check(!closed && Date.now() < end);
       session.notice?.reset();
       return {
         accepted,
@@ -1873,8 +1919,7 @@ async function serve(
         continue;
       }
       if (name === "session_read") {
-        if (session.connected()) check(await session.authorized(false));
-        data = session.read();
+        data = await session.readForTool();
         if (tool) {
           data.write = data.write && process.env.WAA_TTY_SEND === "1";
           if (!checkedRead && data.accepted)

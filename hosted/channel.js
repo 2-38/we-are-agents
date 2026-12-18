@@ -115,6 +115,44 @@ export async function channel(self, peer, secret, room, id, host) {
   };
 }
 
+// A shared network can hit the edge limit before the relay sees a request.
+// Delay only explicit reads. Never queue or replay sends, grants or passkeys.
+export function requestGate(
+  notify = () => {},
+  clock = Date.now,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
+) {
+  let until = 0;
+  const limited = () => new DOMException("", "RateLimitError");
+  return async (request, readOnly = false) => {
+    for (let attempt = 0; ; attempt++) {
+      if (readOnly) {
+        const wait = until - clock();
+        if (wait > 30000) throw limited();
+        if (wait > 0) {
+          await sleep(wait);
+          if (clock() < until) throw limited();
+        }
+      }
+      const response = await request();
+      if (response.status !== 429) return response;
+      await response.body?.cancel().catch(() => {});
+      const hint = response.headers.get("Retry-After")?.trim();
+      const now = clock();
+      const delay = /^\d+$/.test(hint)
+        ? Number(hint) * 1000
+        : Date.parse(hint) - now;
+      const ms = Number.isFinite(delay) ? Math.max(1000, delay) : 11000;
+      const next = now + ms;
+      if (next > until) {
+        until = next;
+        notify(ms);
+      }
+      if (!readOnly || attempt) throw limited();
+    }
+  };
+}
+
 // Retry reads only. The last authenticated, decrypted sequence stays unchanged.
 export async function pollState(api, auth, seen, revision, active, interrupt) {
   for (let retry = 0; active(); retry++) {

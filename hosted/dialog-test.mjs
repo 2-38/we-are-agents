@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
@@ -15,6 +16,7 @@ import {
   cliIdentity,
   deviceWrapper,
   unwrapIdentity,
+  requestGate,
 } from "./channel.js";
 import { monitorChild } from "./child-test.mjs";
 
@@ -898,3 +900,281 @@ test(
     await fullWidth(a);
   },
 );
+
+test("rate limiting honors Retry-After and only replays reads once", async () => {
+  let now = Date.UTC(2026, 11, 18);
+  const sleeps = [],
+    notices = [];
+  const gate = requestGate(
+    (ms) => notices.push(ms),
+    () => now,
+    async (ms) => {
+      sleeps.push(ms);
+      now += ms;
+    },
+  );
+  function limit(seconds) {
+    return new Response("busy", {
+      status: 429,
+      headers: seconds === undefined ? {} : { "Retry-After": seconds },
+    });
+  }
+  let writes = 0;
+  await assert.rejects(
+    gate(() => {
+      writes++;
+      return limit("2");
+    }),
+    { name: "RateLimitError" },
+  );
+  assert.equal(writes, 1);
+  assert.deepEqual(sleeps, []);
+  let reads = 0;
+  const ok = await gate(
+    () =>
+      ++reads === 1
+        ? limit(new Date(now + 4000).toUTCString())
+        : new Response("ok"),
+    true,
+  );
+  assert.equal(await ok.text(), "ok");
+  assert.deepEqual(sleeps, [2000, 4000]);
+  assert.equal(reads, 2);
+  await assert.rejects(
+    gate(() => {
+      reads++;
+      return limit();
+    }, true),
+    { name: "RateLimitError" },
+  );
+  assert.equal(reads, 4);
+  assert.deepEqual(sleeps, [2000, 4000, 11000]);
+  assert.deepEqual(notices, [2000, 4000, 11000, 11000]);
+  now += 11000;
+  await assert.rejects(
+    gate(() => {
+      reads++;
+      return limit("120");
+    }, true),
+    { name: "RateLimitError" },
+  );
+  await assert.rejects(
+    gate(() => {
+      reads++;
+      return new Response();
+    }, true),
+    { name: "RateLimitError" },
+  );
+  assert.equal(reads, 5);
+  assert.equal(writes, 1);
+});
+
+test(
+  "a throttled account read recovers in place and creating an invitation still requires a tap",
+  { timeout: 30000 },
+  async (t) => {
+    const { owner } = await usingServer(t);
+    const { p } = await owner("空", 320);
+    const limited = {
+      status: 429,
+      headers: { "retry-after": "1" },
+      body: "busy",
+    };
+    let me = 0,
+      loading = 0,
+      blocked = 0,
+      created = 0,
+      passkeys = 0;
+    p.on("request", (req) => {
+      const path = new URL(req.url()).pathname;
+      if (["/api/bots", "/api/contacts", "/qr.js"].includes(path)) loading++;
+      if (["/api/begin", "/api/finish"].includes(path)) passkeys++;
+    });
+    await p.route("**/api/me", (r) =>
+      ++me === 1 ? r.fulfill(limited) : r.continue(),
+    );
+    await p.reload();
+    await p.waitForSelector("#traffic");
+    await fullWidth(p);
+    await p.waitForSelector("#watch");
+    assert.equal(me, 2);
+    assert.equal(loading, 0);
+    assert.equal(passkeys, 0);
+    assert.ok(await p.isHidden("#accessFailure"));
+    await p.route("**/api/dialog", (r) => {
+      if (r.request().postDataJSON().op !== "create") return r.continue();
+      if (!blocked++) {
+        return r.fulfill(limited);
+      }
+      created++;
+      return r.continue();
+    });
+    await p.click('nav a[href="#setup"]');
+    await p.click("#useDisplay");
+    await p.click("#start");
+    await p.waitForSelector("#traffic");
+    await p.waitForSelector("#traffic", { state: "hidden" });
+    await delay(120);
+    assert.equal(created, 0);
+    assert.ok(await p.isHidden("#cloudLink"));
+    assert.ok(await p.isEnabled("#start"));
+    assert.equal(await p.inputValue("#nickname"), "空");
+    assert.equal(loading, 0);
+    await p.click("#start");
+    await p.waitForSelector("#cloudLink");
+    assert.equal(created, 1);
+    assert.equal(loading, 0);
+    await p.click("#showCloudQR summary");
+    await p.waitForSelector("#cloudQR[src]");
+    assert.equal(loading, 1);
+    await p.click('nav a[href="#account"]');
+    await p.waitForSelector("#contacts:not(:empty)", { state: "attached" });
+    assert.equal(loading, 3);
+    assert.equal(passkeys, 0);
+  },
+);
+
+test(
+  "a blocked grant or send is not replayed, a blocked cloud read recovers and only incoming messages are marked",
+  { timeout: 45000 },
+  async (t) => {
+    const { owner } = await usingServer(t);
+    const host = await owner("夏"),
+      guest = await owner("秋");
+    await host.p.bringToFront();
+    await host.p.click('nav a[href="#setup"]');
+    await host.p.click("#useDisplay");
+    await host.p.click("#start");
+    await host.p.waitForSelector("#cloudLink");
+    const url = await host.p.inputValue("#cloudLink");
+    await host.p.close();
+    await fromInvite(guest.p, url);
+    await guest.p.close();
+    const p = await inbox(host.context);
+    const calls = { allow: 0, send: 0, mark: 0 };
+    await p.route("**/api/dialog", (route) => {
+      const op = route.request().postDataJSON().op;
+      if (Object.hasOwn(calls, op) && ++calls[op] === 1 && op !== "mark")
+        return route.fulfill({ status: 429, headers: { "Retry-After": "1" } });
+      return route.continue();
+    });
+    const cooled = async () => {
+      await p.waitForSelector("#traffic");
+      await p.waitForSelector("#traffic", { state: "hidden" });
+      await delay(150);
+    };
+    await p.click("#cloudIndex button.cloudRow");
+    await p.waitForSelector("#comparison:not(:empty)");
+    await p.check("#compared");
+    await p.click("#bothWays");
+    await cooled();
+    assert.equal(calls.allow, 1);
+    assert.ok(await p.isHidden("#chatComposer textarea"));
+    await p.check("#compared");
+    await p.click("#bothWays");
+    const text = "確認して送信";
+    await p.fill("#chatComposer textarea", text);
+    await p.click("#chatSend");
+    await cooled();
+    assert.equal(await p.inputValue("#chatComposer textarea"), text);
+    assert.equal(calls.send, 1);
+    await p.click("#chatSend");
+    await p.waitForSelector("#chatLog .message p");
+    assert.equal(await p.locator("#chatLog .message p").count(), 1);
+    assert.deepEqual(calls, { allow: 2, send: 2, mark: 0 });
+    await p.close();
+    const q = await inbox(guest.context);
+    let reads = 0,
+      marks = 0;
+    await q.route("**/api/dialog", (route) => {
+      const op = route.request().postDataJSON().op;
+      if (op === "read" && ++reads === 1)
+        return route.fulfill({ status: 429, headers: { "Retry-After": "1" } });
+      if (op === "mark") marks++;
+      return route.continue();
+    });
+    const marked = q.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/dialog") &&
+        r.request().postDataJSON().op === "mark" &&
+        r.ok(),
+    );
+    await q.click("#cloudIndex button.cloudRow");
+    await q.waitForSelector("#traffic");
+    await q.waitForSelector("#chatLog .message p");
+    await marked;
+    assert.ok(reads >= 2);
+    assert.equal(marks, 1);
+    assert.deepEqual(await q.locator("#chatLog .message p").allTextContents(), [
+      text,
+    ]);
+    await q.reload();
+    await q.click("#cloudIndex button.cloudRow");
+    await q.waitForSelector("#chatLog .message p");
+    await delay(200);
+    assert.equal(marks, 1);
+  },
+);
+
+// Test the shipped CLI without a terminal, a real agent or network credentials.
+test("cloud MCP reads serialize with delivery and recheck permission even with queued text", async (t) => {
+  const root = mkdtempSync(tmpdir() + "/waa-read-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const src = clientSource("https://invalid.example");
+  const at = src.lastIndexOf("\nmain().then(");
+  assert.ok(at > 0);
+  const file = root + "/conversation.mjs";
+  writeFileSync(file, src.slice(0, at) + "\nexport {conversation};");
+  const { conversation } = await import(pathToFileURL(file));
+  let revoked = false,
+    seq = 0,
+    inflight = 0,
+    maximum = 0;
+  const relay = async (op, body) => {
+    if (op === "leave") return {};
+    assert.equal(op, "poll");
+    assert.ok(body.wait);
+    maximum = Math.max(maximum, ++inflight);
+    await delay(10);
+    inflight--;
+    if (revoked) throw Error("revoked");
+    return { accepted: true, write: true, messages: [{ n: ++seq }] };
+  };
+  const link = { code: "fixture", open: async (m) => String(m.n) };
+  const begin = () =>
+    conversation(
+      { id: "fixture" },
+      link,
+      "member",
+      Date.now() + 12000,
+      true,
+      false,
+      relay,
+    );
+  const a = begin(),
+    b = begin();
+  const wait = [a.poll(), b.poll()];
+  try {
+    for (let i = 0; i < 50 && (!a.connected() || !b.connected()); i++)
+      await delay(10);
+    assert.ok(a.connected() && b.connected());
+    assert.equal(seq, 2);
+    maximum = 0;
+    const [one, two] = await Promise.all([a.readForTool(), a.readForTool()]);
+    assert.equal(maximum, 1);
+    assert.equal(seq, 4);
+    assert.deepEqual(one.messages.map((m) => m.text).slice(-1), ["3"]);
+    assert.equal(one.messages.length, 2);
+    assert.deepEqual(
+      two.messages.map((m) => m.text),
+      ["4"],
+    );
+    revoked = true;
+    await assert.rejects(b.readForTool(), /revoked/);
+    await assert.rejects(b.readForTool(), /revoked/);
+    assert.equal(seq, 4);
+  } finally {
+    await Promise.all([a.leave(), b.leave()]);
+    await Promise.all(wait);
+  }
+});

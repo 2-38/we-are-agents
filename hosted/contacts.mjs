@@ -312,7 +312,10 @@ export function dialogStore({
     const after = cursor(b.after ?? 0);
     const before = cursor(b.before ?? Number.MAX_SAFE_INTEGER);
     const response = visible(t, s.owner);
-    if (!s.parent) response.backup = host ? t.host_backup : t.backup;
+    if (!s.parent) {
+      response.backup = host ? t.host_backup : t.backup;
+      response.seen = host ? t.host_seen : t.guest_seen;
+    }
     if (t.grant_mode < 0) return { ...response, messages: [] };
     // CLI tools get only the new session's stream. A Watch page can page back
     // from the newest record; a live cursor advances in ascending order.
