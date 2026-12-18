@@ -24,6 +24,8 @@ export function rooms({
   );
   const saved = contacts(db, sql, check, token);
   const dialogs = dialogStore({
+    hash,
+    registered: (owner, bot) => phone.canOffer({ owner }, bot),
     db,
     sql,
     token,
@@ -50,6 +52,7 @@ export function rooms({
   const agents = new Map(),
     devices = new Map();
   const phone = phoneLinks({
+    offer: dialogs.offer,
     origin,
     phoneConfig,
     writable,
@@ -1118,6 +1121,7 @@ export function rooms({
 // associate a public key with an account. No message, cookie, ticket or
 // WebAuthn credential goes to the signing process. One login at a time.
 function phoneLinks({
+  offer,
   origin,
   phoneConfig,
   writable,
@@ -1157,6 +1161,7 @@ function phoneLinks({
       pub,
       verifier,
       name: name(c.name),
+      allowOffers: c.allowOffers === true,
       ref: hash("phone-key:" + pub),
       nonces: new Map(),
       epoch: 0,
@@ -1192,6 +1197,7 @@ function phoneLinks({
     const g = valid(x.grant) ? x.grant : null;
     return {
       name: x.name,
+      ...(x.allowOffers ? { allowOffers: true } : {}),
       ref: x.ref,
       bot: registration(s, x),
       online: x.until > now(),
@@ -1230,6 +1236,45 @@ function phoneLinks({
     if (b.op === "hello") {
       limit("bothello" + ip, 24);
       return challenge(x);
+    }
+    if (b.op === "offer") {
+      // Only the local, explicit invite command signs this domain. A poll
+      // challenge, an owner browser session and a device grant cannot sign it.
+      check(x.nonces.get(b.nonce) > now());
+      x.nonces.delete(b.nonce);
+      check(
+        x.allowOffers &&
+          x.until > now() &&
+          word(b.commitment) &&
+          typeof b.signature === "string" &&
+          /^[\w-]{86}$/.test(b.signature) &&
+          Object.keys(b).every((k) =>
+            ["op", "nonce", "pub", "commitment", "signature"].includes(k),
+          ),
+      );
+      const paired = sql("select owner,id from bots where pub=?").get(x.pub);
+      check(paired && lookup(paired) === x);
+      const owner = hash("waa-phone-owner-v1:" + paired.owner);
+      check(
+        verify(
+          "sha256",
+          Buffer.from(
+            JSON.stringify([
+              "waa-phone-offer-v1",
+              origin,
+              owner,
+              b.nonce,
+              b.commitment,
+            ]),
+          ),
+          { key: x.verifier, dsaEncoding: "ieee-p1363" },
+          Buffer.from(b.signature, "base64url"),
+        ),
+      );
+      writable();
+      const result = offer(paired.owner, paired.id, x.name, b.commitment, ip);
+      audit("offer", paired.owner);
+      return result;
     }
     if (b.op === "reply") {
       const j = x.job;
@@ -1400,6 +1445,10 @@ function phoneLinks({
     connections,
     disconnect,
     reserved: (pub) => byKey.has(pub),
+    canOffer: (s, id) => {
+      const slot = lookup(s);
+      return !!id && slot?.allowOffers === true && registration(s, slot) === id;
+    },
     registered: (s, id) =>
       !!id && !!lookup(s) && registration(s, lookup(s)) === id,
   };

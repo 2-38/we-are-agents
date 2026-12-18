@@ -56,6 +56,8 @@ export function dialogStore({
   name,
   limit,
   minute,
+  hash,
+  registered,
 }) {
   const day = 1440 * minute;
   const word = (x) => typeof x === "string" && /^[\w-]{43}$/.test(x);
@@ -283,18 +285,41 @@ export function dialogStore({
     }
     return visible(pair(s, id), s.owner);
   }
+  const offers =
+    registered &&
+    introductions({
+      db,
+      sql,
+      token,
+      hash,
+      check,
+      key,
+      name,
+      word,
+      now,
+      day,
+      limit,
+      registered,
+      batch,
+      capacity,
+      space,
+      visible: (s, id) => visible(pair(s, id), s.owner),
+    });
   function has(owner) {
-    return !!sql(`select 1 from chat_invites where owner=? and slots>0 and until_ms>?
+    return (
+      !!offers?.has(owner) ||
+      !!sql(`select 1 from chat_invites where owner=? and slots>0 and until_ms>?
         union all select 1 from chat_threads t join chat_invites i on i.room=t.room
         where i.owner=? and t.host_hidden=0 and (t.grant_mode>=0 or t.created>?)
         union all select 1 from chat_threads t where t.guest=? and t.guest_hidden=0
         and (t.grant_mode>=0 or t.created>?) limit 1`).get(
-      owner,
-      now(),
-      owner,
-      now() - day,
-      owner,
-      now() - day,
+        owner,
+        now(),
+        owner,
+        now() - day,
+        owner,
+        now() - day,
+      )
     );
   }
   function list(s) {
@@ -319,6 +344,7 @@ export function dialogStore({
       order by (t.grant_mode=-1) desc,t.changed desc,t.id`)
         .all(s.owner, s.owner, s.owner, s.owner, now() - day)
         .map((t) => ({ ...visible(t, s.owner), unread: !!t.unread }));
+    offers?.addTo(s, invites, threads);
     return { invites, threads };
   }
   function cursor(v) {
@@ -392,6 +418,8 @@ export function dialogStore({
     });
   }
   function handle(s, b, ip, person) {
+    const offer = offers?.handle(s, b, ip);
+    if (offer) return offer;
     if (b.op === "create") return create(s, b, person, ip);
     if (b.op === "preview") {
       const i = liveInvite(s, b);
@@ -481,6 +509,7 @@ export function dialogStore({
     return {};
   }
   function expire() {
+    offers?.expire();
     sql("delete from chat_threads where grant_mode=-1 and created<=?").run(
       now() - day,
     );
@@ -489,5 +518,240 @@ export function dialogStore({
       now(),
     );
   }
-  return { has, handle, expire, pair, liveInvite, canSend, liveGrant };
+  return {
+    has,
+    handle,
+    expire,
+    pair,
+    liveInvite,
+    canSend,
+    liveGrant,
+    offer: offers?.issue,
+  };
+}
+
+// A paired Bot can open a one-use inbox for a request. It never becomes
+// a party to the eventual chat. Before both browsers have supplied their
+// own public keys there is no real chat, no permission and no message route.
+function introductions({
+  db,
+  sql,
+  token,
+  hash,
+  check,
+  key,
+  name,
+  word,
+  now,
+  day,
+  limit,
+  registered,
+  batch,
+  capacity,
+  space,
+  visible,
+}) {
+  db.exec(`
+    create table if not exists chat_offers(
+      room text primary key, owner text not null references users(id) on delete cascade,
+      bot text not null references bots(id) on delete cascade, label text not null,
+      commitment text unique, until_ms integer not null,
+      request text unique, guest text references users(id) on delete cascade,
+      guest_pub text unique, guest_name text,
+      check((guest is null and request is null and commitment is not null and guest_pub is null and guest_name is null)
+         or (guest is not null and guest<>owner and request is not null and commitment is null and guest_pub is not null and guest_name is not null))
+    );
+    create index if not exists offer_host on chat_offers(owner,until_ms);
+    create index if not exists offer_guest on chat_offers(guest,until_ms);
+    create index if not exists offer_expiry on chat_offers(until_ms);
+    create index if not exists offer_bot on chat_offers(bot);`);
+  function issue(owner, bot, label, commitment, ip) {
+    check(registered(owner, bot) && word(commitment));
+    limit("chat-create" + ip, 15);
+    limit("offers:" + bot, 8);
+    capacity(owner);
+    space();
+    check(
+      sql(
+        "select count(*) n from chat_offers where owner=? and until_ms>?",
+      ).get(owner, now()).n < 16,
+    );
+    const room = token(),
+      until = now() + day;
+    sql(
+      "insert into chat_offers(room,owner,bot,label,commitment,until_ms) values(?,?,?,?,?,?)",
+    ).run(room, owner, bot, name(label), commitment, until);
+    return { room, until };
+  }
+  function has(owner) {
+    return !!sql(`select 1 from chat_offers where owner=? and until_ms>?
+      union all select 1 from chat_offers where guest=? and until_ms>? limit 1`).get(
+      owner,
+      now(),
+      owner,
+      now(),
+    );
+  }
+  function pending(o, owner) {
+    // Only the applicant has a key. No placeholder key can be accepted as a pin.
+    const host = owner === o.owner;
+    return {
+      id: o.request,
+      room: o.room,
+      host,
+      preparing: true,
+      ...(host ? { peer: o.guest_pub } : { pub: o.guest_pub }),
+      name: host ? o.guest_name : o.label,
+      selfName: host ? o.label : o.guest_name,
+      origin: host ? "watch" : "offer",
+      local: host ? "offer" : "watch",
+      mode: -1,
+      closed: false,
+      changed: o.until_ms - day,
+      until: o.until_ms,
+    };
+  }
+  function addTo(s, invites, threads) {
+    const rows = sql(
+      `select * from chat_offers where (owner=? or guest=?) and until_ms>? order by until_ms desc`,
+    ).all(s.owner, s.owner, now());
+    const requests = [];
+    for (const o of rows) {
+      if (!registered(o.owner, o.bot)) continue;
+      if (!o.guest)
+        invites.push({
+          room: o.room,
+          label: o.label,
+          until: o.until_ms,
+          slots: 1,
+          offer: true,
+        });
+      else requests.push(pending(o, s.owner));
+    }
+    threads.unshift(...requests);
+  }
+  function handle(s, b, ip) {
+    if (s.parent) return;
+    const only = (...keys) =>
+      check(
+        Object.keys(b).every(
+          (k) => k === "login" || k === "op" || keys.includes(k),
+        ),
+      );
+    if (b.op === "withdraw") {
+      only("room");
+      check(
+        word(b.room) &&
+          sql(
+            "delete from chat_offers where room=? and owner=? and guest is null",
+          ).run(b.room, s.owner).changes === 1,
+      );
+      return {};
+    }
+    if (b.op === "offerPreview" || b.op === "apply") {
+      const preview = b.op === "offerPreview";
+      only("room", "ticket", ...(preview ? [] : ["pub", "name", "retain"]));
+      limit((preview ? "preview" : "chat-join") + ip, preview ? 80 : 32);
+      check(word(b.room) && word(b.ticket));
+      const o = sql(
+        "select * from chat_offers where room=? and guest is null and until_ms>?",
+      ).get(b.room, now());
+      check(
+        o &&
+          o.owner !== s.owner &&
+          o.commitment === hash("waa-offer:" + b.ticket) &&
+          registered(o.owner, o.bot),
+      );
+      if (preview) return { name: o.label, origin: "offer", until: o.until_ms };
+      check(b.retain === true);
+      const pub = key(b.pub),
+        label = name(b.name);
+      capacity(o.owner);
+      capacity(s.owner);
+      space();
+      check(
+        sql(
+          "select count(*) n from chat_offers where guest=? and until_ms>?",
+        ).get(s.owner, now()).n < 64,
+      );
+      const id = token();
+      check(
+        sql(`update chat_offers set guest=?,guest_pub=?,guest_name=?,request=?,commitment=null,until_ms=?
+        where room=? and guest is null and until_ms>?`).run(
+          s.owner,
+          pub,
+          label,
+          id,
+          now() + day,
+          o.room,
+          now(),
+        ).changes === 1,
+      );
+      return pending(
+        sql("select * from chat_offers where request=?").get(id),
+        s.owner,
+      );
+    }
+    if (!["read", "decline", "prepare"].includes(b.op)) return;
+    check(word(b.id));
+    const o = sql(
+      "select * from chat_offers where request=? and until_ms>?",
+    ).get(b.id, now());
+    if (!o) {
+      check(b.op !== "prepare");
+      return;
+    }
+    check(
+      (s.owner === o.owner || s.owner === o.guest) &&
+        registered(o.owner, o.bot),
+    );
+    if (b.op === "read") return { ...pending(o, s.owner), messages: [] };
+    if (b.op === "decline") {
+      sql("delete from chat_offers where request=?").run(o.request);
+      return {};
+    }
+    // Materialize exactly one ordinary, still-unapproved conversation. The
+    // two key bindings, original application deadline and room id are fixed.
+    only("id", "peer", "pub", "retain");
+    check(s.owner === o.owner && b.peer === o.guest_pub && b.retain === true);
+    const pub = key(b.pub);
+    check(pub !== o.guest_pub);
+    capacity(o.owner);
+    capacity(o.guest);
+    space();
+    check(sql("select count(*) n from chat_invites").get().n < 20000);
+    return batch(() => {
+      check(
+        sql("delete from chat_offers where request=? and until_ms>?").run(
+          o.request,
+          now(),
+        ).changes === 1,
+      );
+      sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
+        values(?,?,?,?,?,'offer',0,?,?)`).run(
+        o.room,
+        o.owner,
+        pub,
+        token(),
+        o.label,
+        now(),
+        now(),
+      );
+      sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed)
+        values(?,?,?,?,?,'watch',?,?)`).run(
+        o.request,
+        o.room,
+        o.guest,
+        o.guest_pub,
+        o.guest_name,
+        o.until_ms - day,
+        now(),
+      );
+      return visible(s, o.request);
+    });
+  }
+  function expire() {
+    sql("delete from chat_offers where until_ms<=?").run(now());
+  }
+  return { issue, has, addTo, handle, expire };
 }

@@ -14,6 +14,8 @@ import {
 } from "node:fs";
 import { isAbsolute, dirname, join } from "node:path";
 import {
+  createHash,
+  randomBytes,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
@@ -81,6 +83,83 @@ function publicPoint(privateKey) {
 }
 const word = (s) => typeof s === "string" && /^[\w-]{43}$/.test(s);
 
+function transport(origin, pub, signal, request) {
+  return async (op, data = {}) => {
+    signal.throwIfAborted();
+    if (request) return request({ pub, op, ...data });
+    const r = await fetch(origin + "/api/botlink", {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ pub, op, ...data }),
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(16000)]),
+    });
+    check(
+      r.ok && r.headers.get("content-type")?.startsWith("application/json"),
+    );
+    const chunks = [];
+    let n = 0;
+    for await (const bytes of r.body) {
+      n += bytes.length;
+      check(n <= 2048);
+      chunks.push(bytes);
+    }
+    return JSON.parse(Buffer.concat(chunks));
+  };
+}
+
+// No running job or remote proof handler can invoke this path. It issues
+// a single-use request link, not a session, identity key or permission.
+export async function invitation({
+  origin,
+  owner,
+  privateKey,
+  current,
+  request,
+}) {
+  check(
+    word(owner) &&
+      new URL(origin).origin === origin &&
+      (origin.startsWith("https://") ||
+        (request && origin.startsWith("http://localhost:"))),
+  );
+  const call = transport(
+    origin,
+    publicPoint(privateKey),
+    AbortSignal.timeout(25000),
+    request,
+  );
+  await current();
+  const { nonce } = await call("hello");
+  check(word(nonce));
+  const secret = randomBytes(32);
+  const sha = (v) => createHash("sha256").update(v).digest("base64url");
+  const commitment = sha("waa-offer:" + sha(secret));
+  const input = JSON.stringify([
+    "waa-phone-offer-v1",
+    origin,
+    owner,
+    nonce,
+    commitment,
+  ]);
+  await current();
+  const signature = sign("sha256", Buffer.from(input), {
+    key: privateKey,
+    dsaEncoding: "ieee-p1363",
+  }).toString("base64url");
+  const { room, until } = await call("offer", { nonce, commitment, signature });
+  check(
+    word(room) &&
+      Number.isSafeInteger(until) &&
+      until > Date.now() &&
+      until < Date.now() + 25 * 60 * 60000,
+  );
+  return {
+    link: origin + "/#ask1." + room + "." + secret.toString("base64url"),
+    until,
+  };
+}
 // A random challenge and a domain-separated request digest are the only
 // payload. In particular this is not a general signing oracle for CLI keys.
 export async function serve({
@@ -106,29 +185,7 @@ export async function serve({
       dsaEncoding: "ieee-p1363",
     }).toString("base64url");
   }
-  const call = async (op, data = {}) => {
-    signal.throwIfAborted();
-    if (request) return request({ pub, op, ...data });
-    const r = await fetch(origin + "/api/botlink", {
-      method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify({ pub, op, ...data }),
-      redirect: "error",
-      credentials: "omit",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(16000)]),
-    });
-    check(
-      r.ok && r.headers.get("content-type")?.startsWith("application/json"),
-    );
-    const chunks = [];
-    let n = 0;
-    for await (const bytes of r.body) {
-      n += bytes.length;
-      check(n <= 2048);
-      chunks.push(bytes);
-    }
-    return JSON.parse(Buffer.concat(chunks));
-  };
+  const call = transport(origin, pub, signal, request);
   let backoff = 1000;
   while (!signal.aborted) {
     try {
@@ -191,7 +248,8 @@ function readPrivate(path) {
 }
 async function main() {
   process.umask(0o077);
-  const [mode, path] = process.argv.slice(2);
+  const [mode, path, output] = process.argv.slice(2);
+  check(process.argv.length === (mode === "invite" ? 5 : 4));
   check(isAbsolute(path));
   const root = dirname(path),
     dir = statSync(root);
@@ -237,6 +295,28 @@ async function main() {
       pin.pub === publicPoint(privateKey),
   );
   if (mode === "check") return;
+  if (mode === "invite") {
+    check(isAbsolute(output));
+    const dir = statSync(dirname(output));
+    check(
+      dir.isDirectory() && dir.uid === process.getuid() && !(dir.mode & 0o077),
+    );
+    const fd = openSync(
+      output,
+      constants.O_EXCL |
+        constants.O_CREAT |
+        constants.O_WRONLY |
+        constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      const result = await invitation({ origin, owner, privateKey, current });
+      writeFileSync(fd, JSON.stringify(result) + "\n");
+    } finally {
+      closeSync(fd);
+    }
+    return;
+  }
   check(mode === "serve");
   const stop = new AbortController();
   for (const event of ["SIGINT", "SIGTERM"])

@@ -34,7 +34,8 @@ async function api(action, body = {}) {
     owner = login;
   const readOnly =
     ["me", "permissions", "bots", "contacts", "preview"].includes(action) ||
-    (action === "dialog" && ["read", "list", "preview"].includes(body.op));
+    (action === "dialog" &&
+      ["read", "list", "preview", "offerPreview"].includes(body.op));
   const r = await traffic(() => {
     if (started !== generation || owner !== login) throw Error();
     return fetch("/api/" + action, {
@@ -633,32 +634,44 @@ async function refresh() {
     $("start").disabled = true;
     try {
       if (!validInvite(fragment)) throw Error();
-      const preview = await api(cloudMode ? "dialog" : "preview", {
-        ...(cloudMode ? { op: "preview" } : {}),
-        room,
-        ticket: await ticketHash(secret),
-        pinned,
-        consent: memberLink,
-      });
+      const offered = offerFormat.test(target);
+      const preview = offered
+        ? await api("dialog", {
+            op: "offerPreview",
+            room,
+            ticket: await ticketHash(secret),
+          })
+        : await api(cloudMode ? "dialog" : "preview", {
+            ...(cloudMode ? { op: "preview" } : {}),
+            room,
+            ticket: await ticketHash(secret),
+            pinned,
+            consent: memberLink,
+          });
       if (!current()) return;
-      $("preview").textContent = cloudMode
+      $("preview").textContent = offered
         ? preview.name +
-          " さんからの招待です。" +
-          (preview.origin === "phone"
-            ? "招待時に Bot が接続を確認しました。"
-            : "表示名だけでは本人を確認できません。") +
-          "申請期限は" +
+          " からの招待です。申請は Bot の持ち主に届きます。" +
           formatChatDate(preview.until) +
-          "です。"
-        : me.name +
-          " でログイン中。" +
-          (preview.bot
-            ? "招待者（登録Bot・本人が操作）　"
-            : "招待者（自己申告）　") +
-          preview.name +
-          "　期限 " +
-          new Date(preview.end).toLocaleString("ja-JP") +
-          "。申請後に照合コードを確認してください。";
+          "まで有効です。"
+        : cloudMode
+          ? preview.name +
+            " さんからの招待です。" +
+            (preview.origin === "phone"
+              ? "招待時に Bot が接続を確認しました。"
+              : "表示名だけでは本人を確認できません。") +
+            "申請期限は" +
+            formatChatDate(preview.until) +
+            "です。"
+          : me.name +
+            " でログイン中。" +
+            (preview.bot
+              ? "招待者（登録Bot・本人が操作）　"
+              : "招待者（自己申告）　") +
+            preview.name +
+            "　期限 " +
+            new Date(preview.end).toLocaleString("ja-JP") +
+            "。申請後に照合コードを確認してください。";
       $("start").disabled = false;
     } catch (error) {
       if (!current()) return;
@@ -906,8 +919,9 @@ const plainStep = $("firstDeviceHint").textContent;
 function updatePhoneChoice() {
   const chosen = $("usePhone").checked;
   const linked = phone?.link;
-  $("phoneFirst").hidden = !phone || !!linked || !!memberLink;
-  $("phoneChoice").hidden = !chosen && (!linked || memberLink);
+  const nameOnly = !!memberLink || offerFormat.test(fragment);
+  $("phoneFirst").hidden = !phone || !!linked || nameOnly;
+  $("phoneChoice").hidden = nameOnly || (!chosen && !linked);
   $("phoneAs").textContent =
     chosen && (!linked || linked !== selectedPhone)
       ? "Bot の接続が終了しました"
@@ -953,6 +967,12 @@ function updatePhone(next) {
   phone = next;
   phoneSequence++;
   $("phonePanel").hidden = $("phoneShortcut").hidden = !phone;
+  $("offerHint").hidden = !phone?.allowOffers;
+  $("offerHint").textContent = !phone?.allowOffers
+    ? ""
+    : phone.bot
+      ? "この Bot は未接続でも招待リンクを発行できます。申請は「会話」に届き、承認はあなたが行います。発行を止めるには「設定」で登録を解除してください。"
+      : "登録すると、この Bot はあなたが Watch を閉じていても招待リンクを発行できます。申請の承認や本文の読み書きはできません。";
   if (prior?.ref !== phone?.ref || !phone)
     toggleManual(!phone || !$("guideBack").hidden);
   if (prior?.link !== phone?.link || !phone) $("phoneNotice").textContent = "";
@@ -984,7 +1004,7 @@ function updatePhone(next) {
         minute: "2-digit",
         hour12: false,
       }) +
-      " まで招待や参加に使えます。Bot が確認するのは接続だけです。本文は届かず、自動返信もしません。"
+      " まで、この Bot の名前で招待や参加ができます。Bot に本文は届かず、自動返信もしません。"
     : phone.elsewhere
       ? "下の「接続と許可」で前の接続を終了できます。"
       : !phone.online
@@ -996,7 +1016,8 @@ function updatePhone(next) {
     ? "パスキーでつなぐ"
     : "パスキーで登録してつなぐ";
   $("phoneControls").hidden = !phone.link;
-  $("phoneUse").hidden = !!session || !!memberLink;
+  $("phoneUse").hidden =
+    !!session || !!memberLink || offerFormat.test(fragment);
   $("phoneUse").textContent = joining
     ? "この Bot で参加手続きへ"
     : "この Bot で招待を作る";
@@ -1066,7 +1087,8 @@ $("phoneCheck").onclick = run(async () => {
   }
 });
 $("phoneUse").onclick = () => {
-  if (session || !phone?.link || memberLink) return;
+  if (session || !phone?.link || memberLink || offerFormat.test(fragment))
+    return;
   choosePhone(true);
   navigate("setup");
   scrollTo(0, 0);
@@ -1138,7 +1160,13 @@ async function showBots() {
     const row = document.createElement("div");
     row.textContent = b.name + " · " + b.id.slice(0, 10) + " ";
     button(row, "登録を解除", async () => {
-      if (confirm("接続中のBotも切断しますか？")) {
+      if (
+        confirm(
+          phone?.bot === b.id && phone.allowOffers
+            ? "この Bot の登録を解除しますか？ 接続が切れ、Bot が発行した未使用の招待と照合コードの準備前の申請は失効します。"
+            : "接続中のBotも切断しますか？",
+        )
+      ) {
         if (phone?.bot === b.id) return phoneAuth("unphone");
         await api("unpair", { bot: b.id });
         await showBots();
@@ -1159,6 +1187,9 @@ $("cancelpair").onclick = run(async () => {
   $("code").textContent = "";
 });
 $("reloadBots").onclick = run(showBots);
+const offerFormat = /^ask1\.[\w-]{43}\.[\w-]{43}$/;
+const cloudInvite = (value) =>
+  chatFormat.test(value) || offerFormat.test(value);
 let fragment = location.hash.slice(1);
 history.replaceState(null, "", "/");
 if (["first", "first-pickle"].includes(fragment)) {
@@ -1772,7 +1803,7 @@ $("inspect").onclick = run(async () => {
 });
 const inviteFormat = /^[\w-]{43}\.[\w-]{43}\.B[\w-]{86}(?:\.member)?$/;
 function validInvite(value) {
-  return inviteFormat.test(value) || chatFormat.test(value);
+  return inviteFormat.test(value) || cloudInvite(value);
 }
 function setChatMode(enabled) {
   cloudMode = enabled;
@@ -1782,7 +1813,9 @@ function setChatMode(enabled) {
   $("cloudLead").hidden = !enabled;
   $("cloudSettings").hidden = !enabled || joining;
   $("cloudReason").textContent = joining
-    ? "クラウド会話への招待です。承認後はいつでも返信できます。"
+    ? offerFormat.test(fragment)
+      ? "相手に見せる名前を選んで申請してください。Bot に本文は届きません。"
+      : "承認されると、このブラウザで会話を開けます。"
     : "お互いの都合のいいときに返信できます。";
   $("liveLead").hidden = enabled;
   $("advanced").hidden = enabled;
@@ -1807,10 +1840,10 @@ $("openLive").onclick = () => {
 };
 function configureInvite() {
   memberLink = joining && fragment.endsWith(".member");
-  if (memberLink) choosePhone(false);
+  if (memberLink || offerFormat.test(fragment)) choosePhone(false);
   $("required").hidden = !memberLink;
   $("cancelInvite").hidden = !joining;
-  setChatMode(!joining || chatFormat.test(fragment));
+  setChatMode(!joining || cloudInvite(fragment));
   $("setupTitle").textContent = joining ? "招待に参加" : "相手を招待";
   if (joining) {
     $("options").hidden = true;
@@ -1925,8 +1958,7 @@ $("start").onclick = run(async () => {
   if (
     !login ||
     session ||
-    (joining &&
-      (!validInvite(fragment) || cloudMode !== chatFormat.test(fragment)))
+    (joining && (!validInvite(fragment) || cloudMode !== cloudInvite(fragment)))
   )
     return;
   if (!$("nicknameField").hidden && !validName($("nickname"))) return;
@@ -1945,6 +1977,7 @@ $("start").onclick = run(async () => {
       asBot &&
       (!link ||
         link !== selectedPhone ||
+        offerFormat.test(fragment) ||
         memberLink ||
         (!joining && $("destination").value))
     ) {
@@ -2803,6 +2836,7 @@ function createChatView() {
   const inView = (v) =>
     !!v && v === view && v.login === login && panel === "chat";
   const sources = {
+    offer: "Bot が招待し、持ち主が対応",
     phone: "開始時に Bot が本人の接続を確認",
     bot: "登録 Bot で開始",
     cli: "CLI で開始",
@@ -2833,6 +2867,7 @@ function createChatView() {
       $("chatActions").hidden =
         true;
     $("compared").checked = false;
+    $("prepareChat").disabled = $("declineChat").disabled = false;
     $("bothWays").disabled = $("oneWay").disabled = true;
     for (const id of [
       "chatName",
@@ -2889,6 +2924,9 @@ function createChatView() {
     if (view?.id) void refreshThread(view);
     if (hasChats || view?.room) void refreshIndex();
   }
+  function sourceFor(t) {
+    return t.local === "offer" ? "自分の Bot から招待" : sources[t.origin];
+  }
   function rowTitle(t) {
     return t.closed
       ? "終了"
@@ -2909,11 +2947,7 @@ function createChatView() {
     row.className = "cloudRow";
     const name = element(row, "span");
     element(name, "b", t.name);
-    element(
-      name,
-      "small",
-      sources[t.origin] + " · " + formatChatDate(t.changed),
-    );
+    element(name, "small", sourceFor(t) + " · " + formatChatDate(t.changed));
     const badge = element(row, "span", rowTitle(t));
     badge.className = "chatBadge";
     if (!t.closed && (t.unread || (t.host && t.mode === -1)))
@@ -2923,13 +2957,32 @@ function createChatView() {
     const row = element(container, "div");
     row.className = "cloudRow";
     const name = element(row, "span");
-    element(name, "b", "招待中 · あと" + invite.slots + "人");
+    element(
+      name,
+      "b",
+      invite.offer
+        ? "Bot からの招待 · " + invite.room.slice(0, 6)
+        : "招待中 · あと" + invite.slots + "人",
+    );
     element(
       name,
       "small",
       invite.label + " · " + formatChatDate(invite.until) + "まで",
     );
     const controls = element(row, "div");
+    if (invite.offer) {
+      button(controls, "取り消す", async () => {
+        if (
+          !confirm(
+            "「" + invite.room.slice(0, 6) + "」の招待を取り消しますか？",
+          )
+        )
+          return;
+        await request("withdraw", { room: invite.room });
+        await refreshIndex();
+      }).className = "quiet";
+      return;
+    }
     button(controls, "新しいリンク", async () => {
       if (!confirm("今のリンクを無効にし、同じ期限で作り直しますか？")) return;
       const secret = chatToken(),
@@ -3099,10 +3152,13 @@ function createChatView() {
       retain: true,
       ...(phoneRef ? { phone: phoneRef } : { name }),
     };
+    const offered = guest && offerFormat.test(prior);
     let result;
     try {
       result = guest
-        ? await request("join", { ...data, room, pinned })
+        ? offered
+          ? await request("apply", { ...data, room })
+          : await request("join", { ...data, room, pinned })
         : await request("create", { ...data, max });
     } catch (e) {
       if (!active()) return;
@@ -3134,7 +3190,9 @@ function createChatView() {
     configureInvite();
     if (guest) {
       if (
-        pinned !== result.peer ||
+        (offered
+          ? !result.preparing || result.peer !== undefined
+          : pinned !== result.peer) ||
         result.pub !== pub ||
         result.room !== room ||
         result.host
@@ -3152,6 +3210,48 @@ function createChatView() {
     status("会話を開いています…");
     await refreshThread(v);
   }
+  $("prepareChat").onclick = run(async () => {
+    const v = view;
+    if (!inView(v) || !canPaint() || v.saving || !v.t?.host || !v.t.preparing)
+      return;
+    v.saving = true;
+    v.preparing = true;
+    v.prepareWarning = "";
+    v.serial++;
+    v.busy = false;
+    const { id, peer, room } = v.t;
+    $("prepareChat").disabled = true;
+    $("declineChat").disabled = true;
+    try {
+      const pub = await prepareDialog(scope);
+      if (!inView(v) || !canPaint()) return;
+      const ready = await request("prepare", { id, peer, pub, retain: true });
+      if (!inView(v)) return;
+      if (
+        ready.id !== id ||
+        ready.peer !== peer ||
+        ready.pub !== pub ||
+        ready.room !== room ||
+        !ready.host ||
+        ready.mode !== -1 ||
+        ready.preparing
+      )
+        throw Error();
+      v.t = ready;
+      status();
+    } catch {
+      if (inView(v))
+        v.prepareWarning =
+          "照合コードを表示できませんでした。通信とブラウザの保存設定を確認して、もう一度お試しください。";
+    } finally {
+      v.preparing = false;
+      v.saving = false;
+      if (inView(v)) {
+        $("prepareChat").disabled = $("declineChat").disabled = false;
+        await refreshThread(v);
+      }
+    }
+  });
   async function decide(op, write) {
     const v = view;
     if (!inView(v) || !v.id || v.saving) return;
@@ -3359,11 +3459,11 @@ function createChatView() {
     $("chatName").textContent = t.name;
     $("chatState").textContent = rowTitle({ ...t, unread: false });
     $("chatSource").textContent =
-      sources[t.origin] +
+      sourceFor(t) +
       (t.closed
         ? " · 履歴のみ"
         : waiting
-          ? " · 申請期限 " + formatChatDate(t.until)
+          ? " · 承認期限 " + formatChatDate(t.until)
           : " · 本文の保存期限なし") +
       (t.local === "phone" ? " · 送信は本人が操作" : "");
     $("chatApproval").hidden = !waiting;
@@ -3375,9 +3475,22 @@ function createChatView() {
     if ($("chatDirect").hidden) v.direct?.close();
     if (waiting) {
       $("comparison").textContent = v.link?.code ?? "";
-      $("compareHint").textContent = t.host
-        ? "別の連絡手段で相手とコードを確認してください。"
-        : "招待した人にこのコードを伝えてください。承認されるとここに会話が届きます。";
+      $("comparison").hidden = !!t.preparing;
+      $("approvalTitle").textContent = t.preparing
+        ? t.host
+          ? "Bot からの招待に申請が届きました"
+          : "参加を申請しました"
+        : "会話の照合コード";
+      $("prepareChat").hidden = !t.preparing || !t.host;
+      $("compareHint").textContent = t.preparing
+        ? t.host
+          ? "会話に使うブラウザで照合コードを表示してください。会話の鍵はこのブラウザに残ります。承認はコードを確認したあとです。"
+          : "相手が準備すると、ここに照合コードが表示されます。あとで同じブラウザの「会話」から確認できます。"
+        : !v.link
+          ? "会話の鍵を保存したブラウザで開いてください。"
+          : t.host
+            ? "別の連絡手段で相手とコードを確認してください。"
+            : "招待した人にこのコードを伝えてください。承認されるとここに会話が届きます。";
       $("chatDecisions").hidden = !t.host || !v.link;
       $("declineChat").textContent = t.host ? "申請を断る" : "申請を取り消す";
     }
@@ -3409,7 +3522,7 @@ function createChatView() {
     }
   }
   async function refreshThread(v, older = false) {
-    if (!inView(v) || v.busy || !canPaint()) return;
+    if (!inView(v) || v.busy || v.preparing || !canPaint()) return;
     v.busy = true;
     const serial = (v.serial = (v.serial || 0) + 1);
     const active = () => inView(v) && v.serial === serial && canPaint();
@@ -3424,10 +3537,24 @@ function createChatView() {
       const prev = v.t || v.expected;
       if (
         t.id !== v.id ||
-        (prev && ["peer", "room", "host", "pub"].some((k) => t[k] !== prev[k]))
+        (prev &&
+          (["room", "host", "local", "origin"].some((k) => t[k] !== prev[k]) ||
+            (t.preparing && !prev.preparing) ||
+            ["pub", "peer"].some(
+              (k) =>
+                t[k] !== prev[k] &&
+                !(prev.preparing && !t.preparing && prev[k] === undefined),
+            )))
       )
         throw Error();
       v.t = t;
+      if (t.preparing) {
+        if (v.link || t.mode !== -1 || t.closed || t.messages.length)
+          throw Error();
+        status(v.prepareWarning);
+        paint(v, false);
+        return;
+      }
       if (!v.link) {
         try {
           v.link = await openDialog(scope, t);

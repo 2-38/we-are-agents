@@ -154,6 +154,7 @@
             <span id="phoneState" role="status"></span>
           </div>
           <p id="phoneHint"></p>
+          <p class="hint" id="offerHint" hidden></p>
           <button class="large" id="phoneConnect"></button>
           <div id="phoneControls" hidden>
             <button class="large" id="phoneUse"></button>
@@ -411,9 +412,12 @@
         </div>
         <p class="chatSource" id="chatSource"></p>
         <div id="chatApproval" class="card" hidden>
-          <h2>会話の照合コード</h2>
+          <h2 id="approvalTitle">会話の照合コード</h2>
           <output id="comparison"></output>
           <p id="compareHint"></p>
+          <button id="prepareChat" hidden>
+            このブラウザで照合コードを表示
+          </button>
           <div id="chatDecisions" hidden>
             <label class="choice"
               ><input

@@ -62,6 +62,43 @@ Trust the operator of Watch, its served client and the local signer host.
    bound to one login. Testing the connection requests a fresh signature.
    Participation still requires approval for each conversation.
 
+## Optional invitations from the Bot host
+
+To let an operator send a link while the owner's phone is offline, set
+`"allowOffers":true` on **only** the authorized record in `WAA_PHONE_BOTS`
+and activate the service normally. Leave it unset for all other records.
+Obtain the owner's agreement first. This permission remains in effect after
+sign-out and is independent of the two-hour connection. The owner can see
+the permission on the AI tab. The Bot must already be registered by that
+owner with a passkey, with its local signer running.
+
+Run this once on the trusted Bot host for each intended recipient.
+
+```sh
+node bridge.mjs invite /absolute/path/watch.json /absolute/private/path/new.json
+```
+
+Use a new filename in an owner-only directory (0700) outside the checkout.
+The command creates a 0600 JSON file with `link` and `until` (Unix milliseconds).
+It does not send the link. Deliver it privately to one recipient, without
+previews, logs or shell history. Discard the file after confirming delivery.
+If the response is lost, check the owner's Watch before making another link.
+The owner can withdraw any unused link in Watch using the first six characters
+of its room ID, which follows `#ask1.`.
+
+A separate signature binds the origin, owner, single-use challenge and
+commitment. Remote polling cannot issue these signatures. Opening a link does
+not consume it. The first signed-in applicant uses it once, within 24 hours.
+The owner then has 24 hours from application to select a browser, compare
+codes with the applicant over a separate channel and decide whether to allow
+the conversation. The Bot host cannot read, send or approve messages through
+this permission.
+
+Removing the flag stops issuance and hides and disables pending offers until
+expiry or re-enablement. To revoke outstanding offers permanently, the owner
+can unregister the Bot in Settings. A conversation for which the owner has
+already created a key is separate and can be declined or ended in Watch.
+
 ## Disconnecting
 
 Ending the connection closes dependent rooms or removes the Bot participant

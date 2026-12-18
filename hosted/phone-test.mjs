@@ -1,8 +1,17 @@
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { dialogStore } from "./contacts.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+  chmodSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -14,8 +23,12 @@ import {
 } from "node:crypto";
 import { chromium } from "playwright";
 import { register, authenticator } from "./account-test.mjs";
-import { identity } from "./channel.js";
-import { localBot, serve } from "../integrations/watch-bot/bridge.mjs";
+import { identity, ticketHash } from "./channel.js";
+import {
+  invitation,
+  localBot,
+  serve,
+} from "../integrations/watch-bot/bridge.mjs";
 
 const origin = "http://localhost:18476";
 const word = () => randomBytes(32).toString("base64url");
@@ -83,14 +96,103 @@ test("the pinned local check only reads the nominated, active Bot", async (t) =>
   assert.throws(() => localBot({ cli, id, name }));
 });
 
-test(
-  "mobile Watch registers and verifies the owner's live Bot, with no handoff secret",
-  { timeout: 75000 },
-  async (t) => {
-    const { privateKey, id, config } = fixture();
-    // Reserve a random account ID for the first synthetic registration.
-    // This preload exists only in this isolated, in-memory test child.
-    const preload = `
+test("the invite command writes only a new private JSON file and never prints the link", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/watch-command-");
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const cli = dir + "/fake",
+    config = dir + "/watch.json",
+    out = dir + "/private.json";
+  const id = randomUUID(),
+    name = "fixture",
+    site = "https://watch.invalid";
+  const bots = [{ id, name, paused: false }];
+  writeFileSync(
+    cli,
+    "#!/bin/sh\necho '" +
+      JSON.stringify({ ok: true, result: { bots } }) +
+      "'\n",
+    { mode: 0o700 },
+  );
+  writeFileSync(
+    config,
+    JSON.stringify({ cli, id, name, origin: site, owner: word() }),
+    { mode: 0o600 },
+  );
+  // The subprocess uses its real file and fetch paths. Only the two HTTPS
+  // responses have been replaced, without opening a network connection.
+  const mock = `
+    import { randomBytes } from "node:crypto";
+    const token = () => randomBytes(32).toString("base64url");
+    const nonce = token();
+    globalThis.fetch = async (url, options) => {
+      const body = JSON.parse(options.body);
+      if (url !== "https://watch.invalid/api/botlink" || options.redirect !== "error" ||
+          options.credentials !== "omit" || options.headers.Origin !== "https://watch.invalid")
+        throw Error();
+      if (body.op === "hello") return Response.json({nonce});
+      if (body.op !== "offer" || body.nonce !== nonce || body.commitment?.length !== 43 ||
+          body.signature?.length !== 86) throw Error();
+      return Response.json({room:token(),until:Date.now()+86400000});
+    };
+  `;
+  async function run(mode, ...args) {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(mock),
+        "../integrations/watch-bot/bridge.mjs",
+        mode,
+        config,
+        ...args,
+      ],
+      { env: {}, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = 0,
+      stderr = "";
+    child.stdout.on("data", (s) => {
+      stdout += s.length;
+    });
+    child.stderr.on("data", (s) => {
+      stderr += s.toString();
+    });
+    const [code] = await once(child, "close");
+    assert.equal(stdout, 0);
+    assert.ok(
+      code === 0
+        ? !stderr
+        : stderr.trim() ===
+            "Check the local Bot, Watch origin and private configuration.",
+    );
+    return code;
+  }
+  assert.equal(await run("init"), 0);
+  assert.equal(await run("invite", out), 0);
+  assert.equal(statSync(out).mode & 0o777, 0o600);
+  const text = readFileSync(out, "utf8");
+  let issued;
+  try {
+    issued = JSON.parse(text);
+  } catch {
+    throw Error("invalid private output");
+  }
+  assert.ok(
+    /^https:\/\/watch\.invalid\/#ask1\.[\w-]{43}\.[\w-]{43}$/.test(issued.link),
+  );
+  assert.ok(Number.isSafeInteger(issued.until) && issued.until > Date.now());
+  assert.equal(await run("invite", out), 1);
+  assert.ok(readFileSync(out, "utf8") === text);
+  assert.equal(await run("invite", "relative.json"), 1);
+  chmodSync(dir, 0o755);
+  assert.equal(await run("invite", dir + "/public.json"), 1);
+});
+
+async function setupWatch(t, allowOffers = false) {
+  const { privateKey, id, config } = fixture();
+  if (allowOffers) config.allowOffers = true;
+  // Reserve a random account ID for the first synthetic registration.
+  // This preload exists only in this isolated, in-memory test child.
+  const preload = `
     import crypto from "node:crypto";
     import { syncBuiltinESMExports } from "node:module";
     const original=crypto.randomBytes;
@@ -107,59 +209,97 @@ test(
     Date.now=()=>clock()+offset;
     process.on("message",ms=>{offset+=ms;process.send(true)});
   `;
-    const dir = mkdtempSync(tmpdir() + "/watch-proofs-");
-    t.after(() => rmSync(dir, { force: true, recursive: true }));
-    const drain = dir + "/drain";
-    const server = spawn(
-      process.execPath,
-      [
-        "--import",
-        "data:text/javascript," + encodeURIComponent(preload),
-        "server.mjs",
-      ],
-      {
-        env: {
-          WAA_TEST: "1",
-          WAA_DRAIN_FILE: drain,
-          WAA_PHONE_BOTS: JSON.stringify([config]),
-        },
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
+  const dir = mkdtempSync(tmpdir() + "/watch-proofs-");
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const drain = dir + "/drain";
+  const server = spawn(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(preload),
+      "server.mjs",
+    ],
+    {
+      env: {
+        WAA_TEST: "1",
+        WAA_DRAIN_FILE: drain,
+        WAA_PHONE_BOTS: JSON.stringify([config]),
       },
-    );
-    t.after(() => server.kill());
-    const advance = async (ms) => {
-      server.send(ms);
-      await once(server, "message");
-    };
-    for (let i = 0; i < 100; i++) {
-      if (server.exitCode !== null) throw Error("isolated server unavailable");
-      if (await fetch(origin).catch(() => null)) break;
-      await delay(70);
-    }
-    const browser = await chromium.launch({
-      executablePath: process.env.CHROME,
-    });
-    t.after(() => browser.close());
-    const mobile = {
-      viewport: { width: 375, height: 760 },
-      isMobile: true,
-      hasTouch: true,
-    };
-    const a = await browser.newPage(mobile),
-      b = await browser.newPage(mobile),
-      second = await browser.newPage(),
-      anon = await browser.newPage();
-    const errors = [];
-    for (const p of [a, b, second, anon]) {
-      p.setDefaultTimeout(7500);
-      p.on("pageerror", (err) => errors.push(err.name));
-    }
-    await a.goto(origin + "/#devices");
-    const auth = await register(a);
-    await a.waitForSelector("#phonePanel");
-    const me = await ok(a, "me"),
-      login = me.login,
-      ref = me.phone.ref;
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    },
+  );
+  t.after(() => server.kill());
+  const advance = async (ms) => {
+    server.send(ms);
+    await once(server, "message");
+  };
+  for (let i = 0; i < 100; i++) {
+    if (server.exitCode !== null) throw Error("isolated server unavailable");
+    if (await fetch(origin).catch(() => null)) break;
+    await delay(70);
+  }
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME,
+  });
+  t.after(() => browser.close());
+  const mobile = {
+    viewport: { width: 375, height: 760 },
+    isMobile: true,
+    hasTouch: true,
+  };
+  const a = await browser.newPage(mobile),
+    b = await browser.newPage(mobile),
+    second = await browser.newPage(),
+    anon = await browser.newPage();
+  const errors = [];
+  for (const p of [a, b, second, anon]) {
+    p.setDefaultTimeout(7500);
+    p.on("pageerror", (err) => errors.push(err.name));
+  }
+  await a.goto(origin + "/#devices");
+  const auth = await register(a);
+  await a.waitForSelector("#phonePanel");
+  const me = await ok(a, "me"),
+    login = me.login,
+    ref = me.phone.ref;
+  return {
+    privateKey,
+    config,
+    advance,
+    drain,
+    browser,
+    a,
+    b,
+    second,
+    anon,
+    errors,
+    auth,
+    me,
+    login,
+    ref,
+  };
+}
+
+test(
+  "mobile Watch registers and verifies the owner's live Bot, with no handoff secret",
+  { timeout: 75000 },
+  async (t) => {
+    const {
+      privateKey,
+      config,
+      advance,
+      drain,
+      browser,
+      a,
+      b,
+      second,
+      anon,
+      errors,
+      auth,
+      me,
+      login,
+      ref,
+    } = await setupWatch(t);
     assert.equal(me.phone.name, config.name);
     assert.equal(me.phone.online, false);
     assert.ok(await a.isDisabled("#phoneConnect"));
@@ -253,6 +393,16 @@ test(
     const phone = (await ok(a, "me")).phone;
     const linked = phone.link;
     assert.ok(linked && phone.bot);
+    assert.equal(phone.allowOffers, undefined);
+    await assert.rejects(
+      invitation({
+        origin,
+        owner: config.owner,
+        privateKey,
+        current: async () => {},
+        request: (data) => ok(anon, "botlink", data),
+      }),
+    );
     assert.equal((await ok(a, "bots")).length, 1);
     assert.ok(
       await a.evaluate(
@@ -435,3 +585,421 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test(
+  "a local Bot invitation accepts one application without a host session or chat authority",
+  { timeout: 85000 },
+  async (t) => {
+    const { privateKey, config, a, b, second, anon, errors, login } =
+      await setupWatch(t, true);
+    const ctl = new AbortController();
+    let snapshots = 0;
+    const current = async () => {
+      snapshots++;
+    };
+    const worker = serve({ origin, privateKey, current, signal: ctl.signal });
+    t.after(async () => {
+      ctl.abort();
+      await worker;
+    });
+    for (let i = 0; i < 100 && !(await ok(a, "me")).phone.online; i++)
+      await delay(40);
+    const act = (extra = {}) =>
+      invitation({
+        origin,
+        privateKey,
+        current,
+        owner: config.owner,
+        request: (data) => ok(anon, "botlink", data),
+        ...extra,
+      });
+    await assert.rejects(act()); // not registered
+    await a.click("#reloadPermissions");
+    await a.click("#phoneConnect");
+    await a.waitForSelector("#phoneControls");
+    a.once("dialog", (d) => d.accept());
+    await a.click("#phoneStop");
+    await a.waitForSelector("#phoneConnect:enabled");
+    assert.ok(!(await ok(a, "me")).phone.link);
+    await assert.rejects(act({ owner: word() }));
+    await assert.rejects(
+      act({
+        current: async () => {
+          throw Error();
+        },
+      }),
+    );
+    for (const transform of [
+      (data) => ({ ...data, commitment: word() }),
+      (data) => ({ ...data, op: "listen" }),
+      (data) => ({ ...data, write: true }),
+    ])
+      await assert.rejects(
+        act({
+          request: (data) =>
+            ok(anon, "botlink", data.op === "offer" ? transform(data) : data),
+        }),
+      );
+    // No host page or user-bound Bot session is active.
+    await a.goto("about:blank");
+    let used;
+    async function issue() {
+      const link = await act({
+        request: async (data) => {
+          if (data.op === "offer") used = data;
+          return ok(anon, "botlink", data);
+        },
+      });
+      const [mode, room, secret] = new URL(link.link).hash.slice(1).split(".");
+      assert.ok(mode === "ask1" && new URL(link.link).origin === origin);
+      const ticket = await ticketHash(secret);
+      assert.ok(
+        !JSON.stringify(used).includes(secret) &&
+          !JSON.stringify(used).includes(ticket),
+      );
+      assert.equal(used.commitment, hash("waa-offer:" + ticket));
+      return { ...link, room, ticket };
+    }
+    const first = await issue();
+    await deny(anon, "botlink", used);
+    const secondLink = await issue();
+    const cancel = await issue();
+    const orphan = await issue();
+    const captured = await ok(a, "dialog", { op: "list", login });
+    assert.equal(captured.invites.length, 4);
+    assert.ok(!JSON.stringify(captured).includes(first.ticket));
+    assert.ok(
+      captured.invites.every((i) => i.offer && i.slots === 1 && !i.pub),
+    );
+    const preview = ({ room, ticket }) => ({
+      room,
+      ticket,
+      op: "offerPreview",
+    });
+    await deny(anon, "dialog", preview(first));
+    await deny(a, "dialog", { ...preview(first), login });
+    await deny(a, "dialog", {
+      op: "renew",
+      room: first.room,
+      login,
+      ticket: word(),
+    });
+    await deny(a, "dialog", {
+      op: "preview",
+      room: first.room,
+      ticket: first.ticket,
+      login,
+    });
+    const open = async (p, link) => {
+      try {
+        await p.goto(link.link);
+      } catch {
+        throw Error("open fixture");
+      }
+      assert.ok(
+        p.url() === origin + "/" ||
+          (await p.waitForFunction(() => !location.hash)),
+      );
+    };
+    await open(b, first);
+    await register(b, false, "申請者");
+    const bLogin = (await ok(b, "me")).login;
+    await b.waitForSelector("#start:enabled");
+    assert.ok((await b.innerText("#preview")).includes(config.name));
+    assert.ok(await b.isHidden("#phoneChoice"));
+    await deny(b, "dialog", {
+      ...preview(first),
+      ticket: secondLink.ticket,
+      login: bLogin,
+    });
+    await deny(b, "dialog", {
+      op: "withdraw",
+      room: cancel.room,
+      login: bLogin,
+    });
+    await b.click("#useDisplay");
+    await b.click("#start");
+    await b.waitForSelector("#chatApproval");
+    assert.ok(await b.isHidden("#comparison"));
+    assert.ok(await b.isHidden("#prepareChat"));
+    assert.ok(await b.isHidden("#chatDecisions"));
+    assert.ok((await b.innerText("#approvalTitle")).includes("申請しました"));
+    assert.ok(
+      (await b.innerText("#chatSource")).includes("Bot が招待し、持ち主が対応"),
+    );
+    const guestReq = (await ok(b, "dialog", { op: "list", login: bLogin }))
+      .threads[0];
+    assert.ok(guestReq.preparing && !guestReq.peer);
+    const { id, pub } = guestReq;
+    await deny(b, "dialog", { ...preview(first), login: bLogin });
+    await deny(b, "dialog", {
+      ...preview(first),
+      op: "apply",
+      login: bLogin,
+      pub: (await identity()).pub,
+      retain: true,
+      name: "duplicate",
+    });
+    await deny(a, "dialog", { op: "withdraw", login, room: first.room });
+    for (const [p, s] of [
+      [a, login],
+      [b, bLogin],
+    ]) {
+      await deny(p, "dialog", {
+        op: "allow",
+        id,
+        login: s,
+        peer: pub,
+        write: true,
+      });
+      await deny(p, "dialog", {
+        op: "send",
+        id,
+        login: s,
+        kind: "text",
+        via: "watch",
+        box: word(),
+        mid: word(),
+      });
+    }
+    const prepare = {
+      op: "prepare",
+      id,
+      retain: true,
+      pub: (await identity()).pub,
+      peer: pub,
+    };
+    await deny(b, "dialog", { ...prepare, login: bLogin });
+    await deny(a, "dialog", { ...prepare, login, peer: word() });
+    await deny(a, "dialog", { ...prepare, login, pub });
+    await deny(a, "dialog", { ...prepare, login, write: true });
+    await b.goto("about:blank");
+    await open(second, secondLink);
+    await register(second, false, "別の申請者");
+    await second.waitForSelector("#start:enabled");
+    await second.click("#useDisplay");
+    await second.click("#start");
+    await second.waitForSelector("#chatApproval");
+    const other = (await ok(second, "me")).login;
+    await deny(second, "dialog", { op: "read", login: other, id });
+    await deny(second, "dialog", { op: "decline", login: other, id });
+    await deny(second, "dialog", { ...prepare, login: other });
+    await ok(a, "dialog", { op: "withdraw", login, room: cancel.room });
+    await deny(b, "dialog", { ...preview(cancel), login: bLogin });
+    await a.bringToFront();
+    await a.goto(origin);
+    await a.waitForSelector("#cloudIndex button.cloudRow");
+    assert.equal(await a.locator("#cloudIndex button.cloudRow").count(), 2);
+    await a
+      .locator("#cloudIndex button.cloudRow")
+      .filter({ has: a.getByText("申請者", { exact: true }) })
+      .click();
+    await a.waitForSelector("#prepareChat");
+    assert.ok(
+      (await a.innerText("#chatSource")).includes("自分の Bot から招待"),
+    );
+    assert.ok((await a.innerText("#chatSource")).includes("承認期限"));
+    assert.ok(await a.isHidden("#chatDecisions"));
+    // A failed preparation must remain retryable. Index polling should not
+    // erase the explanation, issue a new invitation or approve the applicant.
+    const onceFailed = (route) => {
+      if (route.request().postDataJSON()?.op !== "prepare")
+        return route.continue();
+      return route.fulfill({ status: 400, json: {} });
+    };
+    await a.route("**/api/dialog", onceFailed);
+    await a.click("#prepareChat");
+    await a
+      .locator("#chatStatus")
+      .filter({ hasText: "照合コードを表示できませんでした" })
+      .waitFor();
+    await a.unroute("**/api/dialog", onceFailed);
+    assert.ok((await ok(a, "dialog", { op: "read", id, login })).preparing);
+    await a.click("#prepareChat");
+    await a.waitForSelector("#comparison:not(:empty)");
+    assert.ok(await a.isDisabled("#bothWays"));
+    assert.ok(await a.isHidden("#prepareChat"));
+    assert.equal((await ok(a, "dialog", { op: "read", id, login })).mode, -1);
+    await deny(a, "dialog", { ...prepare, login });
+    await b.goto(origin);
+    await b.click("#cloudIndex button.cloudRow");
+    await b.waitForSelector("#comparison:not(:empty)");
+    assert.ok(
+      (await a.textContent("#comparison")) ===
+        (await b.textContent("#comparison")),
+    );
+    await a.check("#compared");
+    await a.click("#bothWays");
+    await a.waitForSelector("#chatComposer textarea");
+    await a.fill("#chatComposer textarea", "会話を始めます");
+    await a.click("#chatComposer button");
+    await b.bringToFront();
+    await b.waitForSelector("#chatLog .message p");
+    assert.ok((await b.innerText("#chatLog")).includes("会話を始めます"));
+    await b.fill("#chatComposer textarea", "返信です");
+    await b.click("#chatComposer button");
+    await b.getByText("返信です", { exact: true }).waitFor();
+    await a.bringToFront();
+    await a.reload();
+    await a
+      .locator("#cloudIndex button.cloudRow")
+      .filter({ has: a.getByText("申請者", { exact: true }) })
+      .click();
+    await a.getByText("返信です", { exact: true }).waitFor();
+    await a.reload();
+    assert.equal(
+      (await ok(second, "dialog", { op: "list", login: other })).threads[0]
+        .preparing,
+      true,
+    );
+    assert.ok(!(await ok(a, "permissions")).connections.length);
+    assert.ok(snapshots > 5);
+    // Removing the Bot invalidates unclaimed links and requests, never an
+    // independent conversation already accepted by both people.
+    await nav(a, "account");
+    a.once("dialog", (d) => d.accept());
+    await a.locator("#bots button").first().click();
+    await a.waitForFunction(() => !document.querySelector("#bots button"));
+    await deny(b, "dialog", { ...preview(orphan), login: bLogin });
+    assert.ok(
+      !(await ok(second, "dialog", { op: "list", login: other })).threads
+        .length,
+    );
+    assert.equal(
+      (await ok(b, "dialog", { op: "read", id, login: bLogin })).messages
+        .length,
+      2,
+    );
+    await assert.rejects(act());
+    assert.deepEqual(errors, []);
+  },
+);
+
+test("a Bot offer and its one application expire independently, without extending the approval window", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/watch-invite-");
+  let db,
+    store,
+    enabled = true;
+  const day = 86400000;
+  let ms = Date.now();
+  const check = (ok) => {
+    if (!ok) throw Error("invalid");
+  };
+  const sql = (q) => db.prepare(q);
+  function open() {
+    db?.close();
+    db = new DatabaseSync(dir + "/chat.db");
+    db.exec(`pragma foreign_keys=on;
+      create table if not exists users(id text primary key);
+      create table if not exists bots(id text primary key);
+      insert or ignore into users values('owner'),('guest'),('extra');
+      insert or ignore into bots values('paired')`);
+    store = dialogStore({
+      db,
+      sql,
+      token: word,
+      now: () => ms,
+      check,
+      key: (x) => x,
+      name: (x) => x,
+      limit: () => {},
+      minute: 60000,
+      hash,
+      registered: (owner, bot) =>
+        enabled && owner === "owner" && bot === "paired",
+    });
+  }
+  t.after(() => {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  open();
+  const run = (owner, op, data = {}) =>
+    store.handle({ owner }, { op, ...data }, "local");
+  function issue() {
+    const ticket = word();
+    const info = store.offer(
+      "owner",
+      "paired",
+      "案内係",
+      hash("waa-offer:" + ticket),
+      "local",
+    );
+    assert.equal(info.until, ms + day);
+    return { room: info.room, ticket };
+  }
+  const make = () => ({ pub: word(), name: "申請者", retain: true });
+  const first = issue(),
+    next = issue(),
+    revoked = issue();
+  const waiting = run("guest", "apply", { ...revoked, ...make() });
+  const read = { id: waiting.id };
+  assert.throws(() => run("extra", "read", read));
+  assert.equal(run("guest", "read", read).mode, -1);
+  run("guest", "decline", read);
+  assert.throws(() => run("guest", "apply", { ...revoked, ...make() }));
+  ms += day - 10;
+  open();
+  enabled = false;
+  assert.throws(() => run("guest", "offerPreview", first));
+  assert.deepEqual(run("owner", "list").invites, []);
+  enabled = true;
+  const apply = run("guest", "apply", { ...first, ...make() });
+  assert.equal(apply.until, ms + day);
+  ms += 10;
+  assert.throws(() => run("guest", "offerPreview", next));
+  store.expire();
+  open();
+  const [offer] = run("owner", "list").threads;
+  assert.ok(offer.preparing && offer.id === apply.id);
+  assert.equal(run("guest", "list").invites.length, 0);
+  assert.ok(
+    sql("select commitment is null as consumed from chat_offers").get()
+      .consumed,
+  );
+  const prepare = { id: offer.id, peer: offer.peer, pub: word(), retain: true };
+  assert.throws(() => run("extra", "prepare", prepare));
+  // A failed promotion must not consume the pending request.
+  db.exec(
+    "create trigger reject before insert on chat_threads begin select raise(abort,'fixture'); end;",
+  );
+  assert.throws(() => run("owner", "prepare", prepare));
+  assert.equal(sql("select count(*) n from chat_invites").get().n, 0);
+  assert.equal(run("guest", "list").threads.length, 1);
+  db.exec("drop trigger reject");
+  ms = apply.until - 1;
+  const chosen = run("owner", "prepare", prepare);
+  assert.ok(
+    chosen.host &&
+      !chosen.preparing &&
+      chosen.mode === -1 &&
+      chosen.until === apply.until,
+  );
+  assert.throws(() => run("owner", "prepare", prepare));
+  assert.equal(sql("select count(*) n from chat_offers").get().n, 0);
+  ms = apply.until;
+  assert.throws(() =>
+    run("owner", "allow", { id: offer.id, peer: offer.peer, write: true }),
+  );
+  store.expire();
+  assert.equal(run("guest", "list").threads.length, 0);
+  const old = run("guest", "apply", { ...issue(), ...make() });
+  ms += day;
+  assert.throws(() =>
+    run("owner", "prepare", {
+      id: old.id,
+      peer: old.pub,
+      pub: word(),
+      retain: true,
+    }),
+  );
+  store.expire();
+  assert.ok(!store.has("guest") && !store.has("owner"));
+  run("guest", "apply", { ...issue(), ...make() });
+  db.exec("delete from users where id='guest'");
+  assert.equal(sql("select count(*) n from chat_offers").get().n, 0);
+  issue();
+  db.exec("delete from users where id='owner'");
+  assert.equal(sql("select count(*) n from chat_offers").get().n, 0);
+  assert.deepEqual(sql("pragma foreign_key_check").all(), []);
+});
