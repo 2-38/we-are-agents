@@ -5,6 +5,7 @@ export function rooms({
   origin,
   phoneConfig = [],
   writable,
+  openConnection = writable,
   live,
   db,
   sql,
@@ -39,7 +40,7 @@ export function rooms({
     authorized,
     now,
     minute,
-    writable,
+    writable: openConnection,
     limit,
   });
   const rooms = new Map(),
@@ -52,6 +53,7 @@ export function rooms({
     origin,
     phoneConfig,
     writable,
+    openConnection,
     sql,
     key,
     hash,
@@ -79,7 +81,8 @@ export function rooms({
         ? devices.get(s.id) === s &&
           live(s.parent) &&
           s.end > now() &&
-          active(s.chatBot)
+          active(s.chatBot) &&
+          (!s.chatRoom || dialogs.liveGrant(s))
         : live(s))
     );
   }
@@ -867,7 +870,10 @@ export function rooms({
         check(active(person.bot));
       }
       check(authorized(s));
-      writable();
+      // Only a CLI claim allocates live state. Watch writes go straight to
+      // SQLite and still have to pass the final cutover barrier.
+      if (s.parent) openConnection();
+      else writable();
     }
     if (b.op === "direct") return direct.exchange(s, b, ip);
     if (s.parent && person?.bot) s.chatBot = person.bot;
@@ -959,6 +965,7 @@ export function rooms({
         check(!openInvitation(b).directory);
       }
       const person = await phone.sign(s, action, b, ip);
+      openConnection();
       return action === "create"
         ? createRoom(b, s, ip, person)
         : joinRoom(b, s, person);
@@ -1114,6 +1121,7 @@ function phoneLinks({
   origin,
   phoneConfig,
   writable,
+  openConnection,
   sql,
   key,
   hash,
@@ -1312,6 +1320,7 @@ function phoneLinks({
     }
     check(!x.grant);
     await ask(x, s, "connect", [p.challenge, bot]);
+    openConnection();
     current();
     const id = bot || token();
     if (!bot) {

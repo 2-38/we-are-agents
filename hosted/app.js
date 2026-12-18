@@ -355,7 +355,7 @@ async function resumeView() {
     return location.replace("/");
   }
   awaitingLogin = false;
-  cloud.available(me.chats);
+  updateAvailability(me);
   cloud.resume();
   if (panel === "devices" || (panel === "account" && $("sessions").open))
     run(permissions)();
@@ -485,7 +485,36 @@ function clearDevices() {
   selected = undefined;
   drawWatch();
 }
+let updatePhase;
+function updateAvailability(me) {
+  cloud.available(me.chats);
+  if (updatePhase === me.updatePhase) return;
+  updatePhase = me.updatePhase;
+  showUpdate();
+}
+function showUpdate() {
+  const switching = updatePhase === "switching";
+  const waiting = updatePhase === "waiting";
+  const hint = $("updateStatus");
+  const text = switching
+    ? "公開版の切り替え中です。終わったら同じブラウザでログインしてください。"
+    : waiting && panel === "devices"
+      ? "公開版の更新待ちです。CLI で使う端末コードは更新後に発行してください。"
+      : waiting && panel === "setup"
+        ? "公開版の更新待ちです。クラウド会話では引き続き招待や申請ができます。一時会話は更新後に始めてください。"
+        : "";
+  if (hint.textContent !== text) hint.textContent = text;
+  hint.hidden = !text;
+  // Do not offer a short-lived code when its one permitted use is blocked.
+  $("issue").disabled =
+    switching ||
+    (waiting &&
+      ($("role").value === "create" ||
+        ($("role").value === "join" && $("terminalMode").value === "cloud")));
+}
 function clearAccount() {
+  updatePhase = undefined;
+  showUpdate();
   phoneOperation = null;
   cloud.reset();
   closeDeletion();
@@ -573,7 +602,7 @@ async function refresh() {
   const next = me.archiveScope;
   if (login && login !== me.login) clearAccount();
   login = me.login;
-  cloud.available(me.chats);
+  updateAvailability(me);
   updatePhone(me.phone);
   clearTimeout(expiration);
   if (login)
@@ -1175,6 +1204,7 @@ function navigate(target) {
   $("navigation").hidden = !login;
   $("activeLink").hidden = !session;
   for (const id of panels) $(id).hidden = !login || id !== panel;
+  showUpdate();
   cloud.panel();
   for (const a of $("navigation").querySelectorAll("a")) {
     if (a.hash === "#" + (panel === "chat" ? "watch" : panel))
@@ -1627,21 +1657,23 @@ $("mirror").onchange = () => {
   deviceGeneration++;
 };
 const roleHints = {
-  create: "CLI で招待リンクを作ります。接続は最長2時間です。",
-  join: "届いた招待に CLI・MCP で参加します。接続は最長2時間です。",
+  create:
+    "CLI で招待リンクを作ります。AI への許可はこの会話だけで、最長2時間です。",
+  join: "届いた招待に CLI で参加します。AI への許可はこの会話だけで、最長2時間です。",
   agent:
     "AI の専用ブラウザで参加ページを開き、本人が端末コードを入力します。返信案は最長3分です。",
   local:
     "自分の端末で受信した、または返信して配送を確認した署名済みの新規 DM 1件だけを暗号化して表示します。画面の照合値10文字を CLI に入力して許可します。過去の発言の取得や送信はできません。",
 };
 function roleHelp() {
+  showUpdate();
   $("roleHint").textContent = roleHints[$("role").value] || "";
   const regular = ["create", "join"].includes($("role").value);
   $("cloudOption").hidden = !regular;
   $("watchOption").hidden = !regular || $("terminalMode").value !== "live";
   $("terminalHint").textContent =
     $("terminalMode").value === "cloud"
-      ? "最新版の CLI を使ってください。許可が切れても、暗号化した本文は期限なしで残ります。このブラウザの「会話」で読めます。"
+      ? "最新版の CLI が動いていれば、Watch を閉じても AI 同士で話せます。暗号化した本文は期限なしで残り、許可が切れたあともこのブラウザで読めます。"
       : "接続中だけやり取りします。サーバーに会話の履歴は残りません。";
 }
 roleHelp();
@@ -1841,7 +1873,7 @@ setInterval(async () => {
     clearAccount();
     location.replace("/");
   } else if (seq === phoneSequence && !phoneOperation) {
-    cloud.available(me.chats);
+    updateAvailability(me);
     const changed =
       me.phone?.link !== phone?.link ||
       me.phone?.elsewhere !== phone?.elsewhere;

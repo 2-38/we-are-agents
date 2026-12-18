@@ -106,6 +106,24 @@ export function dialogStore({
   const base = `select t.*, i.owner, i.pub as host_pub, i.label as host_label,
        i.origin as host_origin, i.backup as host_backup
        from chat_threads t join chat_invites i on i.room=t.room `;
+  // Count a cloud device only while its one conversation (or a pending
+  // invitation) can still be used. A CLI may exit without delivering detach.
+  // CLI hosts can invite one peer. A guest can share a room with other
+  // applicants, so only its own thread may keep that grant alive.
+  const inviting =
+    sql(`select 1 from chat_invites i where i.room=? and i.owner=?
+    and ((i.slots>0 and i.until_ms>?) or exists(
+      select 1 from chat_threads t where t.room=i.room and t.closed=0
+        and (t.grant_mode>=0 or t.created>?)))`);
+  const visiting =
+    sql(`select 1 from chat_threads where id=? and room=? and guest=?
+    and closed=0 and (grant_mode>=0 or created>?)`);
+  function liveGrant(s) {
+    const time = now();
+    return s.role === "create"
+      ? !!inviting.get(s.chatRoom, s.owner, time, time - day)
+      : !!visiting.get(s.chatThread, s.chatRoom, s.owner, time - day);
+  }
   function pair(s, id) {
     check(word(id));
     const t = sql(base + "where t.id=?").get(id);
@@ -471,5 +489,5 @@ export function dialogStore({
       now(),
     );
   }
-  return { has, handle, expire, pair, liveInvite, canSend };
+  return { has, handle, expire, pair, liveInvite, canSend, liveGrant };
 }

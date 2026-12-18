@@ -21,7 +21,7 @@ import {
 import { monitorChild } from "./child-test.mjs";
 
 const origin = "http://localhost:18476";
-async function usingServer(t) {
+async function usingServer(t, drain) {
   const clock =
     "let offset=0;const real=Date.now;Date.now=()=>real()+offset;process.on('message',ms=>{offset+=ms;process.send(true)})";
   const server = spawn(
@@ -31,7 +31,10 @@ async function usingServer(t) {
       "data:text/javascript," + encodeURIComponent(clock),
       "server.mjs",
     ],
-    { env: { WAA_TEST: "1" }, stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    {
+      env: { WAA_TEST: "1", WAA_DRAIN_FILE: drain },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    },
   );
   t.after(async () => {
     if (server.exitCode === null && server.signalCode === null) {
@@ -1178,3 +1181,229 @@ test("cloud MCP reads serialize with delivery and recheck permission even with q
     await Promise.all(wait);
   }
 });
+import { rooms } from "./rooms.mjs";
+
+test("closed and declined conversations release both CLI grants even if detach was lost", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`create table users(id text primary key, name text);
+    insert into users values ('host','Host'),('guest','Guest'),('other','Other')`);
+  const check = (ok) => {
+    if (!ok) throw Error("invalid");
+  };
+  const dispatch = rooms({
+    origin,
+    db,
+    sql: (q) => db.prepare(q),
+    live: (s) => s.end > Date.now(),
+    writable() {},
+    limit() {},
+    name: (x) => x,
+    token: chatToken,
+    hash: (x) => x,
+    check,
+    minute: 60000,
+    now: Date.now,
+  });
+  const session = (owner) => ({
+    id: chatToken(),
+    owner,
+    end: Date.now() + 8 * 3600000,
+  });
+  const host = session("host"),
+    guest = session("guest"),
+    other = session("other");
+  function watch(s, op, body = {}) {
+    return dispatch("dialog", { login: s.id, op, ...body }, s, "local");
+  }
+  async function attach(s, role, body) {
+    const wrapper = await deviceWrapper(chatToken());
+    const { code, handle } = await dispatch(
+      "device",
+      { login: s.id, role, cloud: wrapper.tag },
+      s,
+      "local",
+    );
+    const { pub, backup } = await cliIdentity(wrapper);
+    const call = (op, data = {}) =>
+      dispatch("dialog", { op, device: code, ...data }, null, "local");
+    const created = await call(role, {
+      name: "CLI",
+      pub,
+      backup,
+      retain: true,
+      ...body,
+    });
+    return {
+      call,
+      pub,
+      ...created,
+      connected: () => dispatch.connections(s).some((d) => d.ref === handle),
+    };
+  }
+  const invite = async () => {
+    const ticket = chatToken();
+    const a = await attach(host, "create", { max: 1, ticket });
+    return { ...a, join: { ticket, room: a.room, pinned: a.pub } };
+  };
+  // A waiting CLI host still needs protection, including during code comparison.
+  const waiting = await invite();
+  assert.equal(dispatch.count(), 1);
+  const a = await invite();
+  const b = await attach(guest, "join", a.join);
+  assert.equal(dispatch.count(), 3);
+  await watch(host, "allow", { id: b.id, peer: b.pub, write: true });
+  const packet = {
+    id: b.id,
+    kind: "text",
+    via: "cli",
+    mid: chatToken(),
+    box: chatToken(),
+  };
+  await b.call("send", packet);
+  assert.equal(dispatch.count(), 3);
+  await watch(guest, "end", { id: b.id });
+  assert.equal(dispatch.count(), 1);
+  assert.ok(!a.connected() && !b.connected() && waiting.connected());
+  for (const device of [a, b]) {
+    await assert.rejects(device.call("read", { id: b.id, after: 0 }));
+  }
+  for (const s of [host, guest]) {
+    const old = await watch(s, "read", { id: b.id });
+    assert.ok(
+      old.closed &&
+        old.messages.length === 1 &&
+        old.messages[0].box === packet.box,
+    );
+  }
+  const c = await invite();
+  const d = await attach(guest, "join", c.join);
+  await watch(host, "decline", { id: d.id });
+  assert.equal(dispatch.count(), 1);
+  assert.ok(!c.connected() && !d.connected() && waiting.connected());
+  await watch(host, "revoke", { room: waiting.room });
+  assert.equal(dispatch.count(), 0);
+  assert.ok(!waiting.connected());
+
+  const ticket = chatToken(),
+    { pub } = await identity();
+  const { room } = await watch(host, "create", {
+    max: 4,
+    ticket,
+    pub,
+    name: "Owner",
+    retain: true,
+  });
+  const visit = { room, ticket, pinned: pub };
+  const first = await attach(guest, "join", visit);
+  const second = await attach(other, "join", visit);
+  await watch(host, "revoke", { room });
+  assert.equal(dispatch.count(), 2);
+  await watch(guest, "decline", { id: first.id });
+  assert.equal(dispatch.count(), 1);
+  assert.ok(!first.connected() && second.connected());
+  await watch(host, "allow", { id: second.id, peer: second.pub, write: false });
+  await second.call("read", { id: second.id, after: 0 });
+  await watch(host, "end", { id: second.id });
+  assert.equal(dispatch.count(), 0);
+  assert.ok(!second.connected());
+});
+
+test(
+  "durable Watch invitations survive a deployment wait; new live connections and cutover writes stay blocked",
+  { timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-dialog-drain-");
+    // This file is only for our disposable loopback server.
+    const drain = dir + "/drain";
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { owner } = await usingServer(t, drain);
+    const a = await owner("招待者"),
+      b = await owner("申請者");
+    const post = (p, action, body) =>
+      p.request.post(origin + "/api/" + action, {
+        headers: { Origin: origin },
+        data: body,
+      });
+    const { login } = await (await post(a.p, "me", {})).json();
+    const wrapper = await deviceWrapper(chatToken());
+    const { code } = await (
+      await post(a.p, "device", { role: "create", login, cloud: wrapper.tag })
+    ).json();
+    const cli = await cliIdentity(wrapper);
+    writeFileSync(drain, "");
+    await a.p.bringToFront();
+    await a.p.setViewportSize({ width: 320, height: 756 });
+    await a.p.reload();
+    await a.p.click('nav a[href="#devices"]');
+    await a.p.waitForSelector("#updateStatus");
+    assert.ok(await a.p.isDisabled("#issue"));
+    assert.match(await a.p.textContent("#roleHint"), /許可.*2時間/);
+    assert.match(await a.p.textContent("#terminalHint"), /期限なし/);
+    await fullWidth(a.p);
+    await a.p.click('nav a[href="#setup"]');
+    assert.match(await a.p.textContent("#updateStatus"), /クラウド会話/);
+    await fullWidth(a.p);
+    const rejected = await fetch(origin + "/api/dialog", {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        device: code,
+        op: "create",
+        name: "CLI",
+        pub: cli.pub,
+        backup: cli.backup,
+        retain: true,
+        max: 1,
+        ticket: chatToken(),
+      }),
+    });
+    assert.equal(rejected.status, 400);
+    const one = async () => ({
+      op: "create",
+      login,
+      name: "招待者",
+      pub: (await identity()).pub,
+      retain: true,
+      max: 1,
+      ticket: chatToken(),
+    });
+    const invitation = await one();
+    const created = await post(a.p, "dialog", invitation);
+    assert.equal(created.status(), 200);
+    const { room } = await created.json();
+    const participation = await post(b.p, "dialog", {
+      op: "join",
+      login: (await (await post(b.p, "me", {})).json()).login,
+      name: "申請者",
+      pub: (await identity()).pub,
+      retain: true,
+      room,
+      pinned: invitation.pub,
+      ticket: invitation.ticket,
+    });
+    assert.equal(participation.status(), 200);
+    const { id } = await participation.json();
+    const reject = { op: "decline", login, id };
+    writeFileSync(drain + ".checking", "");
+    await a.p.reload();
+    await a.p.waitForSelector("#updateStatus");
+    assert.match(await a.p.textContent("#updateStatus"), /切り替え/);
+    assert.equal((await post(a.p, "dialog", await one())).status(), 400);
+    assert.equal((await post(a.p, "dialog", reject)).status(), 400);
+    rmSync(drain + ".checking");
+    const { threads, invites } = await (
+      await post(a.p, "dialog", { op: "list", login })
+    ).json();
+    assert.ok(
+      threads.length === 1 && threads[0].id === id && invites.length === 0,
+    );
+    rmSync(drain);
+    await a.p.reload();
+    await a.p.waitForSelector("#watch");
+    assert.ok(await a.p.isHidden("#updateStatus"));
+    await a.p.click('nav a[href="#devices"]');
+    await a.p.waitForSelector("#issue:enabled");
+    assert.equal((await post(a.p, "dialog", reject)).status(), 200);
+  },
+);

@@ -463,6 +463,9 @@ async function api(action, b, req, res, ip) {
           login: s.id,
           remaining: s.end - now(),
           archiveScope: hash("archive:" + owner),
+          ...(drain && marker(drain)
+            ? { updatePhase: checking() ? "switching" : "waiting" }
+            : {}),
           ...(dispatch.dialogs.has(owner) ? { chats: true } : {}),
           phone: dispatch.phone.view(s),
         }
@@ -519,7 +522,8 @@ async function api(action, b, req, res, ip) {
 const dispatch = rooms({
   origin,
   phoneConfig: JSON.parse(process.env.WAA_PHONE_BOTS || "[]"),
-  writable: () => {
+  writable,
+  openConnection: () => {
     writable();
     check(!drain || !marker(drain));
   },

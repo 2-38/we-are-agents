@@ -107,6 +107,9 @@ test(
     Date.now=()=>clock()+offset;
     process.on("message",ms=>{offset+=ms;process.send(true)});
   `;
+    const dir = mkdtempSync(tmpdir() + "/watch-proofs-");
+    t.after(() => rmSync(dir, { force: true, recursive: true }));
+    const drain = dir + "/drain";
     const server = spawn(
       process.execPath,
       [
@@ -115,7 +118,11 @@ test(
         "server.mjs",
       ],
       {
-        env: { WAA_TEST: "1", WAA_PHONE_BOTS: JSON.stringify([config]) },
+        env: {
+          WAA_TEST: "1",
+          WAA_DRAIN_FILE: drain,
+          WAA_PHONE_BOTS: JSON.stringify([config]),
+        },
         stdio: ["ignore", "ignore", "ignore", "ipc"],
       },
     );
@@ -326,6 +333,26 @@ test(
     await a.getByText("送信", { exact: true }).click();
     await b.getByText("確認できました", { exact: true }).waitFor();
     assert.deepEqual(operations, ["connect", "check", "create"]);
+    // A proof for a durable invitation does not open another live room.
+    writeFileSync(drain, "");
+    await deny(a, "create", { ...data, login, phone: linked });
+    const held = await ok(a, "dialog", {
+      op: "create",
+      retain: true,
+      max: 1,
+      ticket: word(),
+      pub: (await identity()).pub,
+      login,
+      phone: linked,
+    });
+    const persistent = await ok(a, "dialog", { op: "list", login });
+    assert.ok(
+      persistent.invites.some(
+        (x) => x.room === held.room && x.label === config.name,
+      ),
+    );
+    await ok(a, "dialog", { op: "revoke", room: held.room, login });
+    rmSync(drain);
     await nav(a, "devices");
     a.once("dialog", (d) => d.accept());
     await a.click("#phoneStop");
