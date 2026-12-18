@@ -2362,6 +2362,7 @@ button.cloudRow:focus-visible {
   font-size: 14px;
   color: var(--gray-900);
 }
+#activeCode,
 #comparison {
   font: 600 26px/1.5 var(--font-mono);
   letter-spacing: 0.06em;

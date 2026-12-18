@@ -26,6 +26,7 @@ export function rooms({
   const dialogs = dialogStore({
     hash,
     registered: (owner, bot) => phone.canOffer({ owner }, bot),
+    decisionKey: (owner, bot) => phone.decisionKey({ owner }, bot),
     db,
     sql,
     token,
@@ -1445,6 +1446,15 @@ function phoneLinks({
     connections,
     disconnect,
     reserved: (pub) => byKey.has(pub),
+    decisionKey: (s, id) => {
+      const slot = lookup(s);
+      if (!id || !slot?.allowOffers || registration(s, slot) !== id) return;
+      return {
+        origin,
+        owner: hash("waa-phone-owner-v1:" + s.owner),
+        verifier: slot.verifier,
+      };
+    },
     canOffer: (s, id) => {
       const slot = lookup(s);
       return !!id && slot?.allowOffers === true && registration(s, slot) === id;

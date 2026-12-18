@@ -1,3 +1,5 @@
+import { createHash, verify } from "node:crypto";
+
 // A saved permission limits one named recipient. It never admits anyone.
 export function contacts(db, sql, check, token) {
   db.exec(`pragma foreign_keys=ON;
@@ -58,6 +60,7 @@ export function dialogStore({
   minute,
   hash,
   registered,
+  decisionKey,
 }) {
   const day = 1440 * minute;
   const word = (x) => typeof x === "string" && /^[\w-]{43}$/.test(x);
@@ -300,6 +303,7 @@ export function dialogStore({
       day,
       limit,
       registered,
+      decisionKey,
       batch,
       capacity,
       space,
@@ -530,9 +534,70 @@ export function dialogStore({
   };
 }
 
+// The operator and the owner's local signer can record an individual
+// human decision out of band. No HTTP, MCP or remote signing action imports
+// approvals. A receipt is bound to both accounts, the exact applicant key,
+// the named Bot, this origin, the original deadline and one permission.
+export function applicationPin(o) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "waa-offer-application-v1",
+        o.room,
+        o.request,
+        o.owner,
+        o.bot,
+        o.label,
+        o.guest,
+        o.guest_name,
+        o.guest_pub,
+        o.until_ms,
+      ]),
+    )
+    .digest("base64url");
+}
+export function decisionPayload(origin, owner, pin, at) {
+  return Buffer.from(
+    JSON.stringify([
+      "waa-operator-owner-decision-v1",
+      origin,
+      owner,
+      pin,
+      at,
+      "two-way",
+    ]),
+  );
+}
+export function verifyDecision(o, config, ms) {
+  if (
+    !config ||
+    !o.request ||
+    !o.guest ||
+    !o.guest_pub ||
+    !Number.isSafeInteger(o.decided) ||
+    o.decided > ms ||
+    o.decided < o.until_ms - 86400000 ||
+    o.decided >= o.until_ms ||
+    typeof o.seal !== "string" ||
+    !/^[\w-]{86}$/.test(o.seal)
+  )
+    return false;
+  const { origin, owner, verifier } = config;
+  const sig = Buffer.from(o.seal, "base64url");
+  return (
+    sig.toString("base64url") === o.seal &&
+    verify(
+      "sha256",
+      decisionPayload(origin, owner, applicationPin(o), o.decided),
+      { key: verifier, dsaEncoding: "ieee-p1363" },
+      sig,
+    )
+  );
+}
+
 // A paired Bot can open a one-use inbox for a request. It never becomes
 // a party to the eventual chat. Before both browsers have supplied their
-// own public keys there is no real chat, no permission and no message route.
+// own public keys even an approved request has no message route.
 function introductions({
   db,
   sql,
@@ -546,6 +611,7 @@ function introductions({
   day,
   limit,
   registered,
+  decisionKey,
   batch,
   capacity,
   space,
@@ -564,7 +630,23 @@ function introductions({
     create index if not exists offer_host on chat_offers(owner,until_ms);
     create index if not exists offer_guest on chat_offers(guest,until_ms);
     create index if not exists offer_expiry on chat_offers(until_ms);
-    create index if not exists offer_bot on chat_offers(bot);`);
+    create index if not exists offer_bot on chat_offers(bot);
+    create table if not exists chat_decisions(
+      room text primary key not null references chat_offers(room) on delete cascade,
+      decided integer not null, seal text not null unique
+    );`);
+  const requestsSql = `select o.*,d.decided,d.seal from chat_offers o
+    left join chat_decisions d on d.room=o.room `;
+  const current = "(o.until_ms>? or d.room is not null)";
+  function approved(o) {
+    return (
+      o.seal != null && verifyDecision(o, decisionKey?.(o.owner, o.bot), now())
+    );
+  }
+  function lookup(id) {
+    check(word(id));
+    return sql(requestsSql + "where o.request=? and " + current).get(id, now());
+  }
   function issue(owner, bot, label, commitment, ip) {
     check(registered(owner, bot) && word(commitment));
     limit("chat-create" + ip, 15);
@@ -573,7 +655,7 @@ function introductions({
     space();
     check(
       sql(
-        "select count(*) n from chat_offers where owner=? and until_ms>?",
+        "select count(*) n from chat_offers where owner=? and (until_ms>? or room in (select room from chat_decisions))",
       ).get(owner, now()).n < 16,
     );
     const room = token(),
@@ -584,13 +666,12 @@ function introductions({
     return { room, until };
   }
   function has(owner) {
-    return !!sql(`select 1 from chat_offers where owner=? and until_ms>?
-      union all select 1 from chat_offers where guest=? and until_ms>? limit 1`).get(
-      owner,
-      now(),
-      owner,
-      now(),
-    );
+    return !!sql(
+      requestsSql +
+        "where (o.owner=? or o.guest=?) and " +
+        current +
+        " limit 1",
+    ).get(owner, owner, now());
   }
   function pending(o, owner) {
     // Only the applicant has a key. No placeholder key can be accepted as a pin.
@@ -607,17 +688,21 @@ function introductions({
       local: host ? "offer" : "watch",
       mode: -1,
       closed: false,
-      changed: o.until_ms - day,
-      until: o.until_ms,
+      changed: o.decided ?? o.until_ms - day,
+      ...(approved(o) ? { approved: true } : { until: o.until_ms }),
     };
   }
   function addTo(s, invites, threads) {
     const rows = sql(
-      `select * from chat_offers where (owner=? or guest=?) and until_ms>? order by until_ms desc`,
+      requestsSql +
+        "where (o.owner=? or o.guest=?) and " +
+        current +
+        " order by o.until_ms desc",
     ).all(s.owner, s.owner, now());
     const requests = [];
     for (const o of rows) {
-      if (!registered(o.owner, o.bot)) continue;
+      if (!registered(o.owner, o.bot) || (o.seal != null && !approved(o)))
+        continue;
       if (!o.guest)
         invites.push({
           room: o.room,
@@ -671,7 +756,7 @@ function introductions({
       space();
       check(
         sql(
-          "select count(*) n from chat_offers where guest=? and until_ms>?",
+          "select count(*) n from chat_offers where guest=? and (until_ms>? or room in (select room from chat_decisions))",
         ).get(s.owner, now()).n < 64,
       );
       const id = token();
@@ -692,11 +777,35 @@ function introductions({
         s.owner,
       );
     }
+    if (b.op === "receive") {
+      only("keys", "retain");
+      check(
+        b.retain === true &&
+          Array.isArray(b.keys) &&
+          b.keys.length > 0 &&
+          b.keys.length <= 16,
+      );
+      limit("receive:" + s.owner, 15);
+      // No partial delivery. Keys are already safely stored on the device.
+      // Check the complete set under the same lock that consumes the seals.
+      return batch(() => {
+        const ready = b.keys.map((k) => {
+          check(k && Object.keys(k).length === 3 && word(k.id));
+          const o = lookup(k.id);
+          check(
+            o &&
+              o.owner === s.owner &&
+              registered(o.owner, o.bot) &&
+              o.guest_pub === k.peer &&
+              approved(o),
+          );
+          return materialize(s, o, key(k.pub), true);
+        });
+        return { ready };
+      });
+    }
     if (!["read", "decline", "prepare"].includes(b.op)) return;
-    check(word(b.id));
-    const o = sql(
-      "select * from chat_offers where request=? and until_ms>?",
-    ).get(b.id, now());
+    const o = lookup(b.id);
     if (!o) {
       check(b.op !== "prepare");
       return;
@@ -705,53 +814,64 @@ function introductions({
       (s.owner === o.owner || s.owner === o.guest) &&
         registered(o.owner, o.bot),
     );
+    check(o.seal == null || approved(o));
     if (b.op === "read") return { ...pending(o, s.owner), messages: [] };
     if (b.op === "decline") {
       sql("delete from chat_offers where request=?").run(o.request);
       return {};
     }
-    // Materialize exactly one ordinary, still-unapproved conversation. The
-    // two key bindings, original application deadline and room id are fixed.
+    // The ordinary code-comparison path cannot consume an offline decision.
     only("id", "peer", "pub", "retain");
-    check(s.owner === o.owner && b.peer === o.guest_pub && b.retain === true);
+    check(
+      o.seal == null &&
+        s.owner === o.owner &&
+        b.peer === o.guest_pub &&
+        b.retain === true,
+    );
     const pub = key(b.pub);
+    return batch(() => materialize(s, o, pub, false));
+  }
+  function materialize(s, o, pub, confirmed) {
     check(pub !== o.guest_pub);
     capacity(o.owner);
     capacity(o.guest);
     space();
     check(sql("select count(*) n from chat_invites").get().n < 20000);
-    return batch(() => {
-      check(
-        sql("delete from chat_offers where request=? and until_ms>?").run(
-          o.request,
-          now(),
-        ).changes === 1,
-      );
-      sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
+    const remove = confirmed
+      ? sql(
+          "delete from chat_offers where request=? and room in (select room from chat_decisions where seal=?)",
+        ).run(o.request, o.seal)
+      : sql(
+          "delete from chat_offers where request=? and until_ms>? and room not in (select room from chat_decisions)",
+        ).run(o.request, now());
+    check(remove.changes === 1);
+    sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
         values(?,?,?,?,?,'offer',0,?,?)`).run(
-        o.room,
-        o.owner,
-        pub,
-        token(),
-        o.label,
-        now(),
-        now(),
-      );
-      sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed)
-        values(?,?,?,?,?,'watch',?,?)`).run(
-        o.request,
-        o.room,
-        o.guest,
-        o.guest_pub,
-        o.guest_name,
-        o.until_ms - day,
-        now(),
-      );
-      return visible(s, o.request);
-    });
+      o.room,
+      o.owner,
+      pub,
+      token(),
+      o.label,
+      now(),
+      now(),
+    );
+    sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed,grant_mode)
+        values(?,?,?,?,?,'watch',?,?,?)`).run(
+      o.request,
+      o.room,
+      o.guest,
+      o.guest_pub,
+      o.guest_name,
+      o.until_ms - day,
+      now(),
+      confirmed ? 1 : -1,
+    );
+    return visible(s, o.request);
   }
   function expire() {
-    sql("delete from chat_offers where until_ms<=?").run(now());
+    sql(
+      "delete from chat_offers where until_ms<=? and room not in (select room from chat_decisions)",
+    ).run(now());
   }
   return { issue, has, addTo, handle, expire };
 }

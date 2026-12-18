@@ -95,9 +95,48 @@ the conversation. The Bot host cannot read, send or approve messages through
 this permission.
 
 Removing the flag stops issuance and hides and disables pending offers until
-expiry or re-enablement. To revoke outstanding offers permanently, the owner
+expiry or re-enablement. Accepted offers waiting for keys do not expire. To revoke outstanding offers permanently, the owner
 can unregister the Bot in Settings. A conversation for which the owner has
 already created a key is separate and can be declined or ended in Watch.
+
+### Recording a specific owner's decision from the console
+
+Use this optional path only on the explicit, verified instruction of the
+owner for individual pending offers. Never select by display name, reply to
+a peer request as the owner, or infer permission for future applicants.
+If the delivery trail or the intended applicant is uncertain, use the
+normal Watch comparison instead. The signature binds the request data to
+the registered Bot key. It does not authenticate the human or verify the
+peer's comparison code. The administrator is responsible for verifying
+the instruction independently.
+
+1. Keep the original decision time (Unix milliseconds) as `at` and the
+   configured owner hash as `owner`. Supply `rooms` as an ordered list of
+   lowercase SHA-256 hex digests of each privately delivered room ID (the
+   first component after `#ask1.`). Use no ticket, link or login token.
+2. With the matching checked-out revision and active service environment,
+   run `node hosted/decision-admin.mjs inspect /absolute/path/service.sqlite`
+   on the server. Give it the JSON object on stdin. This console-only
+   program is excluded from the hosted archive. Use the service account,
+   its origin, Bot list and drain guard. Transfer stdout privately to a
+   new 0600 file on the Bot host. Never log the JSON.
+3. Verify the origin, configured owner and public key, exact digests and
+   decision time against the original instruction. For a two-way grant
+   use `node integrations/watch-bot/bridge.mjs witness-owner-decision /absolute/watch.json /absolute/new.json /absolute/inspected.json`
+   from the repository root on the Bot host. Use a private 0700 directory.
+   No request to the running signer can perform this local operation.
+4. Independently check the same scope and pins in the signed file, then
+   pipe it privately to `node hosted/decision-admin.mjs record /absolute/path/service.sqlite`
+   in the same environment as step 2. The transaction requires every
+   application to predate the instruction, remain unexpired, match its
+   signature and belong to a distinct guest. No partial import or replay.
+   Delete the temporary files. For an ambiguous result check Watch before
+   taking further action.
+
+Both sides see an accepted request. The owner opens it in their chosen
+signed-in browser to generate an independent key for each chat. No grant
+or message route becomes active until this step. Either party can cancel
+before then. The normal code comparison remains available in the conversation.
 
 ## Disconnecting
 

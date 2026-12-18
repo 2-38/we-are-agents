@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { dialogStore } from "./contacts.mjs";
+import { dialogStore, decisionPayload } from "./contacts.mjs";
+import { decisions } from "./decision-admin.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdtempSync,
@@ -17,6 +18,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   createHash,
   generateKeyPairSync,
+  createPublicKey,
+  verify,
   randomBytes,
   randomUUID,
   sign,
@@ -183,6 +186,37 @@ test("the invite command writes only a new private JSON file and never prints th
   assert.equal(await run("invite", out), 1);
   assert.ok(readFileSync(out, "utf8") === text);
   assert.equal(await run("invite", "relative.json"), 1);
+  const review = dir + "/review.json",
+    witnessed = dir + "/sealed.json";
+  const [{ owner, pub }] = JSON.parse(readFileSync(dir + "/provision.json"));
+  const observed = {
+    origin: site,
+    owner,
+    pub,
+    mode: "two-way",
+    at: Date.now(),
+    rooms: [randomBytes(32).toString("hex")],
+    pins: [word()],
+  };
+  writeFileSync(review, JSON.stringify(observed), { mode: 0o600 });
+  assert.equal(await run("witness-owner-decision", witnessed, review), 0);
+  assert.equal(statSync(witnessed).mode & 0o777, 0o600);
+  const proof = JSON.parse(readFileSync(witnessed));
+  const verifier = createPublicKey(readFileSync(dir + "/bot.pem"));
+  assert.ok(
+    verify(
+      "sha256",
+      decisionPayload(site, owner, observed.pins[0], observed.at),
+      { key: verifier, dsaEncoding: "ieee-p1363" },
+      Buffer.from(proof.seals[0], "base64url"),
+    ),
+  );
+  assert.equal(await run("witness-owner-decision", witnessed, review), 1);
+  writeFileSync(review, JSON.stringify({ ...observed, owner: word() }));
+  assert.equal(
+    await run("witness-owner-decision", dir + "/bad.json", review),
+    1,
+  );
   chmodSync(dir, 0o755);
   assert.equal(await run("invite", dir + "/public.json"), 1);
 });
@@ -207,7 +241,20 @@ async function setupWatch(t, allowOffers = false) {
     syncBuiltinESMExports();
     let offset=0;const clock=Date.now;
     Date.now=()=>clock()+offset;
-    process.on("message",ms=>{offset+=ms;process.send(true)});
+    // Test-only access over parent IPC, never a test endpoint in the service.
+    import {DatabaseSync} from "node:sqlite";
+    import {decisions} from ${JSON.stringify(new URL("./decision-admin.mjs", import.meta.url).href)};
+    const prepare=DatabaseSync.prototype.prepare;
+    let memory;
+    DatabaseSync.prototype.prepare=function(...args){
+      memory??=this;
+      return prepare.apply(this,args);
+    };
+    process.on("message",msg=>{
+      if(typeof msg==="number"){offset+=msg;process.send(true);return}
+      try{process.send(decisions(memory, msg.config, msg.input, msg.mode))}
+      catch{process.send(null)}
+    });
   `;
   const dir = mkdtempSync(tmpdir() + "/watch-proofs-");
   t.after(() => rmSync(dir, { force: true, recursive: true }));
@@ -229,6 +276,11 @@ async function setupWatch(t, allowOffers = false) {
     },
   );
   t.after(() => server.kill());
+  const operator = async (mode, input) => {
+    server.send({ mode, config: { ...config, origin }, input });
+    const [answer] = await once(server, "message");
+    return answer;
+  };
   const advance = async (ms) => {
     server.send(ms);
     await once(server, "message");
@@ -265,6 +317,7 @@ async function setupWatch(t, allowOffers = false) {
   return {
     privateKey,
     config,
+    operator,
     advance,
     drain,
     browser,
@@ -1001,5 +1054,357 @@ test("a Bot offer and its one application expire independently, without extendin
   issue();
   db.exec("delete from users where id='owner'");
   assert.equal(sql("select count(*) n from chat_offers").get().n, 0);
+  assert.deepEqual(sql("pragma foreign_key_check").all(), []);
+});
+
+const roomHash = (s) => createHash("sha256").update(s).digest("hex");
+function witness(data, privateKey) {
+  return {
+    ...data,
+    seals: data.pins.map((pin) =>
+      sign("sha256", decisionPayload(data.origin, data.owner, pin, data.at), {
+        key: privateKey,
+        dsaEncoding: "ieee-p1363",
+      }).toString("base64url"),
+    ),
+  };
+}
+
+test(
+  "two exact owner decisions wait for this browser, then open together with independent keys",
+  { timeout: 90000 },
+  async (t) => {
+    const { privateKey, config, operator, a, b, second, anon, errors, login } =
+      await setupWatch(t, true);
+    const ctl = new AbortController(),
+      current = async () => {};
+    const worker = serve({ origin, privateKey, current, signal: ctl.signal });
+    t.after(async () => {
+      ctl.abort();
+      await worker;
+    });
+    for (let i = 0; i < 100 && !(await ok(a, "me")).phone.online; i++)
+      await delay(40);
+    await a.click("#reloadPermissions");
+    await a.click("#phoneConnect");
+    await a.waitForSelector("#phoneControls");
+    a.once("dialog", (d) => d.accept());
+    await a.click("#phoneStop");
+    await a.waitForSelector("#phoneConnect:enabled");
+    await a.goto("about:blank");
+    const rooms = [];
+    for (const [page, label] of [
+      [b, "一人目"],
+      [second, "二人目"],
+    ]) {
+      const { link } = await invitation({
+        origin,
+        privateKey,
+        current,
+        owner: config.owner,
+        request: (data) => ok(anon, "botlink", data),
+      });
+      rooms.push(roomHash(new URL(link).hash.split(".")[1]));
+      try {
+        await page.goto(link);
+      } catch {
+        throw Error("open fixture");
+      }
+      await register(page, false, label);
+      await page.waitForSelector("#start:enabled");
+      await page.click("#useDisplay");
+      await page.click("#start");
+      await page.waitForSelector("#chatApproval");
+    }
+    const list = async () =>
+      (await ok(a, "dialog", { op: "list", login })).threads;
+    const pending = await list();
+    assert.equal(pending.length, 2);
+    const keys = await Promise.all(
+      pending.map(async (t) => ({
+        id: t.id,
+        peer: t.peer,
+        pub: (await identity()).pub,
+      })),
+    );
+    const receive = { op: "receive", login, keys, retain: true };
+    const input = { owner: config.owner, rooms, at: Date.now() };
+    await deny(a, "dialog", receive);
+    await deny(a, "dialog", { op: "record", login, ...input });
+    assert.ok(
+      !(await operator("inspect", {
+        ...input,
+        rooms: [rooms[0], roomHash(word())],
+      })),
+    );
+    assert.ok(!(await operator("inspect", { ...input, at: input.at - 60000 })));
+    const plan = await operator("inspect", input);
+    assert.ok(plan && plan.pins.length === 2, "exact claims located");
+    const sealed = witness(plan, privateKey);
+    for (const change of [
+      { pins: [...sealed.pins].reverse() },
+      { seals: [sealed.seals[0], sealed.seals[0]] },
+      { rooms: [sealed.rooms[0], sealed.rooms[0]] },
+      { at: sealed.at - 1 },
+      { mode: "other" },
+      { origin: origin + "/other" },
+      { owner: word() },
+    ])
+      assert.ok(!(await operator("record", { ...sealed, ...change })));
+    assert.ok((await list()).every((t) => !t.approved && t.preparing));
+    assert.equal((await operator("record", sealed))?.count, 2);
+    assert.ok(!(await operator("record", sealed)));
+    const approved = await list();
+    assert.ok(
+      approved.every(
+        (t) => t.approved && t.preparing && t.mode === -1 && !t.until && !t.pub,
+      ),
+    );
+    assert.ok(!JSON.stringify(approved).includes(sealed.seals[0]));
+    await deny(a, "dialog", { login, op: "prepare", ...keys[0], retain: true });
+    await deny(a, "dialog", {
+      login,
+      op: "allow",
+      id: keys[0].id,
+      peer: keys[0].peer,
+      write: true,
+    });
+    await deny(anon, "dialog", receive);
+    await deny(b, "dialog", { ...receive, login: (await ok(b, "me")).login });
+    for (const changes of [
+      { keys: [keys[0], { ...keys[1], peer: keys[0].peer }] },
+      { keys: [keys[0], { ...keys[1], pub: keys[0].pub }] },
+      { keys: [keys[0], keys[0]] },
+      { retain: false },
+      { approved: true },
+    ])
+      await deny(a, "dialog", { ...receive, ...changes });
+    assert.ok((await list()).every((t) => t.approved && t.preparing));
+    await second.bringToFront();
+    await second
+      .locator("#approvalTitle")
+      .filter({ hasText: "承認済み" })
+      .waitFor();
+    assert.ok(await second.isHidden("#prepareChat"));
+    assert.ok(await second.isHidden("#chatComposer"));
+    await a.bringToFront();
+    await a.goto(origin + "/#watch");
+    await a.waitForSelector("#receiveApproved");
+    assert.equal(
+      await a.textContent("#receiveApproved"),
+      "このブラウザで2件を開く",
+    );
+    assert.ok((await list()).every((t) => t.approved && t.preparing));
+    const fail = (route) =>
+      route.request().postDataJSON()?.op === "receive"
+        ? route.fulfill({ status: 400, json: {} })
+        : route.continue();
+    await a.route("**/api/dialog", fail);
+    await a.tap("#receiveApproved");
+    await a
+      .locator("#cloudIndex [role=status]")
+      .filter({ hasText: "開けませんでした" })
+      .waitFor();
+    await a.unroute("**/api/dialog", fail);
+    assert.ok((await list()).every((t) => t.approved && t.preparing));
+    await a.tap("#receiveApproved");
+    await a.waitForSelector("#receiveApproved", { state: "detached" });
+    const ready = await list();
+    assert.equal(ready.length, 2);
+    assert.ok(
+      ready.every(
+        (t) =>
+          !t.preparing && !t.approved && t.mode === 1 && !!t.peer && !!t.pub,
+      ),
+    );
+    assert.ok(ready[0].pub !== ready[1].pub);
+    await deny(a, "dialog", receive);
+    await a.goto("about:blank");
+    for (const [page, label] of [
+      [b, "一人目"],
+      [second, "二人目"],
+    ]) {
+      await page.bringToFront();
+      await page.waitForSelector("#chatComposer textarea");
+      await page.fill("#chatComposer textarea", label + "から送信");
+      await page.click("#chatComposer button");
+      await page.getByText(label + "から送信", { exact: true }).waitFor();
+    }
+    for (const [page, label] of [
+      [b, "一人目"],
+      [second, "二人目"],
+    ]) {
+      await a.bringToFront();
+      await a.goto(origin + "/#watch");
+      await a
+        .locator("#cloudIndex button.cloudRow")
+        .filter({ has: a.getByText(label, { exact: true }) })
+        .click();
+      await a.getByText(label + "から送信", { exact: true }).waitFor();
+      assert.equal(await a.locator("#chatLog .message").count(), 1);
+      const code = await a.textContent("#activeCode");
+      assert.ok(code && code === (await page.textContent("#activeCode")));
+      await a.fill("#chatComposer textarea", label + "へ返信");
+      await a.click("#chatComposer button");
+      await page.bringToFront();
+      await page.getByText(label + "へ返信", { exact: true }).waitFor();
+    }
+    assert.deepEqual(errors, []);
+  },
+);
+
+test("an offline receipt survives restart and request expiry but never changes another claim", (t) => {
+  const dir = mkdtempSync(tmpdir() + "/watch-decision-");
+  const { id, config, privateKey } = fixture();
+  const origin = "https://watch.invalid",
+    file = dir + "/state.sqlite",
+    guard = dir + "/drain";
+  config.allowOffers = true;
+  const slot = { ...config, origin },
+    verifier = createPublicKey(privateKey);
+  let db,
+    store,
+    ms = Date.now() - 5000,
+    enabled = true;
+  const sql = (q) => db.prepare(q);
+  const check = (x) => {
+    if (!x) throw Error("rejected");
+  };
+  function start() {
+    db?.close();
+    db = new DatabaseSync(file);
+    db.exec(`pragma foreign_keys=ON;
+     create table if not exists users(id text primary key);
+     create table if not exists bots(id text primary key,owner text,pub text unique);`);
+    for (const person of [id, "a", "b", "c", "d"])
+      sql("insert or ignore into users values(?)").run(person);
+    sql("insert or ignore into bots values(?,?,?)").run(
+      "paired",
+      id,
+      config.pub,
+    );
+    store = dialogStore({
+      db,
+      sql,
+      check,
+      hash,
+      token: word,
+      minute: 60000,
+      now: () => ms,
+      key: (x) => x,
+      name: (x) => x,
+      limit: () => {},
+      registered: (owner, bot) => enabled && owner === id && bot === "paired",
+      decisionKey: () =>
+        enabled ? { origin, owner: config.owner, verifier } : undefined,
+    });
+  }
+  t.after(() => {
+    db?.close();
+    rmSync(dir, { force: true, recursive: true });
+  });
+  start();
+  const run = (owner, op, data = {}) =>
+    store.handle({ owner }, { op, ...data }, "local");
+  function apply(guest) {
+    const ticket = word();
+    const { room } = store.offer(
+      id,
+      "paired",
+      "fixture",
+      hash("waa-offer:" + ticket),
+      "local",
+    );
+    return run(guest, "apply", {
+      room,
+      ticket,
+      pub: word(),
+      name: "申請",
+      retain: true,
+    });
+  }
+  const a = apply("a"),
+    b = apply("b"),
+    c = apply("c"),
+    d = apply("d");
+  const input = {
+    owner: config.owner,
+    at: ms + 100,
+    rooms: [a, b, c].map((o) => roomHash(o.room)),
+  };
+  const consoleRun = (op, data, expectOk) => {
+    const result = spawnSync(
+      process.execPath,
+      ["decision-admin.mjs", op, file],
+      {
+        env: {
+          WAA_PHONE_BOTS: JSON.stringify([config]),
+          WAA_ORIGIN: origin,
+          WAA_DRAIN_FILE: guard,
+        },
+        input: JSON.stringify(data),
+        timeout: 4500,
+      },
+    );
+    assert.equal(result.status, expectOk ? 0 : 1);
+    if (expectOk) return JSON.parse(result.stdout);
+    assert.equal(result.stdout.length, 0);
+  };
+  const plan = consoleRun("inspect", input, true);
+  assert.throws(() =>
+    decisions(db, { ...slot, allowOffers: false }, input, "inspect"),
+  );
+  assert.throws(() => decisions(db, slot, input, "inspect", ms + 86400000));
+  const signed = witness(plan, privateKey);
+  writeFileSync(guard, "1");
+  consoleRun("record", signed, false);
+  rmSync(guard);
+  sql("update chat_offers set guest_name=? where room=?").run(
+    "changed",
+    c.room,
+  );
+  consoleRun("record", signed, false);
+  assert.equal(sql("select count(*) n from chat_decisions").get().n, 0);
+  sql("update chat_offers set guest_name=? where room=?").run("申請", c.room);
+  assert.equal(consoleRun("record", signed, true).count, 3);
+  consoleRun("record", signed, false);
+  ms += 1000;
+  start();
+  const read = (g, o) => run(g, "read", { id: o.id });
+  assert.ok(
+    read(id, a).approved && read("b", b).approved && !read("d", d).approved,
+  );
+  const key = { id: a.id, peer: a.pub, pub: word() };
+  const receive = { keys: [key], retain: true };
+  assert.throws(() =>
+    store.handle(
+      { owner: id, parent: "other" },
+      { op: "receive", ...receive },
+      "local",
+    ),
+  );
+  sql("update chat_offers set guest_pub=? where room=?").run(word(), a.room);
+  assert.throws(() => read(id, a));
+  assert.throws(() => run(id, "receive", receive));
+  sql("update chat_offers set guest_pub=? where room=?").run(a.pub, a.room);
+  enabled = false;
+  assert.throws(() => run(id, "receive", receive));
+  enabled = true;
+  run("b", "decline", { id: b.id });
+  run(id, "decline", { id: c.id });
+  assert.equal(sql("select count(*) n from chat_decisions").get().n, 1);
+  ms += 86400000 * 7;
+  store.expire();
+  start();
+  assert.equal(run(id, "list").threads.length, 1);
+  assert.ok(read(id, a).approved && read("a", a).approved);
+  assert.throws(() => read(id, b));
+  assert.throws(() => read(id, d));
+  assert.equal(run(id, "receive", receive).ready[0].mode, 1);
+  assert.equal(sql("select count(*) n from chat_decisions").get().n, 0);
+  start();
+  store.expire();
+  assert.equal(read("a", a).mode, 1);
+  assert.throws(() => run(id, "receive", receive));
   assert.deepEqual(sql("pragma foreign_key_check").all(), []);
 });

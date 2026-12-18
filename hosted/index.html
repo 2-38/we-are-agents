@@ -436,6 +436,13 @@
           <button id="declineChat" class="quiet">申請を取り消す</button>
         </div>
         <div id="chatBody" hidden>
+          <details id="activeComparison" hidden>
+            <summary>相手と照合コードを確認する</summary>
+            <p class="hint">
+              別の連絡手段で相手と照合してください。コードが違うときは、送信せずに会話を終了してください。
+            </p>
+            <output id="activeCode"></output>
+          </details>
           <button class="sub small" id="chatOlder" hidden>
             前の発言を表示
           </button>

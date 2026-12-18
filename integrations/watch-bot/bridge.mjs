@@ -248,8 +248,9 @@ function readPrivate(path) {
 }
 async function main() {
   process.umask(0o077);
-  const [mode, path, output] = process.argv.slice(2);
-  check(process.argv.length === (mode === "invite" ? 5 : 4));
+  const [mode, path, output, applicationFile] = process.argv.slice(2);
+  const witness = mode === "witness-owner-decision";
+  check(process.argv.length === (witness ? 6 : mode === "invite" ? 5 : 4));
   check(isAbsolute(path));
   const root = dirname(path),
     dir = statSync(root);
@@ -295,7 +296,7 @@ async function main() {
       pin.pub === publicPoint(privateKey),
   );
   if (mode === "check") return;
-  if (mode === "invite") {
+  if (mode === "invite" || witness) {
     check(isAbsolute(output));
     const dir = statSync(dirname(output));
     check(
@@ -310,7 +311,51 @@ async function main() {
       0o600,
     );
     try {
-      const result = await invitation({ origin, owner, privateKey, current });
+      let result;
+      if (witness) {
+        // Only a local operator can request this offline signature. It is
+        // useless to an HTTP client or to the signer without console access.
+        check(isAbsolute(applicationFile));
+        const { decisionPayload } = await import("../../hosted/contacts.mjs");
+        const data = JSON.parse(readPrivate(applicationFile));
+        const { pins, rooms, at } = data;
+        check(
+          data.origin === origin &&
+            data.owner === owner &&
+            data.pub === pin.pub &&
+            data.mode === "two-way" &&
+            Array.isArray(pins) &&
+            Array.isArray(rooms) &&
+            rooms.length === pins.length &&
+            pins.length > 0 &&
+            pins.length <= 16 &&
+            new Set(pins).size === pins.length &&
+            new Set(rooms).size === rooms.length &&
+            pins.every(word) &&
+            rooms.every(
+              (x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x),
+            ) &&
+            Number.isSafeInteger(at) &&
+            at <= Date.now() &&
+            Date.now() - at < 86400000,
+        );
+        await current();
+        result = {
+          origin,
+          owner,
+          pub: pin.pub,
+          mode: "two-way",
+          pins,
+          rooms,
+          at,
+          seals: pins.map((p) =>
+            sign("sha256", decisionPayload(origin, owner, p, at), {
+              key: privateKey,
+              dsaEncoding: "ieee-p1363",
+            }).toString("base64url"),
+          ),
+        };
+      } else result = await invitation({ origin, owner, privateKey, current });
       writeFileSync(fd, JSON.stringify(result) + "\n");
     } finally {
       closeSync(fd);

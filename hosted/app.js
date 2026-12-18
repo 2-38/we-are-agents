@@ -2846,6 +2846,7 @@ function createChatView() {
     hasChats = false,
     indexEpoch = 0,
     priorIndex,
+    receiving,
     refreshing = false;
   function status(message = "") {
     $("chatStatus").textContent = message;
@@ -2867,6 +2868,8 @@ function createChatView() {
       $("chatActions").hidden =
         true;
     $("compared").checked = false;
+    $("activeComparison").open = false;
+    $("activeCode").textContent = "";
     $("prepareChat").disabled = $("declineChat").disabled = false;
     $("bothWays").disabled = $("oneWay").disabled = true;
     for (const id of [
@@ -2928,6 +2931,7 @@ function createChatView() {
     return t.local === "offer" ? "自分の Bot から招待" : sources[t.origin];
   }
   function rowTitle(t) {
+    if (t.approved) return "承認済み";
     return t.closed
       ? "終了"
       : t.mode < 0
@@ -2994,9 +2998,85 @@ function createChatView() {
     });
     button(controls, "取り消す", () => revoke(invite.room)).className = "quiet";
   }
+  // Activation publishes only fresh public keys. The owner already made the
+  // decision for these exact requests. Rendering a page never consumes them.
+  async function receiveApproved(rows, active) {
+    const account = login,
+      store = scope;
+    const usable = () =>
+      login === account && store === scope && canPaint() && active();
+    if (receiving || !usable()) throw Error();
+    const keys = [];
+    receiving = true;
+    try {
+      for (const t of rows) {
+        if (!usable() || !t.approved || !t.host || !t.preparing || !t.peer)
+          throw Error();
+        const pub = await prepareDialog(store);
+        keys.push({ id: t.id, peer: t.peer, pub });
+      }
+      if (!usable()) throw Error();
+      const { ready } = await request("receive", { keys, retain: true });
+      if (
+        !Array.isArray(ready) ||
+        ready.length !== rows.length ||
+        !ready.every(
+          (r, i) =>
+            r.id === keys[i].id &&
+            r.pub === keys[i].pub &&
+            r.peer === keys[i].peer &&
+            r.room === rows[i].room &&
+            r.host &&
+            !r.preparing &&
+            !r.closed &&
+            r.mode === 1,
+        )
+      )
+        throw Error();
+      return ready;
+    } finally {
+      receiving = false;
+    }
+  }
+  function addDelivery(list, rows) {
+    const forLogin = login;
+    const message = element(
+      list,
+      "p",
+      "会話の鍵はこのブラウザに残ります。今後も同じブラウザで開いてください。",
+    );
+    message.className = "hint";
+    message.setAttribute("role", "status");
+    const active = () =>
+      login === forLogin && panel === "watch" && open.isConnected;
+    const open = button(
+      list,
+      "このブラウザで" + rows.length + "件を開く",
+      async () => {
+        if (receiving || !active()) return;
+        open.disabled = true;
+        message.textContent = "会話ごとに鍵を作っています…";
+        try {
+          await receiveApproved(rows, active);
+          if (active()) message.textContent = "会話を開きました。";
+        } catch {
+          if (active())
+            message.textContent =
+              "会話を開けませんでした。通信とブラウザの保存設定を確認して、もう一度お試しください。";
+        } finally {
+          open.disabled = false;
+          if (login === forLogin) await refreshIndex();
+        }
+      },
+    );
+    open.id = "receiveApproved";
+    open.className = "";
+  }
   function drawIndex({ threads, invites }) {
     const open = threads.filter((t) => !t.closed);
-    const pending = open.filter((t) => t.mode < 0);
+    const pending = open.filter((t) => t.mode < 0 && !t.approved);
+    const approved = open.filter((t) => t.approved);
+    const deliveries = approved.filter((t) => t.host && t.preparing);
     const list = $("cloudIndex"),
       history = $("cloudHistory");
     $("newChat").hidden = !open.some((t) => t.unread || (t.mode < 0 && t.host));
@@ -3012,6 +3092,8 @@ function createChatView() {
       box.className = "cloudRows";
       for (const row of rows) render(box, row);
     };
+    group(list, "承認済み", approved);
+    if (deliveries.length) addDelivery(list, deliveries);
     group(list, "参加申請", pending);
     group(
       list,
@@ -3219,10 +3301,18 @@ function createChatView() {
     v.prepareWarning = "";
     v.serial++;
     v.busy = false;
-    const { id, peer, room } = v.t;
+    const { id, peer, room, approved } = v.t;
     $("prepareChat").disabled = true;
     $("declineChat").disabled = true;
     try {
+      if (approved) {
+        const [ready] = await receiveApproved([v.t], () => inView(v));
+        if (inView(v)) {
+          v.t = ready;
+          status();
+        }
+        return;
+      }
       const pub = await prepareDialog(scope);
       if (!inView(v) || !canPaint()) return;
       const ready = await request("prepare", { id, peer, pub, retain: true });
@@ -3241,8 +3331,9 @@ function createChatView() {
       status();
     } catch {
       if (inView(v))
-        v.prepareWarning =
-          "照合コードを表示できませんでした。通信とブラウザの保存設定を確認して、もう一度お試しください。";
+        v.prepareWarning = approved
+          ? "会話を開けませんでした。通信とブラウザの保存設定を確認して、もう一度お試しください。"
+          : "照合コードを表示できませんでした。通信とブラウザの保存設定を確認して、もう一度お試しください。";
     } finally {
       v.preparing = false;
       v.saving = false;
@@ -3262,7 +3353,9 @@ function createChatView() {
       forget:
         "自分の履歴から削除しますか？　元に戻せません。相手の履歴には残ります。",
       decline: v.t?.host
-        ? "この申請を断りますか？"
+        ? v.t.approved
+          ? "承認を取り消しますか？"
+          : "この申請を断りますか？"
         : "この申請を取り消しますか？",
     }[op];
     if (warning && !confirm(warning)) return;
@@ -3463,7 +3556,9 @@ function createChatView() {
       (t.closed
         ? " · 履歴のみ"
         : waiting
-          ? " · 承認期限 " + formatChatDate(t.until)
+          ? t.approved
+            ? " · 鍵の準備待ち"
+            : " · 承認期限 " + formatChatDate(t.until)
           : " · 本文の保存期限なし") +
       (t.local === "phone" ? " · 送信は本人が操作" : "");
     $("chatApproval").hidden = !waiting;
@@ -3471,28 +3566,49 @@ function createChatView() {
     $("chatEnd").hidden = t.closed;
     $("chatForget").hidden = !t.closed;
     $("chatBody").hidden = waiting || !v.link;
+    $("activeComparison").hidden =
+      waiting ||
+      !v.link ||
+      t.closed ||
+      !(t.local === "offer" || t.origin === "offer");
+    $("activeCode").textContent = $("activeComparison").hidden
+      ? ""
+      : v.link.code;
     $("chatDirect").hidden = !v.link || t.closed || t.mode !== 1;
     if ($("chatDirect").hidden) v.direct?.close();
     if (waiting) {
       $("comparison").textContent = v.link?.code ?? "";
       $("comparison").hidden = !!t.preparing;
-      $("approvalTitle").textContent = t.preparing
-        ? t.host
-          ? "Bot からの招待に申請が届きました"
-          : "参加を申請しました"
-        : "会話の照合コード";
+      $("approvalTitle").textContent = t.approved
+        ? "双方向で承認済みです"
+        : t.preparing
+          ? t.host
+            ? "Bot からの招待に申請が届きました"
+            : "参加を申請しました"
+          : "会話の照合コード";
       $("prepareChat").hidden = !t.preparing || !t.host;
-      $("compareHint").textContent = t.preparing
+      $("prepareChat").textContent = t.approved
+        ? "このブラウザで会話を開く"
+        : "このブラウザで照合コードを表示";
+      $("compareHint").textContent = t.approved
         ? t.host
-          ? "会話に使うブラウザで照合コードを表示してください。会話の鍵はこのブラウザに残ります。承認はコードを確認したあとです。"
-          : "相手が準備すると、ここに照合コードが表示されます。あとで同じブラウザの「会話」から確認できます。"
-        : !v.link
-          ? "会話の鍵を保存したブラウザで開いてください。"
-          : t.host
-            ? "別の連絡手段で相手とコードを確認してください。"
-            : "招待した人にこのコードを伝えてください。承認されるとここに会話が届きます。";
+          ? "このブラウザで開くと、相手とやり取りできます。会話の鍵はこのブラウザに残ります。"
+          : "相手が会話を開くと、このブラウザでやり取りできます。今は画面を閉じて大丈夫です。"
+        : t.preparing
+          ? t.host
+            ? "会話に使うブラウザで照合コードを表示してください。会話の鍵はこのブラウザに残ります。承認はコードを確認したあとです。"
+            : "相手が準備すると、ここに照合コードが表示されます。あとで同じブラウザの「会話」から確認できます。"
+          : !v.link
+            ? "会話の鍵を保存したブラウザで開いてください。"
+            : t.host
+              ? "別の連絡手段で相手とコードを確認してください。"
+              : "招待した人にこのコードを伝えてください。承認されるとここに会話が届きます。";
       $("chatDecisions").hidden = !t.host || !v.link;
-      $("declineChat").textContent = t.host ? "申請を断る" : "申請を取り消す";
+      $("declineChat").textContent = t.host
+        ? t.approved
+          ? "承認を取り消す"
+          : "申請を断る"
+        : "申請を取り消す";
     }
     compose(v);
     if (!waiting && v.link) {
