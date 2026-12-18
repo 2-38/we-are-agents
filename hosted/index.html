@@ -127,9 +127,7 @@
             <li id="stepDevice">
               <div>
                 <h2>AI と一緒に使う</h2>
-                <p id="firstDeviceHint">
-                  外部アプリやパソコンで会話するときに設定します。
-                </p>
+                <p id="firstDeviceHint">いつもの AI に接続の設定を頼めます。</p>
                 <span class="state" id="deviceState"></span>
               </div>
               <a class="button sub" href="#devices">AI をつなぐ</a>
@@ -147,6 +145,58 @@
     </section>
     <section hidden id="devices" class="page">
       <h1>自分の AI をつなぐ</h1>
+      <div id="assistantPanel" hidden>
+        <div class="card">
+          <div class="assistantPath" aria-hidden="true">
+            <span>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              >
+                <rect x="6" y="2" width="12" height="20" rx="3" />
+                <path d="M11 18.5h2" />
+              </svg>
+            </span>
+            <i></i>
+            <span>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              >
+                <path
+                  d="M10 4c.9 6.2 1.8 7.1 8 8-6.2.9-7.1 1.8-8 8-.9-6.2-1.8-7.1-8-8 6.2-.9 7.1-1.8 8-8Z"
+                />
+                <path d="M19 2v5m-2.5-2.5h5M19 17v4m-2-2h4" />
+              </svg>
+            </span>
+          </div>
+          <h2 id="assistantHeading">いつもの AI に設定をおまかせ</h2>
+          <p id="assistantHelp">
+            AI
+            に依頼文を送ると、接続の準備が始まります。ここに戻ってパスキーで許可すれば完了です。
+          </p>
+          <button class="large" id="assistantStart" disabled>
+            AI に設定を頼む
+          </button>
+          <button class="sub" id="assistantRetry" hidden>もう一度確認</button>
+          <p role="status" id="assistantStatus"></p>
+          <div id="assistantText" hidden></div>
+          <div class="row" id="assistantActions" hidden>
+            <button class="sub" id="assistantCopy">依頼文をコピー</button>
+            <button class="quiet" id="assistantCancel">取り消す</button>
+          </div>
+          <p class="hint" id="assistantScope">
+            AI の名前で招待や参加ができます。会話の内容は AI に送られません。
+          </p>
+        </div>
+      </div>
       <div id="phonePanel" hidden>
         <div class="card">
           <div class="row">
@@ -156,6 +206,11 @@
           <p id="phoneHint"></p>
           <p class="hint" id="offerHint" hidden></p>
           <button class="large" id="phoneConnect"></button>
+          <div id="phoneResume" hidden>
+            <button id="resumeAI" class="large">AI に再接続を頼む</button>
+            <button id="resumeCopy" class="sub" hidden>依頼文をコピー</button>
+            <div id="resumeText" hidden></div>
+          </div>
           <div id="phoneControls" hidden>
             <button class="large" id="phoneUse"></button>
             <div class="row">
@@ -163,18 +218,21 @@
               <button class="quiet" id="phoneStop">接続を終了</button>
             </div>
           </div>
+          <button id="declineSetup" class="quiet" hidden>依頼を取り消す</button>
           <p id="phoneNotice" role="status"></p>
         </div>
+      </div>
+      <div id="deviceMore">
         <button
           class="quiet"
           id="phoneMore"
           aria-expanded="false"
           aria-controls="manualDevice"
         >
-          端末コードで別の AI をつなぐ
+          手動で設定する
         </button>
       </div>
-      <div id="manualDevice">
+      <div id="manualDevice" hidden>
         <p class="lead">
           CLI はパソコンやサーバーで動くプログラムです。外部の AI
           に、選んだ操作だけを許可できます。スマホで相手と話す場合は<a
@@ -233,14 +291,14 @@
           >
         </div>
       </div>
-      <div class="group">
+      <div class="group" id="permissionGroup" hidden>
         <div class="group-head">
           <h2 id="permissionHeading">接続と許可</h2>
           <button id="reloadPermissions" class="sub small">更新</button>
         </div>
         <div id="permissions" class="rows"></div>
       </div>
-      <div class="zone">
+      <div class="zone" id="disconnectGroup" hidden>
         <button id="disconnect" class="sub">すべての接続を解除</button>
         <p class="hint">
           Bot と CLI の接続を終了し、未使用の端末コードを無効にします。
@@ -250,6 +308,10 @@
     <section hidden id="setup" class="page">
       <p id="preview" class="callout"></p>
       <h1 id="setupTitle">相手を招待</h1>
+      <div id="simpleInvite" hidden>
+        <p id="simpleSummary"></p>
+        <button class="quiet" id="editInvite">招待の設定を変更</button>
+      </div>
       <div
         class="modeChoice"
         id="chatMode"
@@ -649,29 +711,32 @@
             <h2>Bot</h2>
             <a href="/guide#bot" target="_blank" rel="noopener">使い方</a>
           </div>
-          <p id="phoneShortcut" hidden>
-            <a href="#devices">スマホで自分の Bot をつなぐ</a>
-          </p>
+          <p id="phoneShortcut"><a href="#devices">AI をつなぐ</a></p>
           <p>
             登録しても会話には参加しません。接続ごとに申請と承認が必要です。
           </p>
           <div id="bots" class="rows"></div>
-          <div class="inline">
-            <label>Bot名<input id="botname" maxlength="40" /></label
-            ><button id="pair" class="sub">登録コードを発行</button>
-          </div>
-          <div id="botCode" class="codebox">
-            <span class="label">登録コード</span>
-            <output id="code"></output>
-            <p>
-              5分以内に1回だけ使えます。本人が CLI
-              の非表示入力に直接入力してください。
-            </p>
-          </div>
-          <div class="row quietRow">
-            <button id="cancelpair" class="quiet small">コードを全失効</button>
-            <button id="reloadBots" class="quiet small">一覧を更新</button>
-          </div>
+          <details id="manualPair">
+            <summary>Bot を手動で登録する</summary>
+            <div class="inline">
+              <label>Bot名<input id="botname" maxlength="40" /></label
+              ><button id="pair" class="sub">登録コードを発行</button>
+            </div>
+            <div id="botCode" class="codebox">
+              <span class="label">登録コード</span>
+              <output id="code"></output>
+              <p>
+                5分以内に1回だけ使えます。本人が CLI
+                の非表示入力に直接入力してください。
+              </p>
+            </div>
+            <div class="row quietRow">
+              <button id="cancelpair" class="quiet small">
+                コードを全失効
+              </button>
+              <button id="reloadBots" class="quiet small">一覧を更新</button>
+            </div>
+          </details>
         </div>
         <div id="deletion" class="card danger">
           <h2>アカウントの削除</h2>

@@ -50,6 +50,7 @@ async function api(action, body = {}) {
         "watch",
         "send",
         "permissions",
+        "setup",
         "terminate",
         "unwatch",
         "disconnect",
@@ -500,12 +501,17 @@ function showUpdate() {
   const text = switching
     ? "公開版の切り替え中です。終わったら同じブラウザでログインしてください。"
     : waiting && panel === "devices"
-      ? "公開版の更新待ちです。CLI で使う端末コードは更新後に発行してください。"
+      ? "公開版の更新待ちです。新しい接続は更新後に始めてください。"
       : waiting && panel === "setup"
         ? "公開版の更新待ちです。クラウド会話では引き続き招待や申請ができます。一時会話は更新後に始めてください。"
         : "";
   if (hint.textContent !== text) hint.textContent = text;
   hint.hidden = !text;
+  $("resumeAI").disabled = switching || waiting || !!resuming;
+  $("assistantStart").disabled =
+    switching || waiting || !!sharing || !assistant?.id;
+  $("phoneConnect").disabled =
+    switching || waiting || !!phoneOperation || !phone?.online;
   // Do not offer a short-lived code when its one permitted use is blocked.
   $("issue").disabled =
     switching ||
@@ -528,6 +534,9 @@ function clearAccount() {
   clearTimeout(expiration);
   const previous = login;
   login = scope = undefined;
+  hasOthers = false;
+  clearAssistant();
+  toggleManual(!$("guideBack").hidden);
   updatePhone();
   clearDevices();
   if (session) stop();
@@ -919,20 +928,24 @@ const plainStep = $("firstDeviceHint").textContent;
 function updatePhoneChoice() {
   const chosen = $("usePhone").checked;
   const linked = phone?.link;
+  if (!chosen || !linked || linked !== selectedPhone)
+    $("simpleInvite").hidden = true;
   const nameOnly = !!memberLink || offerFormat.test(fragment);
   $("phoneFirst").hidden = !phone || !!linked || nameOnly;
   $("phoneChoice").hidden = nameOnly || (!chosen && !linked);
   $("phoneAs").textContent =
     chosen && (!linked || linked !== selectedPhone)
-      ? "Bot の接続が終了しました"
+      ? "接続が終了しました"
       : (phone?.name ?? "Bot") +
         (joining ? " として参加する" : " として招待する");
   $("phoneChoiceHint").textContent =
     chosen && (!linked || linked !== selectedPhone)
       ? "「AI をつなぐ」でつなぎ直し、Bot を選び直してください。"
-      : cloudMode
-        ? "相手には Bot 名が表示されます。メッセージは自分で送ります。"
-        : "相手に Bot 名と ID が表示されます。メッセージは自分で送ります。";
+      : phone?.kind && cloudMode
+        ? "この名前が相手に表示されます。メッセージは自分で送ります。"
+        : cloudMode
+          ? "相手には Bot 名が表示されます。メッセージは自分で送ります。"
+          : "相手に Bot 名と ID が表示されます。メッセージは自分で送ります。";
   $("nicknameField").hidden = chosen || (joining && $("human").checked);
   $("human").disabled = chosen;
   $("destination").disabled = chosen;
@@ -954,27 +967,332 @@ $("useDisplay").onclick = () => {
 };
 $("human").onchange = updatePhoneChoice;
 $("usePhone").onchange = () => choosePhone($("usePhone").checked);
+// The owner sends only an expiring request for a public key. The reply must
+// still come from a live signer and pass the owner's WebAuthn confirmation.
+let assistant,
+  assistantTimer,
+  sharing,
+  hasOthers = false;
+const assistantTitle = $("assistantHeading").textContent;
+const assistantIntro = $("assistantHelp").textContent;
+function assistantMessage(id) {
+  return (
+    "WeAreAgents の接続を設定してください。あなた専用のブラウザでこのリンクを開き、準備できたらページを開いたまま私に知らせてください。専用ブラウザがなければ、リンク先の「端末で設定する AI へ」を参照してください。ログインや承認は私がします。認証情報は求めないでください。\n" +
+    location.origin +
+    "/agent#setup." +
+    id
+  );
+}
+function clearAssistant() {
+  clearTimeout(assistantTimer);
+  assistant = sharing = undefined;
+  $("assistantText").hidden = true;
+  $("assistantText").textContent = $("assistantStatus").textContent = "";
+  $("assistantPanel").hidden = true;
+  $("assistantRetry").hidden = true;
+  $("assistantStart").disabled = true;
+}
+function checkAssistant() {
+  clearTimeout(assistantTimer);
+  if (!assistant?.active || panel !== "devices" || !login || document.hidden)
+    return;
+  assistantTimer = setTimeout(async () => {
+    if (document.hidden || !login || panel !== "devices") return;
+    if (!assistant?.active) return;
+    if (phoneOperation || sharing) return checkAssistant();
+    try {
+      const id = assistant.id,
+        sequence = phoneSequence;
+      const state = await api("setup", { op: "status", id });
+      if (panel !== "devices" || document.hidden || id !== assistant?.id)
+        return;
+      if (phoneOperation || sequence !== phoneSequence || sharing)
+        return checkAssistant();
+      updatePhone(state.phone);
+      renderAssistant(state.setup);
+    } catch {
+      if (assistant?.active) {
+        $("assistantStatus").textContent = "接続状況を確認しています。";
+        checkAssistant();
+      }
+    }
+  }, 2500);
+}
+function renderAssistant(next) {
+  $("assistantRetry").hidden = true;
+  const previous = assistant;
+  if (!next) return clearAssistant();
+  if (previous?.id !== next.id) {
+    clearAssistant();
+    if (previous?.active)
+      $("assistantStatus").textContent =
+        "前の依頼は終了しました。もう一度依頼できます。";
+  }
+  assistant = next;
+  const active = !!next.active;
+  if ($("assistantStatus").textContent === "接続状況を確認しています。")
+    $("assistantStatus").textContent = "";
+  $("assistantPanel").hidden = !!phone;
+  $("assistantPanel").classList.toggle("waiting", active);
+  $("assistantHeading").textContent = next.full
+    ? "登録できる AI の上限です"
+    : active
+      ? "AI の準備を待っています"
+      : assistantTitle;
+  $("assistantHelp").textContent = next.full
+    ? "「設定」で使っていない Bot の登録を解除してください。"
+    : active
+      ? "AI がリンクを開くと、ここに確認画面が出ます。自分の AI から準備完了の返事を待ってください。"
+      : assistantIntro;
+  $("assistantStart").disabled = !!sharing || !next.id || !!updatePhase;
+  $("assistantStart").hidden = active || !!next.full;
+  $("assistantActions").hidden = !active;
+  $("assistantScope").hidden = !!next.full;
+  $("assistantScope").textContent = active
+    ? "依頼は最長10分間有効です。心当たりのない接続は許可しないでください。"
+    : "AI の名前で招待や参加ができます。会話の内容は AI に送られません。";
+  if (phone) {
+    $("assistantText").hidden = true;
+    $("assistantText").textContent = "";
+  }
+  checkAssistant();
+}
+async function deliverInstruction(share, text) {
+  if (share) await navigator.share({ text });
+  else await navigator.clipboard.writeText(text);
+}
+function deliveryStatus(failed, share, text, parent, notice) {
+  if (failed && !share) {
+    const field = document.createElement("textarea");
+    field.readOnly = true;
+    field.spellcheck = false;
+    field.autocomplete = "off";
+    field.rows = 5;
+    field.setAttribute("aria-label", "AI に送る依頼文");
+    field.value = text;
+    parent.replaceChildren(field);
+    parent.hidden = false;
+    field.select();
+    notice.textContent =
+      "依頼文を選択しました。コピーして AI に貼り付けてください。";
+  } else if (!share) {
+    notice.textContent =
+      "依頼文をコピーしました。AI のチャットに貼り付けて送ってください。";
+  } else if (failed) {
+    notice.textContent =
+      "共有しなかった場合は、依頼文をコピーして AI に渡せます。";
+  }
+}
+async function sendSetup(share) {
+  if (
+    !login ||
+    updatePhase ||
+    phone ||
+    sharing ||
+    !assistant?.id ||
+    panel !== "devices"
+  )
+    return;
+  const id = assistant.id,
+    text = assistantMessage(id);
+  const op = (sharing = { id });
+  const current = () =>
+    sharing === op &&
+    assistant?.id === id &&
+    login &&
+    !phone &&
+    panel === "devices";
+  $("assistantStart").disabled = true;
+  $("assistantStatus").textContent = "";
+  $("assistantText").hidden = true;
+  $("assistantText").replaceChildren();
+  // Do not await the network before invoking the user-gesture-only APIs.
+  const ready = assistant.active
+    ? Promise.resolve()
+    : api("setup", { op: "start", id });
+  const [created, delivered] = await Promise.allSettled([
+    ready,
+    deliverInstruction(share, text),
+  ]);
+  if (sharing !== op) return;
+  try {
+    if (!current()) return;
+    if (created.status !== "fulfilled") {
+      // A lost response can follow a successful start. Check the same
+      // request without ever submitting a second one on the user's behalf.
+      const state = await api("setup", { op: "status", id }).catch(() => null);
+      if (!current()) return;
+      if (state?.setup?.id !== id || !state.setup.active) {
+        $("assistantStatus").textContent =
+          "依頼を準備できませんでした。送ったリンクは使わず、もう一度お試しください。";
+        return;
+      }
+    }
+    deliveryStatus(
+      delivered.status === "rejected",
+      share,
+      text,
+      $("assistantText"),
+      $("assistantStatus"),
+    );
+  } finally {
+    if (sharing === op) {
+      sharing = undefined;
+      $("assistantStart").disabled = !!updatePhase;
+      if (login && panel === "devices") await permissions();
+    }
+  }
+}
+$("assistantStart").onclick = run(() =>
+  sendSetup(typeof navigator.share === "function"),
+);
+$("assistantCopy").onclick = run(() => sendSetup(false));
+$("assistantCancel").onclick = $("declineSetup").onclick = run(async () => {
+  if (!login || !assistant?.active || panel !== "devices" || phoneOperation)
+    return;
+  const id = assistant.id;
+  sharing = undefined;
+  try {
+    await api("setup", { op: "cancel", id });
+  } finally {
+    if (assistant?.id === id) {
+      clearAssistant();
+      await permissions();
+      if (!assistant?.active && !phone)
+        $("assistantStatus").textContent = "依頼を取り消しました。";
+    }
+  }
+});
+let resuming, resumeTimer;
+// The normal session check runs every 15 seconds. Give a newly restarted
+// signer a faster path while the owner is waiting on this screen.
+function watchResume(ref, attempts = 5) {
+  clearTimeout(resumeTimer);
+  if (
+    !attempts ||
+    document.hidden ||
+    !login ||
+    panel !== "devices" ||
+    phone?.resume !== ref
+  )
+    return;
+  resumeTimer = setTimeout(async () => {
+    if (
+      document.hidden ||
+      !login ||
+      panel !== "devices" ||
+      phone?.resume !== ref
+    )
+      return;
+    const current = phoneSequence;
+    const state = await api("me").catch(() => null);
+    if (
+      state?.login === login &&
+      login &&
+      phone?.resume === ref &&
+      current === phoneSequence &&
+      !phoneOperation
+    )
+      updatePhone(state.phone);
+    watchResume(ref, attempts - 1);
+  }, 2500);
+}
+function clearResume() {
+  clearTimeout(resumeTimer);
+  resuming = undefined;
+  $("resumeAI").disabled = !!updatePhase;
+  $("resumeCopy").hidden = $("resumeText").hidden = true;
+  $("resumeText").replaceChildren();
+}
+async function requestResume(share) {
+  if (
+    panel !== "devices" ||
+    updatePhase ||
+    !phone?.resume ||
+    resuming ||
+    !login
+  )
+    return;
+  const current = (resuming = { login, ref: phone.resume });
+  const text =
+    "WeAreAgents の接続を再開してください。" +
+    (phone.kind === "cli"
+      ? "前に使った専用端末で、再開リンクを接続用プログラムの標準入力に渡してください。"
+      : "前に使った専用ブラウザで再開リンクを開き、ページを開いたままにしてください。") +
+    "準備ができたら知らせてください。ログインや許可は私がします。新しく登録せず、認証情報は求めないでください。\n" +
+    location.origin +
+    "/agent#resume." +
+    current.ref;
+  const notice = $("phoneNotice");
+  $("resumeText").replaceChildren();
+  $("resumeText").hidden = true;
+  $("resumeAI").disabled = true;
+  notice.textContent = "";
+  const failed = await deliverInstruction(share, text).then(
+    () => false,
+    () => true,
+  );
+  if (resuming !== current) return;
+  resuming = undefined;
+  $("resumeAI").disabled = !!updatePhase;
+  if (
+    login !== current.login ||
+    current.ref !== phone?.resume ||
+    panel !== "devices"
+  )
+    return;
+  watchResume(current.ref);
+  if (share) $("resumeCopy").hidden = false;
+  deliveryStatus(failed, share, text, $("resumeText"), notice);
+  if (!notice.textContent)
+    notice.textContent = "AI が応答すると、この画面で接続を許可できます。";
+}
+$("resumeAI").onclick = run(() =>
+  requestResume(typeof navigator.share === "function"),
+);
+$("resumeCopy").onclick = run(() => requestResume(false));
+function connectionGroups() {
+  const manual = !$("manualDevice").hidden;
+  $("permissionGroup").hidden = !(
+    hasOthers ||
+    manual ||
+    (phone && !phone.kind && !phone.link)
+  );
+  $("disconnectGroup").hidden = !(hasOthers || manual);
+}
 function toggleManual(open) {
+  if (!open && !$("manualDevice").hidden) {
+    deviceGeneration++;
+    clearCode();
+  }
   $("manualDevice").hidden = !open;
   $("phoneMore").setAttribute("aria-expanded", String(open));
-  $("phoneMore").textContent = open
-    ? "端末コードの設定を閉じる"
-    : "端末コードで別の AI をつなぐ";
+  $("phoneMore").textContent = open ? "手動設定を閉じる" : "手動で設定する";
+  connectionGroups();
 }
 $("phoneMore").onclick = () => toggleManual($("manualDevice").hidden);
 function updatePhone(next) {
   const prior = phone;
   phone = next;
   phoneSequence++;
-  $("phonePanel").hidden = $("phoneShortcut").hidden = !phone;
+  $("phonePanel").hidden = !phone;
+  $("phoneResume").hidden = !phone?.resume;
+  if (prior?.resume !== phone?.resume) {
+    clearResume();
+    $("phoneNotice").textContent = "";
+  }
+  $("declineSetup").hidden = !phone?.pending;
+  $("declineSetup").disabled = !!phoneOperation;
+  $("assistantPanel").hidden = !!phone || !assistant;
+  if (phone && !phone.pending) clearAssistant();
+  connectionGroups();
   $("offerHint").hidden = !phone?.allowOffers;
   $("offerHint").textContent = !phone?.allowOffers
     ? ""
     : phone.bot
       ? "この Bot は未接続でも招待リンクを発行できます。申請は「会話」に届き、承認はあなたが行います。発行を止めるには「設定」で登録を解除してください。"
       : "登録すると、この Bot はあなたが Watch を閉じていても招待リンクを発行できます。申請の承認や本文の読み書きはできません。";
-  if (prior?.ref !== phone?.ref || !phone)
-    toggleManual(!phone || !$("guideBack").hidden);
+  if (prior?.ref !== phone?.ref) toggleManual(!$("guideBack").hidden);
   if (prior?.link !== phone?.link || !phone) $("phoneNotice").textContent = "";
   if (!phone) {
     $("firstDeviceHint").textContent = plainStep;
@@ -986,41 +1304,63 @@ function updatePhone(next) {
     else choosePhone(false);
     return;
   }
-  $("firstDeviceHint").textContent = phone.link
-    ? "Bot の名前で招待や参加ができます。メッセージは自分で送ります。"
-    : phone.name + " をこの端末のパスキーでつなぎます。";
+  $("firstDeviceHint").textContent = phone.pending
+    ? "AI が接続を準備しています。許可はここから進められます。"
+    : phone.link
+      ? "接続した名前で招待や参加ができます。メッセージは自分で送ります。"
+      : phone.name + " をこの端末のパスキーでつなぎます。";
   $("phoneName").textContent = phone.name;
   $("phoneState").textContent = phone.link
     ? "接続済み"
-    : phone.elsewhere
-      ? "別の端末で接続中"
-      : phone.online
-        ? "待機中"
-        : "オフライン";
+    : phone.pending && phone.online
+      ? "許可待ち"
+      : phone.elsewhere
+        ? "別の端末で接続中"
+        : phone.online
+          ? "待機中"
+          : "オフライン";
   $("phoneState").classList.toggle("ready", !!phone.link);
-  $("phoneHint").textContent = phone.link
-    ? new Date(phone.end).toLocaleTimeString("ja-JP", {
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }) +
-      " まで、この Bot の名前で招待や参加ができます。Bot に本文は届かず、自動返信もしません。"
-    : phone.elsewhere
-      ? "下の「接続と許可」で前の接続を終了できます。"
-      : !phone.online
-        ? "Bot の応答を待っています。自動で状態を更新します。"
-        : "本人確認すると、最長2時間、この Bot で招待や参加ができます。発言は自分で入力して送ります。";
-  $("phoneConnect").hidden = !!phone.link || !!phone.elsewhere;
-  $("phoneConnect").disabled = !phone.online || !!phoneOperation;
-  $("phoneConnect").textContent = phone.bot
-    ? "パスキーでつなぐ"
-    : "パスキーで登録してつなぐ";
+  $("phoneHint").textContent = phone.pending
+    ? phone.online
+      ? "自分の AI から準備完了の返事が来たら、接続を許可してください。最長2時間、この名前で招待や参加ができます。AI に会話の内容は届きません。"
+      : "AI からの応答を待っています。依頼した AI に、先ほどのリンクを開いてもらってください。"
+    : phone.link
+      ? new Date(phone.end).toLocaleTimeString("ja-JP", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }) +
+        (phone.kind
+          ? " まで、この名前で招待や参加ができます。メッセージは自分で送ります。"
+          : " まで、この Bot の名前で招待や参加ができます。Bot に本文は届かず、自動返信もしません。")
+      : phone.elsewhere
+        ? "下の「接続と許可」で前の接続を終了できます。"
+        : !phone.online
+          ? phone.kind
+            ? "前と同じ AI に依頼文を送ると、登録を使って再接続できます。AI を替えるときは「設定」で登録を解除してください。"
+            : "Bot の応答を待っています。自動で状態を更新します。"
+          : phone.kind
+            ? "本人確認すると、最長2時間、この名前で招待や参加ができます。AI に会話の内容は届きません。"
+            : "本人確認すると、最長2時間、この Bot で招待や参加ができます。発言は自分で入力して送ります。";
+  $("phoneConnect").hidden =
+    !!phone.link || !!phone.elsewhere || !!phone.resume;
+  $("phoneConnect").disabled =
+    !phone.online || !!phoneOperation || !!updatePhase;
+  $("phoneConnect").textContent = phone.pending
+    ? "パスキーで許可してつなぐ"
+    : phone.bot
+      ? "パスキーでつなぐ"
+      : "パスキーで登録してつなぐ";
   $("phoneControls").hidden = !phone.link;
   $("phoneUse").hidden =
     !!session || !!memberLink || offerFormat.test(fragment);
-  $("phoneUse").textContent = joining
-    ? "この Bot で参加手続きへ"
-    : "この Bot で招待を作る";
+  $("phoneUse").textContent = phone.kind
+    ? joining
+      ? "この AI で参加手続きへ"
+      : "この AI で招待を作る"
+    : joining
+      ? "この Bot で参加手続きへ"
+      : "この Bot で招待を作る";
   updatePhoneChoice();
   drawStart();
 }
@@ -1033,6 +1373,7 @@ async function phoneAuth(mode) {
     current.ref === phone?.ref;
   const status = mode === "unphone" ? $("notice") : $("phoneNotice");
   $("phoneConnect").disabled = true;
+  $("declineSetup").disabled = true;
   status.textContent = "パスキーで本人確認してください。";
   try {
     const { id, options } = await api("begin", { mode, ref: current.ref });
@@ -1044,7 +1385,9 @@ async function phoneAuth(mode) {
     status.textContent =
       mode === "unphone"
         ? "登録を解除しています。"
-        : "Bot の応答を確認しています。";
+        : phone.kind
+          ? "AI の応答を確認しています。"
+          : "Bot の応答を確認しています。";
     const result = await api("finish", { id, response });
     if (!active()) return;
     updatePhone(result.phone);
@@ -1052,7 +1395,9 @@ async function phoneAuth(mode) {
     status.textContent =
       mode === "unphone"
         ? "登録を解除しました。"
-        : "Bot の署名を確認しました。";
+        : phone?.kind
+          ? ""
+          : "Bot の署名を確認しました。";
     if (panel === "account") await showBots();
     if (panel === "devices") await permissions();
   } catch (error) {
@@ -1064,7 +1409,8 @@ async function phoneAuth(mode) {
   } finally {
     if (phoneOperation === current) {
       phoneOperation = null;
-      $("phoneConnect").disabled = !phone?.online;
+      $("phoneConnect").disabled = !phone?.online || !!updatePhase;
+      $("declineSetup").disabled = false;
     }
   }
 }
@@ -1078,10 +1424,15 @@ $("phoneCheck").onclick = run(async () => {
     const updated = await api("botcheck", { ref });
     if (phone?.link !== ref) return;
     updatePhone(updated);
-    $("phoneNotice").textContent = phone.name + " の応答と署名を確認しました。";
+    $("phoneNotice").textContent = phone.kind
+      ? "AI から応答がありました。"
+      : phone.name + " の応答と署名を確認しました。";
   } catch {
-    if (phone?.link === ref)
-      $("phoneNotice").textContent = "応答を確認できませんでした。";
+    if (phone?.link === ref && panel === "devices") {
+      await permissions().catch(() => {});
+      if (phone?.link === ref)
+        $("phoneNotice").textContent = "応答を確認できませんでした。";
+    }
   } finally {
     $("phoneCheck").disabled = false;
   }
@@ -1091,7 +1442,17 @@ $("phoneUse").onclick = () => {
     return;
   choosePhone(true);
   navigate("setup");
+  if (!joining && cloudMode && $("chatSlots").value === "1") {
+    $("simpleSummary").textContent =
+      phone.name +
+      " として1人をクラウド会話に招待します。リンクは24時間有効です。";
+    $("simpleInvite").hidden = false;
+  }
   scrollTo(0, 0);
+};
+$("editInvite").onclick = () => {
+  $("simpleInvite").hidden = true;
+  $("openCloud").focus();
 };
 $("phoneStop").onclick = run(async () => {
   const ref = phone?.link;
@@ -1197,6 +1558,7 @@ if (["first", "first-pickle"].includes(fragment)) {
   $("role").onchange?.();
   $("watchOption").hidden = true;
   $("guideBack").hidden = false;
+  toggleManual(true);
   $("guideBack").href = "/guide#" + fragment;
   fragment = "devices";
 }
@@ -1222,6 +1584,7 @@ if (joining)
   $("intro").textContent =
     "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。";
 function navigate(target) {
+  $("simpleInvite").hidden = true;
   if (target === "chat" && !cloud.hasView()) target = "watch";
   panel =
     target === "setup" && session
@@ -1243,8 +1606,13 @@ function navigate(target) {
     else a.removeAttribute("aria-current");
   }
   if (panel !== "watch") $("pasteInvite").value = "";
-  if (panel !== "devices") clearCode();
-  else if (login) run(permissions)();
+  if (panel !== "devices") {
+    clearCode();
+    clearResume();
+    clearTimeout(assistantTimer);
+    $("assistantText").hidden = true;
+    $("assistantText").textContent = "";
+  } else if (login) run(permissions)();
   if (login && panel === "account") run(showBots)();
   if (
     login &&
@@ -1256,6 +1624,7 @@ function navigate(target) {
     resetKeys();
     $("code").textContent = "";
     $("sessions").open = false;
+    $("manualPair").open = false;
   }
   drawWatch();
 }
@@ -1563,15 +1932,38 @@ function follow(handle, cipher, local) {
   resumeWatch();
 }
 let permissionsEpoch = 0;
+$("assistantRetry").onclick = run(permissions);
 async function permissions() {
   const id = ++permissionsEpoch;
   $("permissions").replaceChildren();
   $("logins").replaceChildren();
-  const { connections, logins, phone: currentPhone } = await api("permissions");
+  let snapshot;
+  try {
+    snapshot = await api("permissions");
+  } catch (error) {
+    if (id !== permissionsEpoch || !login || panel !== "devices" || phone)
+      throw error;
+    if (!assistant) {
+      $("assistantHeading").textContent = "接続状況を確認できませんでした";
+      $("assistantHelp").textContent =
+        "通信が戻ったら、もう一度お試しください。";
+      $("assistantPanel").hidden = false;
+      $("assistantStart").hidden =
+        $("assistantActions").hidden =
+        $("assistantScope").hidden =
+          true;
+    }
+    $("assistantRetry").hidden = false;
+    return;
+  }
+  const { connections, logins, phone: currentPhone, setup } = snapshot;
   if (id !== permissionsEpoch || !["devices", "account"].includes(panel))
     return;
   if (!login) return;
-  if (!phoneOperation) updatePhone(currentPhone);
+  if (!phoneOperation) {
+    updatePhone(currentPhone);
+    renderAssistant(setup);
+  }
   const rows = $("permissions");
   rows.replaceChildren();
   const when = (ms) => new Date(ms).toLocaleString("ja-JP", { hour12: false });
@@ -1584,6 +1976,8 @@ async function permissions() {
     join: "参加者",
   };
   const listed = connections.filter((c) => c.role !== "phone" || !c.current);
+  hasOthers = listed.length > 0;
+  connectionGroups();
   const ownPhone = listed.length !== connections.length;
   $("permissionHeading").textContent = ownPhone
     ? "ほかの接続と許可"
@@ -1806,6 +2200,7 @@ function validInvite(value) {
   return inviteFormat.test(value) || cloudInvite(value);
 }
 function setChatMode(enabled) {
+  $("simpleInvite").hidden = true;
   cloudMode = enabled;
   $("openCloud").setAttribute("aria-pressed", String(enabled));
   $("openLive").setAttribute("aria-pressed", String(!enabled));
@@ -1912,7 +2307,12 @@ setInterval(async () => {
       me.phone?.elsewhere !== phone?.elsewhere;
     const registered = me.phone?.bot !== phone?.bot;
     updatePhone(me.phone);
-    if (changed && panel === "devices") run(permissions)();
+    if (
+      (changed || assistant?.active) &&
+      panel === "devices" &&
+      !document.hidden
+    )
+      run(permissions)();
     if (registered && panel === "account") run(showBots)();
   }
 }, 15000);

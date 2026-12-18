@@ -136,6 +136,7 @@ test(
       const role = codes.length ? "join" : "create";
       await p.bringToFront();
       await p.click('nav a[href="#devices"]');
+      await p.click("#phoneMore");
       await p.selectOption("#role", role);
       assert.equal(await p.inputValue("#terminalMode"), "cloud");
       await p.click("#issue");
@@ -1336,6 +1337,7 @@ test(
     await a.p.setViewportSize({ width: 320, height: 756 });
     await a.p.reload();
     await a.p.click('nav a[href="#devices"]');
+    await a.p.click("#phoneMore");
     await a.p.waitForSelector("#updateStatus");
     assert.ok(await a.p.isDisabled("#issue"));
     assert.match(await a.p.textContent("#roleHint"), /許可.*2時間/);
@@ -1403,6 +1405,7 @@ test(
     await a.p.waitForSelector("#watch");
     assert.ok(await a.p.isHidden("#updateStatus"));
     await a.p.click('nav a[href="#devices"]');
+    await a.p.click("#phoneMore");
     await a.p.waitForSelector("#issue:enabled");
     assert.equal((await post(a.p, "dialog", reject)).status(), 200);
   },

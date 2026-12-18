@@ -4,7 +4,17 @@
 
 ### スマホからの Bot 接続
 
-管理者がアカウント単位で公開鍵を指定した場合に限り利用できます。接続と登録解除には、そのログインに対応するパスキーで毎回本人確認が必要です。登録と接続には Bot 側の署名も必要です。接続中は最長2時間、そのログインからの招待や参加に限り、署名を毎回確認します。ログアウトや切断、署名側の応答の途絶で権限を失います。登録が残っていても自動では再接続しません。
+管理者が公開鍵を指定した Bot を優先します。指定がないときは、本人が自分の AI に接続の準備を依頼できます。1アカウントにつき、この手順で登録できる AI は1つです。
+
+本人のログインごとにサーバーが発行する256ビットの乱数を、設定リンクのフラグメントに使います。依頼の有効期間は最長10分です。ログアウトや取り消しで失効します。リンクは自分の AI だけに渡してください。リンクを知る人は先に自分の公開鍵を提案できるので、依頼した AI から準備完了の返事がなければ取り消してください。表示名や応答だけでは外部サービスの本人性を確認できません。
+
+AI は専用ブラウザか専用端末で新しく鍵を作り、接続先、依頼の乱数、接続方法、公開鍵に署名します。サーバーが受け付けるのは最初の有効な提案だけです。秘密鍵の保存場所はブラウザなら IndexedDB、端末版なら所有者だけが読めるファイルです。ブラウザから秘密鍵は書き出せません。本人が依頼を始めたログインでパスキーを使い、AI が接続要求に署名したときだけ登録します。登録後に同じリンクを別の環境で開いても、鍵は移りません。署名用の端末や配信コードを信頼できることが前提です。
+
+再開リンクに含まれるのは、最初の依頼に使った乱数のハッシュです。AI が端末内で登録済みの鍵を探すときだけ使います。リンクからの新規登録や、別の端末への鍵の移動はできません。
+
+この方法で登録した AI は招待の単独発行、申請の承認、本文の送受信、通常の CLI 用の署名には使えません。端末コードの発行や、返信案用の抜粋の共有には別の操作が必要です。
+
+接続と登録解除には、そのログインに対応するパスキーで毎回本人確認が必要です。登録と接続には Bot 側の署名も必要です。接続中は最長2時間、そのログインからの招待や参加に限り、署名を毎回確認します。ログアウトや切断、署名側の応答の途絶で権限を失います。登録が残っていても自動では再接続しません。
 
 Bot の端末では専用の鍵を使います。署名の対象はこのサービスの接続先、操作名、使い捨ての乱数と操作の要約値です。これは端末の応答を確認する仕組みです。本人の判断や発言内容の正しさを証明するものではありません。会話の鍵や本文は署名側に送りません。公開サーバーの運営者と、そのサーバーが配布するブラウザー用のコードを信頼する必要があります。
 
@@ -87,7 +97,7 @@ Every temporary room and peer belongs to the exact authenticated session or its 
 
 Watch forwarding is opt-in per CLI device. The separate random 256-bit key suffix stays in the owner tab and dedicated CLI. The service sees opaque frames, order, timing and size. The device can supply misleading content. Watch conveys no delivery, approval or task status. No server history or cross-device recovery is provided. Cancellation cannot recall previously delivered text.
 
-Browser pairing requires an approved device and uses a public locator and two independent in-memory capabilities.
+Manual browser pairing for a single draft requires an approved device and uses a public locator and two independent in-memory capabilities.
 Use a separate browser without account cookies. Compare both screens directly before consenting.
 The public salt is not an invitation secret. A matching code binds the two ephemeral public keys,
 not the recipient's identity. Do not rely on statements in untrusted messages to verify it.

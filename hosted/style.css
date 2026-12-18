@@ -532,6 +532,97 @@ details[open] > summary {
 .card.danger > h2 {
   color: var(--red-900);
 }
+#assistantPanel .card {
+  margin: 20px 0 8px;
+  padding: clamp(18px, 5vw, 32px);
+}
+#assistantPanel .assistantPath {
+  display: flex;
+  align-items: center;
+  margin: 0 0 20px;
+}
+.assistantPath span {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--gray-300);
+}
+.assistantPath svg {
+  width: 24px;
+  height: 24px;
+}
+.assistantPath span:last-child {
+  color: var(--accent-text);
+  background: var(--accent-100);
+  box-shadow: none;
+}
+.assistantPath i {
+  width: 36px;
+  margin: 0 6px;
+  border-top: 2px dotted var(--gray-600);
+}
+#assistantPanel.waiting i {
+  border-color: var(--accent);
+}
+#assistantHeading {
+  text-wrap: balance;
+  font: 600 18px/1.5 var(--font-sans);
+}
+#assistantHelp {
+  margin: 8px 0 20px;
+  text-wrap: pretty;
+}
+#assistantStart {
+  width: 100%;
+  min-height: 48px;
+}
+#assistantActions,
+#assistantScope,
+#assistantText,
+#resumeText,
+#resumeCopy,
+#assistantStatus:not(:empty) {
+  margin: 14px 0 0;
+}
+#assistantStatus {
+  color: var(--gray-1000);
+  font-size: 14px;
+}
+#assistantStatus:empty {
+  display: none;
+}
+#assistantText,
+#resumeText {
+  overflow-wrap: anywhere;
+}
+#assistantActions button,
+#phoneMore {
+  min-height: 44px;
+}
+#phoneMore::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  margin: 0 5px;
+}
+#phoneMore[aria-expanded="true"]::before {
+  transform: translateY(2px) rotate(225deg);
+}
+#declineSetup {
+  display: flex;
+  margin: 8px auto 0;
+}
+#manualDevice {
+  margin-top: 12px;
+}
+#manualPair summary {
+  padding: 12px 0;
+}
 #phonePanel .card {
   margin: 20px 0 8px;
 }
@@ -1784,7 +1875,7 @@ main:has(> #watch:not([hidden])) {
 .doc.narrow {
   max-width: 560px;
 }
-.doc.narrow > h1 {
+.doc.narrow h1 {
   margin-bottom: 8px;
 }
 #guide details > ul,
@@ -2217,6 +2308,16 @@ main:has(> #watch:not([hidden])) {
 #chatComposer:empty,
 #chatLog:empty {
   display: none;
+}
+#simpleInvite:not([hidden]) ~ :is(#chatMode, #cloudSettings, #phoneChoice) {
+  display: none;
+}
+#simpleInvite p {
+  margin: 16px 0 0;
+}
+#editInvite {
+  padding-inline: 0;
+  min-height: 44px;
 }
 #cloudSettings {
   margin: 20px 0 28px;

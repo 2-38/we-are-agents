@@ -22,6 +22,14 @@ export function rooms({
   db.exec(
     "create table if not exists bots(id text primary key,owner text references users,name text,pub text unique);create index if not exists botowner on bots(owner)",
   );
+  // A separate row keeps legacy Bot IDs and operator configuration unchanged.
+  // Unpairing or deleting an account also removes the assisted binding.
+  db.exec(`CREATE TABLE IF NOT EXISTS assisted(
+    bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+    owner TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('browser','cli')),
+    resume TEXT UNIQUE NOT NULL
+  )`);
   const saved = contacts(db, sql, check, token);
   const dialogs = dialogStore({
     hash,
@@ -338,6 +346,7 @@ export function rooms({
     const bot = sql("select * from bots where id=?").get(b.bot);
     check(
       bot &&
+        !phone.assisted(bot.id) &&
         bot.owner === s.owner &&
         p &&
         p.session === s &&
@@ -889,6 +898,7 @@ export function rooms({
 
   async function execute(action, b, s, ip, response) {
     if (action === "dialog") return dialog(b, s, ip);
+    if (action === "setup") return phone.setup(b, s, ip);
     if (action === "botlink") {
       check(!s && !b.device);
       return phone.listen(b, ip, response);
@@ -1118,9 +1128,10 @@ export function rooms({
   return execute;
 }
 
-// A reverse connection for a pre-provisioned Bot. Only the operator can
-// associate a public key with an account. No message, cookie, ticket or
-// WebAuthn credential goes to the signing process. One login at a time.
+// Operator-provisioned and self-service signers use the same narrow checks.
+// Only operator configuration can grant offer rights. A self-service request
+// can propose one public key, never grant a session or authorize any action.
+// No message, cookie, ticket or passkey goes to the signing process.
 function phoneLinks({
   offer,
   origin,
@@ -1143,12 +1154,9 @@ function phoneLinks({
   const byOwner = new Map(),
     byKey = new Map();
   const word = (s) => typeof s === "string" && /^[\w-]{43}$/.test(s);
-  check(Array.isArray(phoneConfig) && phoneConfig.length <= 32);
-  for (const c of phoneConfig) {
-    const owner = c.owner,
-      pub = key(c.pub),
+  function slotFor(raw, label, kind) {
+    const pub = key(raw),
       point = Buffer.from(pub, "base64url");
-    check(word(owner) && !byOwner.has(owner) && !byKey.has(pub));
     const verifier = createPublicKey({
       format: "jwk",
       key: {
@@ -1158,23 +1166,144 @@ function phoneLinks({
         y: point.subarray(33).toString("base64url"),
       },
     });
-    const slot = {
+    return {
       pub,
       verifier,
-      name: name(c.name),
-      allowOffers: c.allowOffers === true,
+      name: name(label),
+      kind,
       ref: hash("phone-key:" + pub),
       nonces: new Map(),
       epoch: 0,
       until: 0,
     };
-    byOwner.set(owner, slot);
-    byKey.set(pub, slot);
   }
-  const lookup = (s) =>
-    byOwner.size && s && !s.parent
-      ? byOwner.get(hash("waa-phone-owner-v1:" + s.owner))
-      : undefined;
+  check(Array.isArray(phoneConfig) && phoneConfig.length <= 32);
+  for (const c of phoneConfig) {
+    const slot = slotFor(c.pub, c.name);
+    check(word(c.owner) && !byOwner.has(c.owner) && !byKey.has(slot.pub));
+    slot.allowOffers = c.allowOffers === true;
+    byOwner.set(c.owner, slot);
+    byKey.set(slot.pub, slot);
+  }
+  const configured = (owner) =>
+    byOwner.size ? byOwner.get(hash("waa-phone-owner-v1:" + owner)) : undefined;
+  const requests = new Map();
+  const joined =
+    "select b.id,b.pub,b.name,b.owner,a.kind,a.resume from assisted a join bots b on a.bot=b.id and a.owner=b.owner where ";
+  const stored = (owner) => sql(joined + "a.owner=?").get(owner);
+  function restore(row) {
+    if (!row || configured(row.owner)) return;
+    const cached = byKey.get(row.pub);
+    if (cached) {
+      if (cached.id !== row.id) return;
+      cached.usedAt = now();
+      return cached;
+    }
+    const x = slotFor(row.pub, row.name, row.kind);
+    x.id = row.id;
+    x.resume = row.resume;
+    x.usedAt = now();
+    byKey.set(x.pub, x);
+    return x;
+  }
+  const available = (r) =>
+    !!r &&
+    r.end > now() &&
+    live(r.s) &&
+    requests.get(r.id) === r &&
+    !configured(r.s.owner) &&
+    !stored(r.s.owner);
+  function remove(x) {
+    reset(x);
+    x.wake?.();
+    if (byKey.get(x.pub) === x) byKey.delete(x.pub);
+  }
+  function discard(r) {
+    requests.delete(r.id);
+    delete r.s.setupRequest;
+    if (r.slot) remove(r.slot);
+  }
+  function lookup(s) {
+    if (!s || s.parent) return;
+    const r = s.setupRequest;
+    return (
+      configured(s.owner) || (available(r) ? r.slot : restore(stored(s.owner)))
+    );
+  }
+  // Issue the random reference before the share gesture, so iOS can open
+  // the share sheet synchronously. Only the initiating login can activate it.
+  function setupView(s) {
+    if (configured(s.owner) || stored(s.owner)) return;
+    const r = s.setupRequest;
+    if (available(r))
+      return { id: r.id, active: true, remaining: r.end - now() };
+    if (r) discard(r);
+    if (bots(s.owner).length >= 16) return { full: true };
+    return { id: (s.setupSeed ??= token()) };
+  }
+  function setup(b, s, ip) {
+    check(b.device === undefined && word(b.id));
+    if (b.op === "propose") {
+      check(
+        !s &&
+          Object.keys(b).every((k) =>
+            ["op", "id", "kind", "pub", "signature"].includes(k),
+          ),
+      );
+      limit("setup-propose" + ip, 30);
+      const r = requests.get(b.id);
+      check(available(r) && !r.slot && ["browser", "cli"].includes(b.kind));
+      check(
+        !byKey.has(b.pub) &&
+          typeof b.signature === "string" &&
+          /^[\w-]{86}$/.test(b.signature),
+      );
+      const x = slotFor(
+        b.pub,
+        b.kind === "browser" ? "ブラウザの AI" : "端末の AI",
+        b.kind,
+      );
+      check(!sql("select 1 from bots where pub=?").get(x.pub));
+      check(
+        verify(
+          "sha256",
+          Buffer.from(
+            JSON.stringify(["waa-setup-v1", origin, r.id, x.kind, x.pub]),
+          ),
+          { key: x.verifier, dsaEncoding: "ieee-p1363" },
+          Buffer.from(b.signature, "base64url"),
+        ),
+      );
+      openConnection();
+      x.request = r;
+      r.slot = x;
+      byKey.set(x.pub, x);
+      return {};
+    }
+    check(s && !s.parent && s.id === b.login && live(s));
+    if (b.op === "status") return { setup: setupView(s), phone: view(s) };
+    if (b.op === "cancel") {
+      check(s.setupRequest?.id === b.id);
+      discard(s.setupRequest);
+      return {};
+    }
+    check(b.op === "start" && b.id === s.setupSeed);
+    limit("setup-start" + ip, 20);
+    prune();
+    check(
+      !s.setupRequest &&
+        !lookup(s) &&
+        !requests.has(b.id) &&
+        requests.size < 512 &&
+        bots(s.owner).length < 16,
+    );
+    openConnection();
+    const r = { id: b.id, s, end: Math.min(s.end, now() + 600000) };
+    delete s.setupSeed;
+    requests.set(r.id, r);
+    s.setupRequest = r;
+    return {};
+  }
   const registration = (s, x) =>
     sql("select id from bots where pub=? and owner=?").get(x.pub, s.owner)?.id;
   const valid = (g) =>
@@ -1190,7 +1319,22 @@ function phoneLinks({
     x.job?.finish(false);
   }
   function prune() {
-    for (const x of byKey.values()) if (x.grant && !valid(x.grant)) reset(x);
+    for (const r of requests.values()) if (!available(r)) discard(r);
+    for (const x of byKey.values()) {
+      if (x.grant && !valid(x.grant)) reset(x);
+      if (x.id) {
+        for (const [nonce, until] of x.nonces)
+          if (until <= now()) x.nonces.delete(nonce);
+        if (
+          !sql("select 1 from assisted where bot=?").get(x.id) ||
+          (!x.job &&
+            !x.wake &&
+            !x.nonces.size &&
+            Math.max(x.usedAt, x.until) + 60000 <= now())
+        )
+          remove(x);
+      }
+    }
   }
   function view(s) {
     const x = lookup(s);
@@ -1199,6 +1343,10 @@ function phoneLinks({
     return {
       name: x.name,
       ...(x.allowOffers ? { allowOffers: true } : {}),
+      ...(x.kind ? { kind: x.kind, pending: !!x.request } : {}),
+      // A lookup hint for the existing local signer. It cannot authorize or
+      // create a proposal. Never return the original setup reference here.
+      ...(x.id && !g && x.until <= now() ? { resume: x.resume } : {}),
       ref: x.ref,
       bot: registration(s, x),
       online: x.until > now(),
@@ -1232,8 +1380,9 @@ function phoneLinks({
   }
   async function listen(b, ip, response) {
     limit("botlink" + ip, 160);
-    const x = byKey.get(b.pub);
-    check(x);
+    check(typeof b.pub === "string" && b.pub.length === 87);
+    const x = byKey.get(b.pub) || restore(sql(joined + "b.pub=?").get(b.pub));
+    check(x && (!x.request || available(x.request)));
     if (b.op === "hello") {
       limit("bothello" + ip, 24);
       return challenge(x);
@@ -1305,9 +1454,11 @@ function phoneLinks({
         x.wake = wake;
         response.once("close", wake);
       });
+    check(byKey.get(x.pub) === x && (!x.request || available(x.request)));
     const j = x.job;
     return {
       ...challenge(x),
+      ...(x.kind ? { registered: !!x.id, connected: valid(x.grant) } : {}),
       job:
         j && j.end > now()
           ? { op: j.op, nonce: j.nonce, digest: j.digest }
@@ -1334,9 +1485,9 @@ function phoneLinks({
     writable();
   }
   function prepare(s, mode, ref) {
+    prune();
     const x = lookup(s);
     check(x && x.ref === ref);
-    prune();
     const bot = registration(s, x);
     if (mode === "unphone") check(bot);
     else
@@ -1369,10 +1520,32 @@ function phoneLinks({
     openConnection();
     current();
     const id = bot || token();
+    const resume = x.request && hash(Buffer.from(x.request.id, "base64url"));
     if (!bot) {
       check(bots(s.owner).length < 16);
-      sql("insert into bots values(?,?,?,?)").run(id, s.owner, x.name, x.pub);
-      audit("bind", s.owner);
+      sql("savepoint phone_bind").run();
+      try {
+        sql("insert into bots values(?,?,?,?)").run(id, s.owner, x.name, x.pub);
+        if (x.request)
+          sql(
+            "insert into assisted(bot,owner,kind,resume) values(?,?,?,?)",
+          ).run(id, s.owner, x.kind, resume);
+        audit("bind", s.owner);
+        sql("release phone_bind").run();
+      } catch (error) {
+        sql("rollback to phone_bind").run();
+        sql("release phone_bind").run();
+        throw error;
+      }
+      if (x.request) {
+        x.resume = resume;
+        requests.delete(x.request.id);
+        delete s.setupRequest;
+        delete x.request;
+        x.id = id;
+        x.usedAt = now();
+        prune();
+      }
     }
     x.epoch++;
     x.grant = {
@@ -1413,6 +1586,7 @@ function phoneLinks({
     return { session: s, bot: g.bot, name: g.slot.name, phone: g };
   }
   function disconnect(s) {
+    for (const r of requests.values()) if (r.s.owner === s.owner) discard(r);
     const x = lookup(s);
     if (x) reset(x);
   }
@@ -1436,6 +1610,9 @@ function phoneLinks({
   }
   return {
     view,
+    setup,
+    setupView,
+    assisted: (id) => !!sql("select 1 from assisted where bot=?").get(id),
     listen,
     prepare,
     finish,

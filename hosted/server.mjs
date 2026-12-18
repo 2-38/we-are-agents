@@ -474,6 +474,7 @@ async function api(action, b, req, res, ip) {
     check(s);
     return {
       phone: dispatch.phone.view(s),
+      setup: dispatch.phone.setupView(s),
       logins: [...sessions.values()]
         .filter((x) => x.owner === owner && x.end > now())
         .map((x) => ({

@@ -31,6 +31,8 @@ import {
   mountMedia,
   profiles,
   clientConfig,
+  assistantIdentity,
+  connectAssistant,
 } from "./channel.js";
 
 process.umask(0o077);
@@ -743,6 +745,99 @@ function tty() {
   return terminal;
 }
 const curve = { name: "ECDSA", namedCurve: "P-256" };
+// A coding agent pipes the Watch request, not a device credential. Give
+// every request a fresh local key. The same link resumes only on this host.
+// Never print a link, enroll a login, edit a client profile or open a port.
+import { homedir } from "node:os";
+import { mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+async function connect() {
+  check(
+    process.argv.length === 3 &&
+      !process.stdin.isTTY &&
+      !botFile &&
+      !process.env.WAA_DEVICE_FILE &&
+      typeof process.getuid === "function",
+  );
+  let input = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) {
+    input += chunk;
+    check(input.length <= 1024);
+  }
+  const link = input.trim(),
+    id = link.slice(-43),
+    resume = link === origin + "/agent#resume." + id;
+  check(
+    /^[\w-]{43}$/.test(id) &&
+      (resume || link === origin + "/agent#setup." + id),
+  );
+  const ref = resume ? id : await ticketHash(id);
+  const dir = homedir() + "/.waa-signers";
+  check(isAbsolute(dir));
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+  }
+  const st = lstatSync(dir);
+  check(
+    st.isDirectory() && st.uid === process.getuid() && (st.mode & 0o077) === 0,
+  );
+  const path =
+    dir +
+    "/" +
+    createHash("sha256")
+      .update(JSON.stringify([origin, ref]))
+      .digest("hex");
+  let signer,
+    fresh = false;
+  try {
+    const record = JSON.parse(secretFile(path));
+    check(record.origin === origin && /^[\w-]{87}$/.test(record.pub));
+    const privateKey = await crypto.subtle.importKey(
+      "jwk",
+      record.key,
+      curve,
+      false,
+      ["sign"],
+    );
+    signer = { privateKey, pub: record.pub };
+  } catch (e) {
+    if (resume || e.code !== "ENOENT") throw e;
+    signer = await assistantIdentity(true);
+    fresh = true;
+  }
+  const controller = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.once(signal, () => controller.abort());
+  const notices = {
+    waiting: "準備できました。本人が元の画面で接続を許可できます。",
+    connected: "接続しました。招待と参加の確認だけができます。",
+    standby: "登録済みです。本人の接続を待っています。",
+    retry: "接続を確認しています。",
+  };
+  let previous;
+  await connectAssistant({
+    origin,
+    kind: "cli",
+    id: fresh ? id : undefined,
+    signer,
+    signal: controller.signal,
+    status: async (state) => {
+      if (fresh) {
+        const key = await crypto.subtle.exportKey("jwk", signer.privateKey);
+        writeFileSync(path, JSON.stringify({ origin, pub: signer.pub, key }), {
+          flag: "wx",
+          mode: 0o600,
+        });
+        fresh = false;
+      }
+      if (previous !== state) process.stdout.write(notices[state] + "\n");
+      previous = state;
+    },
+  });
+}
 async function bind() {
   check(botFile);
   const code = await tty().ask("登録コード（非表示）: ", true);
@@ -1978,6 +2073,7 @@ async function main() {
         Object.hasOwn(profiles, tool) &&
         !profiles[tool][3],
     );
+  if (mode === "connect") return connect();
   if (mode === "bind") return bind();
   check(["join", "mcp", "prepare", "host"].includes(mode));
   if (mode === "host" || mode === "prepare") tty().protect();

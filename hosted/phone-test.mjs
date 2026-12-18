@@ -10,6 +10,7 @@ import {
   rmSync,
   readFileSync,
   statSync,
+  readdirSync,
   writeFileSync,
   chmodSync,
 } from "node:fs";
@@ -364,6 +365,9 @@ test(
     assert.ok(!("phone" in stranger));
     assert.ok(!("phone" in (await ok(b, "permissions"))));
     assert.ok(await b.isHidden("#phonePanel"));
+    assert.ok(await b.isHidden("#manualDevice"));
+    await b.waitForSelector("#assistantStart:enabled");
+    await b.click("#phoneMore");
     assert.ok(await b.isVisible("#manualDevice"));
     await deny(b, "begin", { mode: "phone", ref, login: stranger.login });
     await deny(anon, "begin", { mode: "phone", ref });
@@ -513,6 +517,7 @@ test(
     await deny(a, "create", { ...data, login, phone: linked, directory: true });
     await deny(a, "create", { ...data, login, phone: linked, human: true });
     await a.click("#phoneUse");
+    if (await a.isVisible("#editInvite")) await a.click("#editInvite");
     await a.click("#openLive");
     assert.ok(await a.isChecked("#usePhone"));
     await a.click("#start");
@@ -601,7 +606,9 @@ test(
     await advance(61000);
     await deny(a, "begin", { mode: "phone", ref, login });
     assert.equal((await ok(a, "me")).phone.online, false);
-    await a.click("#reloadPermissions");
+    // The connected view no longer shows an empty permissions section.
+    // Check the live connection or re-enter the screen if it already changed.
+    if (await a.isVisible("#phoneCheck")) await a.click("#phoneCheck");
     await a.waitForSelector("#phoneConnect:disabled");
     const again = start(false);
     for (let i = 0; i < 100 && !(await ok(a, "me")).phone.online; i++)
@@ -614,6 +621,7 @@ test(
     await deny(a, "botcheck", { ref: renewed.link, login });
     await ok(a, "botcheck", { ref: live.link, login });
     await a.click("#phoneUse");
+    if (await a.isVisible("#editInvite")) await a.click("#editInvite");
     await a.click("#openLive");
     await again.stop.abort();
     await again.loop;
@@ -1408,3 +1416,467 @@ test("an offline receipt survives restart and request expiry but never changes a
   assert.throws(() => run(id, "receive", receive));
   assert.deepEqual(sql("pragma foreign_key_check").all(), []);
 });
+
+async function startAssistant(p, native = false) {
+  await p.goto(origin + "/#devices");
+  const auth = await register(p);
+  await p.waitForSelector("#assistantStart:enabled");
+  for (const item of [
+    "#phonePanel",
+    "#manualDevice",
+    "#role",
+    "#terminalMode",
+    "#issue",
+    "#permissions",
+    "#disconnect",
+  ]) {
+    assert.ok(await p.isHidden(item));
+  }
+  assert.doesNotMatch(
+    await p.innerText("#devices"),
+    /端末コード|CLI|MCP|登録コード/,
+  );
+  await p.evaluate((native) => {
+    const save = async (s) => {
+      window.instruction = s;
+    };
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: native ? ({ text }) => save(text) : undefined,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: save },
+    });
+  }, native);
+  await p.click("#assistantStart");
+  await p.waitForSelector("#assistantCancel");
+  const prompt = await p.evaluate(() => window.instruction);
+  const link = prompt.split("\n").at(-1);
+  const me = await ok(p, "me");
+  const state = await ok(p, "permissions");
+  assert.ok(
+    state.setup.active && link === origin + "/agent#setup." + state.setup.id,
+  );
+  assert.ok(!prompt.includes(me.login) && !prompt.includes(me.archiveScope));
+  assert.equal(await p.textContent("#deviceCode"), "");
+  return { ...auth, link, login: me.login, id: state.setup.id };
+}
+
+test(
+  "assisted setup uses the AI browser, one passkey and no entered codes",
+  { timeout: 42000 },
+  async (t) => {
+    const { b, anon, a, errors } = await setupWatch(t);
+    const { link, login, id } = await startAssistant(b, true);
+    await anon.goto(link);
+    await anon.waitForSelector("#agentStop");
+    assert.ok(await anon.isHidden("#deviceField"));
+    assert.ok(
+      anon.url().startsWith(origin + "/agent#resume.") &&
+        !anon.url().includes(id),
+    );
+    await b.bringToFront();
+    await b.waitForSelector("#phoneConnect:enabled");
+    const pending = (await ok(b, "me")).phone;
+    assert.ok(
+      pending.online && pending.pending && !pending.bot && !pending.link,
+    );
+    assert.ok(!pending.allowOffers && pending.kind === "browser");
+    assert.equal((await ok(b, "bots")).length, 0);
+    assert.equal((await ok(b, "permissions")).connections.length, 0);
+    assert.ok(!(await ok(a, "permissions")).setup);
+    await deny(a, "begin", {
+      mode: "phone",
+      ref: pending.ref,
+      login: (await ok(a, "me")).login,
+    });
+    await deny(b, "begin", { mode: "phone", ref: word(), login });
+    await deny(b, "dialog", {
+      op: "create",
+      retain: true,
+      login,
+      phone: pending.ref,
+      ticket: word(),
+      pub: (await identity()).pub,
+      max: 1,
+    });
+    await b.click("#phoneConnect");
+    await b.waitForSelector("#phoneControls");
+    const active = (await ok(b, "me")).phone;
+    assert.ok(
+      active.link && active.bot && !active.pending && !active.allowOffers,
+    );
+    assert.ok(!(await ok(b, "permissions")).setup);
+    await deny(b, "unpair", { bot: active.bot });
+    await deny(b, "setup", { op: "start", login, id });
+    await b.click("#phoneCheck");
+    await b.waitForFunction(() =>
+      document
+        .querySelector("#phoneNotice")
+        .textContent.includes("AI から応答"),
+    );
+    await b.click("#phoneUse");
+    assert.ok(await b.isChecked("#usePhone"));
+    assert.ok(await b.isVisible("#simpleInvite"));
+    assert.ok(await b.isHidden("#chatSlots"));
+    assert.ok(await b.isHidden("#chatMode"));
+    assert.ok(await b.isHidden("#nickname"));
+    await b.click("#start");
+    await b.waitForSelector("#chat");
+    assert.ok(
+      (await ok(b, "dialog", { op: "list", login })).invites.some(
+        (x) => x.label === active.name,
+      ),
+    );
+    await nav(b, "account");
+    assert.ok(await b.isHidden("#botname"));
+    b.once("dialog", (d) => d.accept());
+    await b.locator("#bots button").first().click();
+    await b.waitForFunction(() => !document.querySelector("#bots button"));
+    await nav(b, "devices");
+    await b.waitForSelector("#assistantStart:enabled");
+    assert.ok(!(await ok(b, "me")).phone);
+    assert.deepEqual(errors, []);
+  },
+);
+
+function proposal(id, key = fixture()) {
+  const pub = key.config.pub,
+    kind = "browser";
+  const signature = sign(
+    "sha256",
+    Buffer.from(JSON.stringify(["waa-setup-v1", origin, id, kind, pub])),
+    { key: key.privateKey, dsaEncoding: "ieee-p1363" },
+  ).toString("base64url");
+  return { id, op: "propose", kind, pub, signature };
+}
+test(
+  "assisted setup is single-use, origin-bound and does not give the link holder a login or approval",
+  { timeout: 36000 },
+  async (t) => {
+    const { b, a, anon, second, advance, config, privateKey, drain } =
+      await setupWatch(t, true);
+    const { id, login, cdp, authenticatorId } = await startAssistant(b);
+    const candidate = proposal(id);
+    await deny(b, "setup", candidate);
+    await deny(anon, "setup", { id, op: "start" });
+    await deny(anon, "setup", { ...candidate, signature: word() + word() });
+    await deny(anon, "setup", { ...candidate, kind: "cli" });
+    await deny(anon, "setup", proposal(id, { config, privateKey }));
+    await deny(anon, "setup", { ...candidate, id: word() });
+    await deny(anon, "setup", { ...candidate, device: "" });
+    await deny(anon, "setup", { ...candidate, login });
+    await deny(b, "setup", { op: "start", id, login });
+    await deny(b, "setup", { op: "cancel", id });
+    await deny(a, "setup", {
+      op: "cancel",
+      login: (await ok(a, "me")).login,
+      id,
+    });
+    assert.deepEqual(await ok(anon, "setup", candidate), {});
+    await deny(anon, "setup", candidate);
+    await deny(anon, "setup", proposal(id));
+    await deny(anon, "setup", { op: "cancel", id });
+    assert.deepEqual(await ok(anon, "me"), {});
+    const view = (await ok(b, "me")).phone;
+    assert.ok(
+      view.pending &&
+        !view.link &&
+        !view.allowOffers &&
+        !view.bot &&
+        !view.online,
+    );
+    await deny(b, "begin", { mode: "phone", login, ref: view.ref });
+    await deny(anon, "botlink", {
+      op: "offer",
+      pub: candidate.pub,
+      nonce: word(),
+      signature: candidate.signature,
+      commitment: word(),
+    });
+    // The same person's other login cannot see or accept the key proposal.
+    await second.goto(origin + "/#devices");
+    const other = await authenticator(second);
+    const { credentials } = await cdp.send("WebAuthn.getCredentials", {
+      authenticatorId,
+    });
+    await other.cdp.send("WebAuthn.addCredential", {
+      authenticatorId: other.authenticatorId,
+      credential: credentials[0],
+    });
+    await second.click("#login");
+    await second.waitForSelector("#assistantStart:enabled");
+    const elsewhere = await ok(second, "me");
+    assert.ok(!elsewhere.phone && elsewhere.login !== login);
+    await deny(second, "begin", {
+      mode: "phone",
+      login: elsewhere.login,
+      ref: view.ref,
+    });
+    await deny(second, "setup", { op: "cancel", login: elsewhere.login, id });
+    await b.bringToFront();
+    await b.waitForSelector("#declineSetup");
+    await b.click("#declineSetup");
+    await b.waitForSelector("#assistantStart:enabled");
+    await deny(anon, "botlink", { op: "hello", pub: candidate.pub });
+    await deny(anon, "setup", candidate);
+    await deny(b, "setup", { op: "start", id, login });
+    const next = (await ok(b, "permissions")).setup.id;
+    assert.ok(next !== id);
+    writeFileSync(drain, "");
+    await deny(b, "setup", { op: "start", id: next, login });
+    rmSync(drain);
+    await ok(b, "setup", { op: "start", id: next, login });
+    await advance(600001);
+    await deny(anon, "setup", proposal(next));
+    const last = (await ok(b, "permissions")).setup.id;
+    assert.ok(next !== last);
+    await ok(b, "setup", { op: "start", id: last, login });
+    await ok(anon, "setup", proposal(last));
+    await ok(b, "logout", {});
+    await deny(anon, "setup", proposal(last));
+    assert.equal((await ok(second, "bots")).length, 0);
+  },
+);
+test(
+  "assisted setup survives returning to Watch and rejects an approval after the request is withdrawn",
+  { timeout: 35000 },
+  async (t) => {
+    const { b, anon, errors } = await setupWatch(t);
+    const { link, id, login } = await startAssistant(b);
+    await b.goto(origin + "/");
+    await anon.goto(link);
+    await anon.waitForSelector("#agentStop");
+    await b.bringToFront();
+    await nav(b, "devices");
+    await b.waitForSelector("#phoneConnect:enabled");
+    const me = await ok(b, "me");
+    const { options, id: challenge } = await ok(b, "begin", {
+      login,
+      mode: "phone",
+      ref: me.phone.ref,
+    });
+    const response = await b.evaluate(
+      (optionsJSON) =>
+        SimpleWebAuthnBrowser.startAuthentication({ optionsJSON }),
+      options,
+    );
+    await ok(b, "setup", { id, op: "cancel", login });
+    await deny(b, "finish", { login, id: challenge, response });
+    assert.equal((await ok(b, "bots")).length, 0);
+    await b.goto(origin + "/#devices");
+    await b.waitForSelector("#assistantStart:enabled");
+    assert.deepEqual(errors, []);
+  },
+);
+test(
+  "assisted CLI connects without an interactive terminal, keeps a local key and resumes",
+  { timeout: 39000 },
+  async (t) => {
+    const { b, advance, errors } = await setupWatch(t);
+    const { link, id } = await startAssistant(b);
+    const dir = mkdtempSync(tmpdir() + "/waa-signer-test-");
+    t.after(() => rmSync(dir, { force: true, recursive: true }));
+    const r = await fetch(origin + "/waa-session.mjs");
+    assert.ok(r.ok);
+    writeFileSync(dir + "/cli.mjs", await r.text());
+    const run = (request) => {
+      const child = spawn(process.execPath, ["cli.mjs", "connect"], {
+        cwd: dir,
+        env: { HOME: dir },
+      });
+      t.after(() => child.kill());
+      const out = [];
+      for (const stream of [child.stdout, child.stderr])
+        stream.on("data", (data) => out.push(data.toString()));
+      child.stdin.end(request + "\n");
+      return { child, done: once(child, "exit"), out };
+    };
+    const invalid = run(link.replace(origin, "https://wrong.invalid"));
+    assert.equal((await invalid.done)[0], 1);
+    assert.ok(!invalid.out.join("").includes(id));
+    const first = run(link);
+    await b.waitForSelector("#phoneConnect:enabled");
+    await b.click("#phoneConnect");
+    await b.waitForSelector("#phoneControls");
+    const { phone } = await ok(b, "me");
+    assert.ok(
+      phone.bot && phone.link && phone.kind === "cli" && !phone.allowOffers,
+    );
+    first.child.kill("SIGTERM");
+    assert.equal((await first.done)[0], 0);
+    const folder = dir + "/.waa-signers";
+    assert.equal(statSync(folder).mode & 0o777, 0o700);
+    const files = readdirSync(folder);
+    assert.equal(files.length, 1);
+    const path = folder + "/" + files[0];
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    const { key, pub } = JSON.parse(readFileSync(path));
+    assert.ok(!!key.d && !readFileSync(path, "utf8").includes(id));
+    await advance(37000);
+    await b.goto(origin + "/#devices");
+    await b.waitForSelector("#resumeAI:enabled");
+    await b.evaluate(() => {
+      Object.defineProperty(navigator, "share", {
+        configurable: true,
+        value: undefined,
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            window.request = text;
+          },
+        },
+      });
+    });
+    await b.click("#resumeAI");
+    const resume = await b.evaluate(() => window.request.split("\n").at(-1));
+    assert.ok(
+      !resume.includes(id) &&
+        resume === origin + "/agent#resume." + (await ticketHash(id)),
+    );
+    assert.equal((await run(origin + "/agent#resume." + word()).done)[0], 1);
+    const next = run(resume);
+    for (let i = 0; i < 60 && !(await ok(b, "me")).phone.online; i++)
+      await delay(60);
+    await b.waitForSelector("#phoneConnect:enabled", { timeout: 18000 });
+    await b.click("#phoneConnect");
+    await b.waitForSelector("#phoneControls");
+    assert.ok((await ok(b, "me")).phone.bot === phone.bot);
+    next.child.kill("SIGTERM");
+    assert.equal((await next.done)[0], 0);
+    const logs = [...first.out, ...next.out].join("");
+    assert.ok(
+      logs.includes("準備できました") &&
+        ![link, id, resume, key.d, pub].some((v) => logs.includes(v)),
+    );
+    chmodSync(path, 0o644);
+    assert.equal((await run(link).done)[0], 1);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  "assisted setup recovers a lost response without reissuing, and works without share or clipboard",
+  { timeout: 39000 },
+  async (t) => {
+    const { b, anon, errors } = await setupWatch(t);
+    await b.goto(origin + "/");
+    await register(b);
+    await b.route("**/api/permissions", (route) => route.abort("failed"), {
+      times: 1,
+    });
+    await nav(b, "devices");
+    await b.waitForSelector("#assistantRetry");
+    assert.ok(await b.isHidden("#assistantStart"));
+    await b.click("#assistantRetry");
+    await b.waitForSelector("#assistantStart:enabled");
+    await b.evaluate(() => {
+      Object.defineProperty(navigator, "share", {
+        configurable: true,
+        value: undefined,
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: () => Promise.reject(Error()) },
+      });
+    });
+    let starts = 0,
+      statuses = 0;
+    await b.route("**/api/setup", async (route) => {
+      const { op } = route.request().postDataJSON();
+      if (op === "start" && ++starts === 1) {
+        await route.fetch();
+        return route.abort("failed");
+      }
+      if (op === "status" && ++statuses === 2) return route.abort("failed");
+      return route.continue();
+    });
+    await b.click("#assistantStart");
+    const field = b.locator("#assistantText textarea");
+    await field.waitFor();
+    assert.ok(await field.evaluate((el) => el.readOnly));
+    const link = (await field.inputValue()).split("\n").at(-1);
+    const { setup } = await ok(b, "permissions");
+    assert.ok(setup.active && link === origin + "/agent#setup." + setup.id);
+    await nav(b, "watch");
+    assert.equal(await field.count(), 0);
+    await nav(b, "devices");
+    await b.waitForSelector("#assistantCancel");
+    await anon.goto(link);
+    await anon.waitForSelector("#agentStop");
+    await b.bringToFront();
+    await b.waitForSelector("#phoneConnect:enabled", { timeout: 13000 });
+    assert.ok(starts === 1 && statuses >= 3);
+    await b.click("#declineSetup");
+    await b.waitForSelector("#assistantStart:enabled");
+    const next = await ok(b, "permissions");
+    assert.ok(!next.setup.active && next.setup.id !== setup.id && !next.phone);
+    assert.equal((await ok(b, "bots")).length, 0);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  "assisted reconnection uses the same browser and key, without a fresh setup or a new Bot",
+  { timeout: 48000 },
+  async (t) => {
+    const { b, anon, second, advance, errors } = await setupWatch(t);
+    const { link, id } = await startAssistant(b, true);
+    await anon.goto(link);
+    await anon.waitForSelector("#agentStop");
+    await b.bringToFront();
+    await b.waitForSelector("#phoneConnect:enabled");
+    await b.click("#phoneConnect");
+    await b.waitForSelector("#phoneControls");
+    const { phone } = await ok(b, "me");
+    assert.ok(phone.bot && phone.link && !phone.resume);
+    await anon.click("#agentStop");
+    await anon.goto("about:blank");
+    await advance(650000);
+    await b.goto(origin + "/#devices");
+    await b.waitForSelector("#resumeAI");
+    assert.ok(await b.isHidden("#phoneConnect"));
+    assert.ok(await b.isHidden("#assistantPanel"));
+    await b.evaluate(() => {
+      Object.defineProperty(navigator, "share", {
+        value: async ({ text }) => {
+          window.request = text;
+        },
+      });
+    });
+    await b.click("#resumeAI");
+    await b.waitForSelector("#resumeCopy");
+    const resume = await b.evaluate(() => window.request.split("\n").at(-1));
+    assert.ok(resume === origin + "/agent#resume." + (await ticketHash(id)));
+    assert.ok(!resume.includes(id));
+    const current = await ok(b, "me");
+    assert.ok(
+      !current.phone.link &&
+        !current.phone.online &&
+        current.phone.bot === phone.bot,
+    );
+    await second.goto(resume);
+    await second.waitForFunction(() =>
+      document
+        .querySelector("#agentStatus")
+        .textContent.includes("設定できません"),
+    );
+    assert.ok(await second.isHidden("#agentStop"));
+    assert.ok(!(await ok(b, "me")).phone.online);
+    await anon.goto(resume);
+    await anon.waitForSelector("#agentStop", { timeout: 16000 });
+    await b.bringToFront();
+    await b.waitForSelector("#phoneConnect:enabled", { timeout: 18000 });
+    assert.ok(await b.isHidden("#resumeAI"));
+    assert.ok(!(await ok(b, "me")).phone.link);
+    await b.click("#phoneConnect");
+    await b.waitForSelector("#phoneControls");
+    const next = (await ok(b, "me")).phone;
+    assert.ok(next.link && next.link !== phone.link && next.bot === phone.bot);
+    assert.equal((await ok(b, "bots")).length, 1);
+    assert.deepEqual(errors, []);
+  },
+);

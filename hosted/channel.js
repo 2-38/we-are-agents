@@ -1916,9 +1916,215 @@ export function participant(panel, owner, device) {
   start().catch(close);
   return close;
 }
+// A setup reference is an address for *one proposal*. The signer is a new
+// local key, never a Watch login, room key, owner decision or CLI device.
+// Sign only fixed protocol domains and bounded, opaque challenges.
+const signingCurve = { name: "ECDSA", namedCurve: "P-256" };
+export async function assistantIdentity(exportable = false) {
+  const pair = await subtle.generateKey(signingCurve, exportable, ["sign"]);
+  return {
+    privateKey: pair.privateKey,
+    pub: encode(await subtle.exportKey("raw", pair.publicKey)),
+  };
+}
+export async function connectAssistant({
+  origin,
+  kind,
+  id,
+  signer,
+  status,
+  signal,
+}) {
+  const word = (v) => typeof v === "string" && /^[\w-]{43}$/.test(v);
+  const { privateKey, pub } = signer;
+  const sign = async (values) =>
+    encode(
+      await subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        privateKey,
+        payload(values),
+      ),
+    );
+  const call = async (op, fields = {}) => {
+    const setup = op === "propose";
+    const res = await fetch(origin + (setup ? "/api/setup" : "/api/botlink"), {
+      method: "POST",
+      redirect: "error",
+      credentials: setup ? "same-origin" : "omit",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ op, pub, ...fields }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(16000)]),
+    });
+    if (!res.ok) {
+      const error = Error();
+      error.rejected = res.status === 400;
+      throw error;
+    }
+    return res.json();
+  };
+  if (id !== undefined) {
+    if (!word(id) || !["browser", "cli"].includes(kind)) throw Error();
+    await call("propose", {
+      id,
+      kind,
+      signature: await sign(["waa-setup-v1", origin, id, kind, pub]),
+    });
+    await status("waiting");
+  }
+  let nonce,
+    missed = 0;
+  const wait = (ms) =>
+    new Promise((resolve) => {
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      }
+      const timer = setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
+      if (signal.aborted) done();
+    });
+  while (!signal.aborted) {
+    const start = Date.now();
+    try {
+      if (!nonce) nonce = (await call("hello")).nonce;
+      if (!word(nonce)) throw Error();
+      const next = await call("listen", {
+        nonce,
+        signature: await sign(["waa-phone-v1", origin, "listen", nonce, null]),
+      });
+      nonce = next.nonce;
+      const j = next.job;
+      if (j) {
+        if (
+          !["connect", "check", "create", "join"].includes(j.op) ||
+          !word(j.nonce) ||
+          !word(j.digest) ||
+          Object.keys(j).length !== 3
+        )
+          throw Error();
+        await call("reply", {
+          nonce: j.nonce,
+          signature: await sign([
+            "waa-phone-v1",
+            origin,
+            j.op,
+            j.nonce,
+            j.digest,
+          ]),
+        });
+      }
+      missed = 0;
+      await status(
+        next.connected ? "connected" : next.registered ? "standby" : "waiting",
+      );
+      if (Date.now() - start < 400) await wait(400);
+    } catch (error) {
+      if (signal.aborted) return;
+      if ((error.rejected && !nonce) || ++missed >= 6) throw error;
+      nonce = undefined;
+      if (missed >= 2) await status("retry");
+      await wait(Math.min(16000, 1000 * 2 ** (missed - 1)));
+    }
+  }
+}
+
+// IndexedDB keeps a non-extractable CryptoKey in the AI's browser. A
+// bookmark can resume only here. Neither fragment authenticates an agent.
+async function browserAssistant() {
+  const get = (id) => document.getElementById(id);
+  const match = /^#(setup|resume)\.([\w-]{43})$/.exec(location.hash);
+  history.replaceState(null, "", "/agent");
+  get("agentManual").hidden = true;
+  get("agentSetup").hidden = false;
+  get("agentBrand").textContent = "AI の設定";
+  const stop = new AbortController();
+  const messages = {
+    waiting:
+      "準備ができました。依頼した方に、元の画面で接続を許可するよう伝えてください。",
+    connected: "接続しました。本人がこの AI の名前で招待や参加ができます。",
+    standby: "登録済みです。本人が「AI をつなぐ」で接続を許可できます。",
+    retry: "通信を確認しています。接続をやり直します。",
+  };
+  const report = (state) => {
+    if (stop.signal.aborted) return;
+    if (get("agentStatus").textContent !== messages[state])
+      get("agentStatus").textContent = messages[state];
+    get("agentStop").hidden = false;
+  };
+  get("agentStop").onclick = () => {
+    stop.abort();
+    get("agentStop").hidden = true;
+    get("agentStatus").textContent =
+      "応答を停止しました。再開するにはこのページを再読み込みしてください。";
+  };
+  const failed = () => {
+    if (!stop.signal.aborted) {
+      get("agentStatus").textContent =
+        "設定できませんでした。AI 専用のブラウザで開いてください。期限が切れた場合は、本人の画面からもう一度依頼できます。";
+      get("agentStop").hidden = true;
+    }
+  };
+  if (!match) return failed();
+  const [, mode, value] = match;
+  let db;
+  try {
+    const ref = mode === "setup" ? await ticketHash(value) : value;
+    db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("waa-assistant-v1", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("keys");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(Error());
+    });
+    const record = (entry) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction("keys", entry ? "readwrite" : "readonly");
+        const keys = tx.objectStore("keys");
+        const r = entry ? keys.add(entry, ref) : keys.get(ref);
+        tx.oncomplete = () => resolve(r.result);
+        tx.onabort = () => reject(Error());
+      });
+    let signer = await record();
+    if (!signer && mode !== "setup") throw Error();
+    const first = !signer;
+    if (first) signer = await assistantIdentity();
+    else {
+      db.close();
+      history.replaceState(null, "", "/agent#resume." + ref);
+    }
+    let saved = !first;
+    await connectAssistant({
+      origin: location.origin,
+      kind: "browser",
+      id: first ? value : undefined,
+      signer,
+      signal: stop.signal,
+      status: async (state) => {
+        // Invalid, stale or pre-fetched links never fill local storage.
+        if (!saved) {
+          await record(signer);
+          db.close();
+          saved = true;
+          history.replaceState(null, "", "/agent#resume." + ref);
+        }
+        report(state);
+      },
+    });
+  } catch {
+    failed();
+  } finally {
+    db?.close();
+  }
+}
 if (typeof document !== "undefined") {
   const root = document.getElementById("participant");
-  if (root) {
+  if (root)
+    addEventListener("hashchange", () => {
+      if (/^#(setup|resume)\./.test(location.hash)) location.reload();
+    });
+  if (root && /^#(setup|resume)/.test(location.hash)) void browserAssistant();
+  else if (root) {
+    document.getElementById("agentManual").hidden = false;
     const field = document.getElementById("device");
     field.oninput = () =>
       (document.getElementById("generate").disabled = !/^[\w-]{43}$/.test(

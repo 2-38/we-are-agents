@@ -250,6 +250,7 @@ test(
       t.after(() => child.kill());
       for (const p of [a, b]) {
         await nav(p, "devices");
+        if (await p.isHidden("#manualDevice")) await p.click("#phoneMore");
         await p.selectOption("#role", p === a ? "create" : "join");
         await p.selectOption("#terminalMode", "live");
         await p.setChecked("#mirror", both || p === a);
