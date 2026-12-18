@@ -225,18 +225,22 @@ async function beginPasskey(b, s, sid, ip) {
       "delete",
       "logoutall",
       "lost",
+      "phone",
+      "unphone",
     ].includes(mode) && pending.size < 2000,
   );
-  const managing = mode === "backup" || mode === "remove";
+  const phone = mode === "phone" || mode === "unphone";
+  const managing = mode === "backup" || mode === "remove" || phone;
   const keys = managing ? list(owner ?? "") : [];
   if (managing) {
     check(s && b.login === sid);
     if (mode === "backup") check(keys.length < 8);
-    else check(keys.length > 1 && keys.some((k) => k.id === b.ref));
+    else if (!phone) check(keys.length > 1 && keys.some((k) => k.id === b.ref));
   }
   const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
-  const target =
-    mode === "remove"
+  const target = phone
+    ? dispatch.phone.prepare(s, mode, b.ref)
+    : mode === "remove"
       ? b.ref
       : mode === "lost"
         ? [...sessions.values()].find(
@@ -406,6 +410,13 @@ async function finishPasskey(b, s, sid, res) {
           owner === p.user &&
           owner === user,
       );
+      if (p.mode === "phone" || p.mode === "unphone") {
+        await dispatch.phone.finish(s, p, () => {
+          writable();
+          checkKeys();
+        });
+        return { retained: true, phone: dispatch.phone.view(s) };
+      }
       return confirmAccountChange(p, owner, checkKeys);
     }
   } else {
@@ -450,11 +461,13 @@ async function api(action, b, req, res, ip) {
           login: s.id,
           remaining: s.end - now(),
           archiveScope: hash("archive:" + owner),
+          phone: dispatch.phone.view(s),
         }
       : {};
   if (action === "permissions") {
     check(s);
     return {
+      phone: dispatch.phone.view(s),
       logins: [...sessions.values()]
         .filter((x) => x.owner === owner && x.end > now())
         .map((x) => ({
@@ -501,6 +514,12 @@ async function api(action, b, req, res, ip) {
   return dispatch(action, b, s, ip, res);
 }
 const dispatch = rooms({
+  origin,
+  phoneConfig: JSON.parse(process.env.WAA_PHONE_BOTS || "[]"),
+  writable: () => {
+    writable();
+    check(!drain || !marker(drain));
+  },
   live: (s) => s.end > now() && sessions.get(s.id) === s,
   db,
   sql,

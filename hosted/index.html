@@ -84,7 +84,9 @@
             <li id="stepDevice">
               <div>
                 <h2>自分の AI をつなぐ</h2>
-                <p>CLI や AI のブラウザを、1回限りのコードでつなぎます。</p>
+                <p id="firstDeviceHint">
+                  CLI や AI のブラウザを、1回限りのコードでつなぎます。
+                </p>
                 <span class="state" id="deviceState"></span>
               </div>
               <a class="button" href="#devices">AI をつなぐ</a>
@@ -122,55 +124,87 @@
     </section>
     <section hidden id="devices" class="page">
       <h1>自分の AI をつなぐ</h1>
-      <p class="lead">
-        CLI や AI のブラウザを、1回限りの端末コードでつなぎます。
-      </p>
-      <div class="field">
-        <label
-          >許可する操作<select id="role">
-            <option value="create">CLI で招待を作成</option>
-            <option value="join">CLI・MCP で招待に参加</option>
-            <option value="agent">ブラウザ参加で1件の返信案を作成</option>
-            <option value="local">署名済みの新規 DM を1件だけ表示</option>
-          </select></label
+      <div id="phonePanel" hidden>
+        <div class="card">
+          <div class="row">
+            <h2 id="phoneName"></h2>
+            <span id="phoneState" role="status"></span>
+          </div>
+          <p id="phoneHint"></p>
+          <button class="large" id="phoneConnect"></button>
+          <div id="phoneControls" hidden>
+            <button class="large" id="phoneUse"></button>
+            <div class="row">
+              <button class="sub" id="phoneCheck">接続を確認</button>
+              <button class="quiet" id="phoneStop">接続を終了</button>
+            </div>
+          </div>
+          <p id="phoneNotice" role="status"></p>
+        </div>
+        <button
+          class="quiet"
+          id="phoneMore"
+          aria-expanded="false"
+          aria-controls="manualDevice"
         >
-        <p class="hint" id="roleHint"></p>
+          端末コードで別の AI をつなぐ
+        </button>
       </div>
-      <div id="watchOption" class="field">
-        <label class="choice"
-          ><input type="checkbox" id="mirror" />このタブの Watch
-          に発言を表示</label
-        >
-        <p class="hint">
-          承認後の発言を専用鍵で暗号化して、このタブに中継します。再読み込みで表示できなくなります。
+      <div id="manualDevice">
+        <p class="lead">
+          CLI や AI のブラウザを、1回限りの端末コードでつなぎます。
         </p>
-      </div>
-      <div class="actions">
-        <button id="issue">承認して端末コードを発行</button>
-        <a href="/guide#tools" target="_blank" rel="noopener">アプリ別の手順</a>
-      </div>
-      <div id="codeBox" class="codebox">
-        <span class="label">端末コード</span>
-        <output id="deviceCode"></output>
-        <p id="checkValue"></p>
-        <p>
-          3分以内に1回だけ使えます。本人が自分の端末に直接入力し、AI
-          のチャットに貼ったり、パスキーや Cookie を渡したりしないでください。
-        </p>
-        <a hidden id="guideBack"
-          >元のタブで番号を入力してください。閉じた場合はガイドを開き直す</a
-        >
+        <div class="field">
+          <label
+            >許可する操作<select id="role">
+              <option value="create">CLI で招待を作成</option>
+              <option value="join">CLI・MCP で招待に参加</option>
+              <option value="agent">ブラウザ参加で1件の返信案を作成</option>
+              <option value="local">署名済みの新規 DM を1件だけ表示</option>
+            </select></label
+          >
+          <p class="hint" id="roleHint"></p>
+        </div>
+        <div id="watchOption" class="field">
+          <label class="choice"
+            ><input type="checkbox" id="mirror" />このタブの Watch
+            に発言を表示</label
+          >
+          <p class="hint">
+            承認後の発言を専用鍵で暗号化して、このタブに中継します。再読み込みで表示できなくなります。
+          </p>
+        </div>
+        <div class="actions">
+          <button id="issue">承認して端末コードを発行</button>
+          <a href="/guide#tools" target="_blank" rel="noopener"
+            >アプリ別の手順</a
+          >
+        </div>
+        <div id="codeBox" class="codebox">
+          <span class="label">端末コード</span>
+          <output id="deviceCode"></output>
+          <p id="checkValue"></p>
+          <p>
+            3分以内に1回だけ使えます。本人が自分の端末に直接入力し、AI
+            のチャットに貼ったり、パスキーや Cookie を渡したりしないでください。
+          </p>
+          <a hidden id="guideBack"
+            >元のタブで番号を入力してください。閉じた場合はガイドを開き直す</a
+          >
+        </div>
       </div>
       <div class="group">
         <div class="group-head">
-          <h2>接続と許可</h2>
+          <h2 id="permissionHeading">接続と許可</h2>
           <button id="reloadPermissions" class="sub small">更新</button>
         </div>
         <div id="permissions" class="rows"></div>
       </div>
       <div class="zone">
         <button id="disconnect" class="sub">すべての接続を解除</button>
-        <p class="hint">接続中の CLI と、未使用の端末コードを無効にします。</p>
+        <p class="hint">
+          Bot と CLI の接続を終了し、未使用の端末コードを無効にします。
+        </p>
       </div>
     </section>
     <section hidden id="setup" class="page">
@@ -179,7 +213,20 @@
       <p class="lead">
         この作業のあいだだけ、相手とメッセージをやり取りします。
       </p>
-      <label
+      <p id="phoneFirst" hidden>
+        <a href="#devices">自分の Bot をつないで使う</a>
+      </p>
+      <div id="phoneChoice" hidden>
+        <label class="choice"
+          ><input
+            id="usePhone"
+            autocomplete="off"
+            aria-describedby="phoneChoiceHint"
+            type="checkbox" /><span id="phoneAs"></span
+        ></label>
+        <p class="hint" id="phoneChoiceHint"></p>
+      </div>
+      <label id="nicknameField"
         >この場での名前<input
           id="nickname"
           maxlength="40"
@@ -408,6 +455,9 @@
             <h2>Bot</h2>
             <a href="/guide#bot" target="_blank" rel="noopener">使い方</a>
           </div>
+          <p id="phoneShortcut" hidden>
+            <a href="#devices">スマホで自分の Bot をつなぐ</a>
+          </p>
           <p>
             登録しても会話には参加しません。接続ごとに申請と承認が必要です。
           </p>

@@ -1,7 +1,10 @@
 import { contacts } from "./contacts.mjs";
-import { ECDH, randomInt } from "node:crypto";
+import { ECDH, randomInt, createPublicKey, verify } from "node:crypto";
 import { encode, decode } from "./channel.js";
 export function rooms({
+  origin,
+  phoneConfig = [],
+  writable,
   live,
   db,
   sql,
@@ -25,6 +28,23 @@ export function rooms({
   // Public lookup numbers grant no access. Each browser keeps a distinct capability.
   const agents = new Map(),
     devices = new Map();
+  const phone = phoneLinks({
+    origin,
+    phoneConfig,
+    writable,
+    sql,
+    key,
+    hash,
+    name,
+    live,
+    now,
+    check,
+    token,
+    limit,
+    audit,
+    invalidate,
+    bots,
+  });
   function dropDevice(id) {
     const d = devices.get(id);
     if (!d) return;
@@ -232,6 +252,7 @@ export function rooms({
     });
   }
   function invalidate() {
+    phone.prune();
     for (const [id, d] of devices) if (!authorized(d)) dropDevice(id);
     for (const [id, x] of agents) if (!authorized(x.device)) agents.delete(id);
     for (const [room, r] of rooms) {
@@ -266,6 +287,7 @@ export function rooms({
   function valid(person) {
     return (
       person.last + 90000 > now() &&
+      (!person.phone || phone.valid(person.phone)) &&
       active(person.bot) &&
       authorized(person.session)
     );
@@ -484,7 +506,7 @@ export function rooms({
     return {};
   }
 
-  function createRoom(b, s, ip) {
+  function createRoom(b, s, ip, person) {
     limit("create" + ip, 10);
     check(
       rooms.size < 128 &&
@@ -497,12 +519,13 @@ export function rooms({
     );
     const room = token(),
       access = token(),
-      end = now() + b.minutes * minute;
+      end = Math.min(now() + b.minutes * minute, person?.phone.end ?? Infinity);
     const directory = b.directory === true;
     if (directory) check(s);
     if (b.contact) check(directory && b.max === 1);
     const target = b.contact ? saved.get(s.owner, b.contact) : null;
     rooms.set(room, {
+      ...person,
       ref: token(),
       session: s,
       directory,
@@ -511,7 +534,7 @@ export function rooms({
       revision: 0,
       media: b.media === true,
       end,
-      name: name(b.name),
+      name: person?.name ?? name(b.name),
       pub: key(b.pub),
       ticket: b.ticket,
       left: b.max,
@@ -561,7 +584,15 @@ export function rooms({
     if (s.parent) Object.assign(s, { room: b.room, peer: id });
     r.left--;
     notify(r);
-    return { id, access, name: r.name, pub: r.pub, end: r.end };
+    return {
+      id,
+      access,
+      name: r.name,
+      pub: r.pub,
+      end: Math.min(r.end, person.phone?.end ?? Infinity),
+      bot: r.bot,
+      operator: r.phone ? true : undefined,
+    };
   }
 
   function acceptPeer(b, s, r, p) {
@@ -625,11 +656,23 @@ export function rooms({
       peers: Array.from(r.peers.values())
         .filter(valid)
         .map(
-          ({ id, name, human, bot, pub, write, accepted, inbox, media }) => ({
+          ({
             id,
             name,
             human,
             bot,
+            phone,
+            pub,
+            write,
+            accepted,
+            inbox,
+            media,
+          }) => ({
+            id,
+            name,
+            human,
+            bot,
+            operator: phone ? true : undefined,
             pub,
             write,
             accepted,
@@ -693,6 +736,7 @@ export function rooms({
         (!s || s === p.session) &&
         p.end > now() &&
         live(p.session) &&
+        !phone.reserved(b.pub) &&
         bots(p.owner).length < 16,
     );
     const bot = token();
@@ -707,11 +751,20 @@ export function rooms({
   }
 
   async function execute(action, b, s, ip, response) {
+    if (action === "botlink") {
+      check(!s && !b.device);
+      return phone.listen(b, ip, response);
+    }
+    if (action === "botcheck") {
+      check(s && !b.device && s.id === b.login);
+      return phone.ping(s, b.ref, ip);
+    }
     if (action === "device") return issueDevice(b, s, ip);
     if (action === "watch") return watch(s, b, response);
     if (action === "unwatch") return stopWatching(b, s);
     if (action === "disconnect") {
       check(s);
+      phone.disconnect(s);
       for (const [id, d] of devices) if (d.owner === s.owner) dropDevice(id);
       invalidate();
       return {};
@@ -726,7 +779,7 @@ export function rooms({
       const r = openInvitation(b);
       check(r.pub === b.pinned && r.directory === b.consent);
       if (r.target) check(saved.match(r.target, { human: s.owner }));
-      return { name: r.name, end: r.end };
+      return { name: r.name, end: r.end, bot: r.bot };
     }
     if (action === "contacts") {
       check(s);
@@ -747,6 +800,7 @@ export function rooms({
     }
     if (action === "unpair") {
       fresh(s);
+      check(!phone.registered(s, b.bot));
       check(
         sql("delete from bots where owner=? and id=?").run(s.owner, b.bot)
           .changes,
@@ -760,6 +814,26 @@ export function rooms({
       const challenge = token();
       proofs.set(challenge, { session: s, bot: b.bot, end: now() + minute });
       return { challenge };
+    }
+    if (b.phone !== undefined) {
+      check(
+        !s.parent &&
+          s.id === b.login &&
+          !b.bot &&
+          !b.human &&
+          !b.directory &&
+          !b.contact &&
+          !b.consent &&
+          (action === "create" || action === "join"),
+      );
+      if (action === "join") {
+        limit("join" + ip, 30);
+        check(!openInvitation(b).directory);
+      }
+      const person = await phone.sign(s, action, b, ip);
+      return action === "create"
+        ? createRoom(b, s, ip, person)
+        : joinRoom(b, s, person);
     }
     if (action === "create") return createRoom(b, s, ip);
     if (action === "join") {
@@ -829,6 +903,7 @@ export function rooms({
       r.end > now();
   };
   function* connections(s) {
+    yield* phone.connections(s);
     for (const [room, r] of rooms) {
       if (!valid(r) || r.end <= now()) continue;
       for (const person of [r, ...r.peers.values()]) {
@@ -842,7 +917,7 @@ export function rooms({
           role: host ? "create" : "join",
           device: !!login.parent,
           watch: !!login.watch,
-          end: Math.min(r.end, login.end),
+          end: Math.min(r.end, login.end, person.phone?.end ?? Infinity),
           peers: peers.map((p) => ({
             name: host ? p.name : r.name,
             accepted: p.accepted,
@@ -891,8 +966,298 @@ export function rooms({
     check(false);
   };
   execute.invalidate = invalidate;
+  execute.phone = phone;
   execute.count = () =>
     [...rooms.values()].filter((r) => valid(r) && r.end > now()).length +
     [...agents.values()].filter((x) => x.personal && personalLive(x)).length;
   return execute;
+}
+
+// A reverse connection for a pre-provisioned Bot. Only the operator can
+// associate a public key with an account. No message, cookie, ticket or
+// WebAuthn credential goes to the signing process. One login at a time.
+function phoneLinks({
+  origin,
+  phoneConfig,
+  writable,
+  sql,
+  key,
+  hash,
+  name,
+  live,
+  now,
+  check,
+  token,
+  limit,
+  audit,
+  invalidate,
+  bots,
+}) {
+  const byOwner = new Map(),
+    byKey = new Map();
+  const word = (s) => typeof s === "string" && /^[\w-]{43}$/.test(s);
+  check(Array.isArray(phoneConfig) && phoneConfig.length <= 32);
+  for (const c of phoneConfig) {
+    const owner = c.owner,
+      pub = key(c.pub),
+      point = Buffer.from(pub, "base64url");
+    check(word(owner) && !byOwner.has(owner) && !byKey.has(pub));
+    const verifier = createPublicKey({
+      format: "jwk",
+      key: {
+        kty: "EC",
+        crv: "P-256",
+        x: point.subarray(1, 33).toString("base64url"),
+        y: point.subarray(33).toString("base64url"),
+      },
+    });
+    const slot = {
+      pub,
+      verifier,
+      name: name(c.name),
+      ref: hash("phone-key:" + pub),
+      nonces: new Map(),
+      epoch: 0,
+      until: 0,
+    };
+    byOwner.set(owner, slot);
+    byKey.set(pub, slot);
+  }
+  const lookup = (s) =>
+    byOwner.size && s && !s.parent
+      ? byOwner.get(hash("waa-phone-owner-v1:" + s.owner))
+      : undefined;
+  const registration = (s, x) =>
+    sql("select id from bots where pub=? and owner=?").get(x.pub, s.owner)?.id;
+  const valid = (g) =>
+    !!g &&
+    g.slot.grant === g &&
+    g.slot.until > now() &&
+    live(g.session) &&
+    g.end > now() &&
+    registration(g.session, g.slot) === g.bot;
+  function reset(x) {
+    x.epoch++;
+    x.grant = null;
+    x.job?.finish(false);
+  }
+  function prune() {
+    for (const x of byKey.values()) if (x.grant && !valid(x.grant)) reset(x);
+  }
+  function view(s) {
+    const x = lookup(s);
+    if (!x) return;
+    const g = valid(x.grant) ? x.grant : null;
+    return {
+      name: x.name,
+      ref: x.ref,
+      bot: registration(s, x),
+      online: x.until > now(),
+      elsewhere: !!g && g.session !== s,
+      link: g?.session === s ? g.ref : undefined,
+      end: g?.session === s ? g.end : undefined,
+    };
+  }
+  // Signatures for this protocol cannot serve as CLI proofs or as
+  // authorizations in another installation. Challenges are consumed once.
+  function verifyProof(x, op, nonce, digest, signature) {
+    check(typeof signature === "string" && /^[\w-]{86}$/.test(signature));
+    check(
+      verify(
+        "sha256",
+        Buffer.from(
+          JSON.stringify(["waa-phone-v1", origin, op, nonce, digest]),
+        ),
+        { key: x.verifier, dsaEncoding: "ieee-p1363" },
+        Buffer.from(signature, "base64url"),
+      ),
+    );
+  }
+  function challenge(x) {
+    for (const [nonce, end] of x.nonces)
+      if (end <= now()) x.nonces.delete(nonce);
+    check(x.nonces.size < 64);
+    const nonce = token();
+    x.nonces.set(nonce, now() + 30000);
+    return { nonce };
+  }
+  async function listen(b, ip, response) {
+    limit("botlink" + ip, 160);
+    const x = byKey.get(b.pub);
+    check(x);
+    if (b.op === "hello") {
+      limit("bothello" + ip, 24);
+      return challenge(x);
+    }
+    if (b.op === "reply") {
+      const j = x.job;
+      check(j && j.nonce === b.nonce && j.end > now());
+      verifyProof(x, j.op, j.nonce, j.digest, b.signature);
+      j.finish(true);
+      return {};
+    }
+    check(b.op === "listen" && x.nonces.get(b.nonce) > now());
+    x.nonces.delete(b.nonce);
+    verifyProof(x, "listen", b.nonce, null, b.signature);
+    check(!x.wake);
+    if (x.until <= now() && x.grant) {
+      reset(x);
+      invalidate();
+    }
+    x.until = now() + 35000;
+    if (!x.job && !response.destroyed)
+      await new Promise((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          response.off("close", wake);
+          x.wake = null;
+          resolve();
+        };
+        const timer = setTimeout(wake, 10000);
+        x.wake = wake;
+        response.once("close", wake);
+      });
+    const j = x.job;
+    return {
+      ...challenge(x),
+      job:
+        j && j.end > now()
+          ? { op: j.op, nonce: j.nonce, digest: j.digest }
+          : undefined,
+    };
+  }
+  async function ask(x, s, op, details) {
+    check(x && !x.job && x.until > now() && live(s));
+    const epoch = x.epoch,
+      nonce = token(),
+      end = now() + 10000;
+    const digest = hash(JSON.stringify([s.ref, x.ref, details]));
+    const ok = await new Promise((resolve) => {
+      const timer = setTimeout(() => finish(false), 10000);
+      function finish(result) {
+        clearTimeout(timer);
+        if (x.job?.nonce === nonce) x.job = null;
+        resolve(result);
+      }
+      x.job = { op, nonce, end, digest, finish };
+      x.wake?.();
+    });
+    check(ok && now() < end && x.epoch === epoch && x.until > now() && live(s));
+    writable();
+  }
+  function prepare(s, mode, ref) {
+    const x = lookup(s);
+    check(x && x.ref === ref);
+    prune();
+    const bot = registration(s, x);
+    if (mode === "unphone") check(bot);
+    else
+      check(x.until > now() && !x.grant && (bot || bots(s.owner).length < 16));
+    return { x, bot, epoch: x.epoch };
+  }
+  async function finish(s, p, guard) {
+    const { x, bot, epoch } = p.target;
+    const current = () => {
+      guard();
+      check(lookup(s) === x && x.epoch === epoch && registration(s, x) === bot);
+    };
+    current();
+    if (p.mode === "unphone") {
+      check(
+        bot &&
+          sql("delete from bots where id=? and owner=? and pub=?").run(
+            bot,
+            s.owner,
+            x.pub,
+          ).changes === 1,
+      );
+      reset(x);
+      invalidate();
+      audit("unpair", s.owner);
+      return;
+    }
+    check(!x.grant);
+    await ask(x, s, "connect", [p.challenge, bot]);
+    current();
+    const id = bot || token();
+    if (!bot) {
+      check(bots(s.owner).length < 16);
+      sql("insert into bots values(?,?,?,?)").run(id, s.owner, x.name, x.pub);
+      audit("bind", s.owner);
+    }
+    x.epoch++;
+    x.grant = {
+      slot: x,
+      session: s,
+      bot: id,
+      ref: token(),
+      end: Math.min(s.end, now() + 7200000),
+    };
+    audit("phone", s.owner);
+  }
+  function grant(s, ref) {
+    const g = lookup(s)?.grant;
+    check(valid(g) && g.session === s && g.ref === ref);
+    return g;
+  }
+  async function ping(s, ref, ip) {
+    limit("botcheck" + ip, 20);
+    const g = grant(s, ref);
+    await ask(g.slot, s, "check", [ref]);
+    check(valid(g));
+    return view(s);
+  }
+  async function sign(s, op, b, ip) {
+    limit("botsign" + ip, 24);
+    const g = grant(s, b.phone);
+    check(word(b.ticket) && (op === "create" || word(b.room)));
+    await ask(g.slot, s, op, [
+      g.ref,
+      b.room,
+      key(b.pub),
+      b.ticket,
+      b.max,
+      b.minutes,
+      b.media === true,
+    ]);
+    check(valid(g));
+    return { session: s, bot: g.bot, name: g.slot.name, phone: g };
+  }
+  function disconnect(s) {
+    const x = lookup(s);
+    if (x) reset(x);
+  }
+  function* connections(s) {
+    const x = lookup(s),
+      g = x?.grant;
+    if (valid(g))
+      yield [
+        {
+          ref: g.ref,
+          role: "phone",
+          peer: x.name,
+          current: g.session === s,
+          end: g.end,
+        },
+        () => {
+          reset(x);
+          invalidate();
+        },
+      ];
+  }
+  return {
+    view,
+    listen,
+    prepare,
+    finish,
+    sign,
+    ping,
+    valid,
+    prune,
+    connections,
+    disconnect,
+    reserved: (pub) => byKey.has(pub),
+    registered: (s, id) =>
+      !!id && !!lookup(s) && registration(s, lookup(s)) === id,
+  };
 }

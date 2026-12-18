@@ -532,6 +532,77 @@ details[open] > summary {
 .card.danger > h2 {
   color: var(--red-900);
 }
+#phonePanel .card {
+  margin: 20px 0 8px;
+}
+#phoneName {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: 600 18px/1.35 var(--font-sans);
+}
+#phoneState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--gray-100);
+  color: var(--gray-900);
+  border-radius: 20px;
+  padding: 4px 10px;
+  font: 500 13px/20px var(--font-sans);
+}
+#phoneState.ready {
+  color: var(--green-900);
+  background: var(--green-100);
+}
+#phoneState::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+#phoneHint {
+  margin: 12px 0 20px;
+}
+#phonePanel button {
+  min-height: 44px;
+}
+#phonePanel .large {
+  width: 100%;
+  min-height: 48px;
+  overflow-wrap: anywhere;
+}
+#phoneControls .row {
+  margin-top: 12px;
+  gap: 8px;
+}
+#phoneNotice {
+  margin: 12px 0 0;
+  color: var(--gray-1000);
+  font-size: 14px;
+}
+#phoneNotice:empty {
+  display: none;
+}
+#phoneMore {
+  padding: 0 4px;
+  color: var(--accent-text);
+}
+#phoneChoice {
+  margin: 20px 0;
+  padding: 12px 16px;
+  box-shadow: var(--ring);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+#phoneChoice .choice {
+  min-height: 44px;
+  margin: 0;
+  align-items: center;
+}
+#phoneChoice .hint {
+  margin-bottom: 4px;
+}
 .row {
   display: flex;
   align-items: center;
