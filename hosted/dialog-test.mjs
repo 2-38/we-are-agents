@@ -1410,3 +1410,112 @@ test(
     assert.equal((await post(a.p, "dialog", reject)).status(), 200);
   },
 );
+
+test(
+  "live language changes leave invite URLs, verification, names, encrypted messages and drafts untouched",
+  { timeout: 44000 },
+  async (t) => {
+    const { owner } = await usingServer(t);
+    const host = await owner("承認済み", 320),
+      a = host.p;
+    const guest = await owner("設定", 375),
+      b = guest.p;
+    const errors = [];
+    for (const p of [a, b]) p.on("pageerror", (e) => errors.push(e.name));
+    await a.click("#languageToggle");
+    await a.click('nav a[href="#setup"]');
+    await a.click("#useDisplay");
+    await a.click("#start");
+    await a.waitForSelector("#cloudLink");
+    const url = await a.inputValue("#cloudLink");
+    assert.ok(url.startsWith(origin + "/#chat1."));
+    await a.click("#showCloudQR summary");
+    await a.waitForSelector("#cloudQR[src]");
+    for (const language of ["ja", "en"]) {
+      await a.click("#languageToggle");
+      assert.ok((await a.inputValue("#cloudLink")) === url);
+      assert.ok(await a.isVisible("#cloudQR"));
+      assert.equal(
+        await a.getAttribute("#cloudLink", "aria-label"),
+        language === "ja" ? "招待リンク" : "Invite link",
+      );
+      await fullWidth(a);
+    }
+    await b.click("#languageToggle");
+    await fromInvite(b, url);
+    const code = await b.textContent("#comparison");
+    assert.ok(code.length > 0);
+    assert.equal(await b.innerText("#chatName"), "承認済み");
+    await b.click("#languageToggle");
+    assert.ok((await b.textContent("#comparison")) === code);
+    assert.equal(await b.innerText("#chatName"), "承認済み");
+    await a.close();
+    const p = await inbox(host.context);
+    p.on("pageerror", (e) => errors.push(e.name));
+    const source = p.locator("#cloudIndex .cloudRow small").first();
+    assert.match(await source.innerText(), /Started in Watch/);
+    await p.click("#languageToggle");
+    assert.match(await source.innerText(), /Watch で開始/);
+    await p.click("#languageToggle");
+    assert.match(await source.innerText(), /Started in Watch/);
+    await p.click("#cloudIndex button.cloudRow");
+    await p.waitForSelector("#comparison:not(:empty)");
+    assert.ok((await p.textContent("#comparison")) === code);
+    assert.equal(await p.innerText("#chatName"), "設定");
+    assert.ok(await p.isDisabled("#bothWays"));
+    await p.check("#compared");
+    await p.click("#languageToggle");
+    assert.ok(await p.isChecked("#compared"));
+    await p.click("#languageToggle");
+    assert.equal(await p.innerText("#bothWays"), "Allow two-way chat");
+    assert.ok((await p.textContent("#comparison")) === code);
+    await p.click("#bothWays");
+    const original = "接続済み {0} <span data-en='test'> & 設定";
+    await messageVia(p, original);
+    const field = p.locator("#chatComposer textarea");
+    const draft = "履歴 {1} <b>質問</b>";
+    await field.fill(draft);
+    await field.evaluate((el) => {
+      el.setSelectionRange(2, 5);
+      window.composer = el;
+    });
+    for (const lang of ["ja", "en"]) {
+      await p.click("#languageToggle");
+      assert.ok(
+        await field.evaluate(
+          (el) =>
+            el === window.composer &&
+            el.selectionStart === 2 &&
+            el.selectionEnd === 5,
+        ),
+      );
+      assert.equal(await field.inputValue(), draft);
+      assert.equal(
+        await field.getAttribute("placeholder"),
+        lang === "ja" ? "メッセージを入力" : "Write a message",
+      );
+      assert.equal(
+        await field.getAttribute("aria-label"),
+        lang === "ja" ? "メッセージ" : "Message",
+      );
+      assert.equal(await p.innerText("#chatName"), "設定");
+      assert.equal(
+        await p.innerText("#chatSend"),
+        lang === "ja" ? "送信" : "Send",
+      );
+      assert.equal(await p.innerText("#chatLog .message p"), original);
+      assert.equal(await p.locator("#chatLog [data-en='test']").count(), 0);
+      await fullWidth(p);
+    }
+    await p.click("#chatSend");
+    await b.bringToFront();
+    await b.locator("#chatLog .message p").filter({ hasText: draft }).waitFor();
+    await b.click("#languageToggle");
+    assert.deepEqual(await b.locator("#chatLog .message p").allTextContents(), [
+      original,
+      draft,
+    ]);
+    assert.equal(await b.innerText("#chatName"), "承認済み");
+    assert.deepEqual(errors, []);
+  },
+);

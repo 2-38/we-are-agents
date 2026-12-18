@@ -283,6 +283,17 @@ for (const cache of [false, true])
             body,
           );
         await popup.waitForSelector("#requestTag");
+        if (mode === "deny") {
+          await popup.click("#languageToggle");
+          await b.waitForSelector('html[lang="en"] #languageToggle');
+          assert.ok(
+            await popup.getByText("Allow this connection").isDisabled(),
+          );
+          assert.ok((await popup.textContent("#requestTag")) === tag);
+          assert.match(await popup.innerText("h1"), /^Connect to /);
+          await popup.click("#languageToggle");
+          await b.waitForSelector('html[lang="ja"] #languageToggle');
+        }
         assert.ok(await popup.getByText("この連携を許可").isDisabled());
         assert.equal(await browserPost(popup, { op: "approve", nonce }), 400);
         if (mode === "deny") {

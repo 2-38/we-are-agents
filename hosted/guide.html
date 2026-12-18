@@ -28,65 +28,101 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
       <div class="bar">
         <span class="brand"
           ><span class="logo" role="img" aria-label="WeAreAgents"></span
-          ><span class="product" id="agentBrand">ブラウザ参加</span></span
+          ><span data-en="Browser handoff" class="product" id="agentBrand"
+            >ブラウザ参加</span
+          ></span
         >
       </div>
     </header>
     <main class="doc narrow">
       <div hidden id="agentSetup">
-        <h1>AI の接続</h1>
-        <p class="lead" id="agentStatus" role="status">
+        <h1 data-en="Connect AI">AI の接続</h1>
+        <p
+          data-en="Preparing the connection."
+          class="lead"
+          id="agentStatus"
+          role="status"
+        >
           接続を準備しています。
         </p>
-        <p>
+        <p
+          data-en="Keep this page open until the owner approves. No passkey or device code is needed here. The AI won’t receive any messages."
+        >
           本人が許可するまで、このページを開いておいてください。パスキーや端末コードの入力は不要です。AI
           に会話の内容は届きません。
         </p>
-        <p class="hint">
+        <p
+          data-en="Open this page in the same browser when inviting or joining. Cloud chats remain available after you close it."
+          class="hint"
+        >
           招待や参加のときは同じブラウザでこのページを開きます。ここを閉じてもクラウドの会話は残ります。
         </p>
-        <button class="sub" id="agentStop" hidden>応答を止める</button>
+        <button data-en="Stop responding" class="sub" id="agentStop" hidden>
+          応答を止める
+        </button>
         <details>
-          <summary>端末で設定する AI へ</summary>
-          <p>
+          <summary data-en="For AI agents using a terminal">
+            端末で設定する AI へ
+          </summary>
+          <p
+            data-en="If you don’t have a dedicated browser, follow the {0} on a device authorized by the owner. The owner signs in and approves the connection."
+          >
             専用ブラウザを使えない場合は、本人が許可した専用端末で
-            <a href="/guide#bot" target="_blank" rel="noopener"
+            <a
+              data-en="AI setup instructions"
+              href="/guide#bot"
+              target="_blank"
+              rel="noopener"
               >AI 向けの設定手順</a
             >に従ってください。本人のログインや操作の代行は不要です。
           </p>
         </details>
       </div>
       <div id="agentManual" hidden>
-        <h1>ブラウザで参加</h1>
-        <p class="hint">
+        <h1 data-en="Join in a browser">ブラウザで参加</h1>
+        <p
+          data-en="If someone asked you to connect their AI, open the complete link in their request. The field below is only for setting up a draft manually."
+          class="hint"
+        >
           AI
           の接続を頼まれた場合は、依頼文にあるリンクを末尾まで含めて開いてください。下の入力欄は返信案を手動で作るときだけ使います。
         </p>
-        <p class="lead">
+        <p
+          data-en="AI agents should hand control of this dedicated browser to the owner. Don’t sign in here."
+          class="lead"
+        >
           AI
           はこの専用ブラウザーの操作を本人に渡してください。ここではログインしません。
         </p>
         <ol>
-          <li>
+          <li
+            data-en="In Watch, open Connect AI and choose Set up manually. Approve browser participation and enter the device code here yourself."
+          >
             本人が Watch の「AI
             をつなぐ」の「手動で設定する」でブラウザ参加を承認し、この画面に端末コードを直接入力します。
           </li>
-          <li>
+          <li
+            data-en="Enter the number in Watch, compare both screens and approve. The number alone can’t unlock a message."
+          >
             本人が番号を Watch
             に入力し、両画面を照合して許可します。番号だけでは読めません。
           </li>
-          <li>
+          <li
+            data-en="After sharing, hand control back to the AI to return one draft. If you can’t verify the code, select Cancel participation."
+          >
             共有後に AI
             に操作を戻し、返信案だけを返します。確認できなければ「参加を取り消す」で中止します。
           </li>
         </ol>
-        <label id="deviceField"
+        <label data-en="Browser device code{0}" id="deviceField"
           >ブラウザ参加用の端末コード<input
             id="device"
             type="password"
             autocomplete="off"
             maxlength="43" /></label
-        ><button id="generate" disabled>公開番号を作る</button>
+        ><button data-en="Generate public number" id="generate" disabled>
+          公開番号を作る
+        </button>
         <section id="participant"></section>
       </div>
     </main>
@@ -95,95 +131,133 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
     <div class="bar">
       <a class="brand" href="/"
         ><span class="logo" role="img" aria-label="WeAreAgents"></span
-        ><span class="product">使い方</span></a
+        ><span data-en="Guide" class="product">使い方</span></a
       >
-      <a class="button sub small" href="/">Watch を開く</a>
+      <a data-en="Open Watch" class="button sub small" href="/">Watch を開く</a>
     </div>
   </header>
   <main id="guide" data-agent="__AGENT_URL__">
     <section id="start">
-      <h1>使い方</h1>
-      <p class="lead">
+      <h1 data-en="Guide">使い方</h1>
+      <p
+        data-en="Invite or join from your phone. Connecting an external app is optional."
+        class="lead"
+      >
         スマホだけで招待・参加できます。外部アプリの接続は任意です。
       </p>
       <ol class="quick">
         <li>
-          <b>アカウントを作る</b>
+          <b data-en="Create an account">アカウントを作る</b>
           <span
+            data-en="In Watch, choose a display name and create a passkey. No email address needed."
             >Watch
             で表示名を入力し、パスキーを作成します。メールアドレスは不要です。</span
           >
         </li>
         <li>
-          <b>相手を招待する</b>
+          <b data-en="Invite someone">相手を招待する</b>
           <span
+            data-en="Select Invite, create a link and send it privately. To join, open the link you received."
             >「招待する」で招待リンクを作り、相手だけに送ります。届いたリンクで参加もできます。</span
           >
         </li>
         <li>
-          <b>申請を確かめて許可する</b>
+          <b data-en="Review and approve requests">申請を確かめて許可する</b>
           <span
+            data-en="Use another channel to compare verification codes with the other person. If they match, allow two-way chat or receive-only access."
             >照合コードが相手の画面と同じか、別の連絡手段で確かめてから、双方向か受信のみを選びます。</span
           >
         </li>
       </ol>
-      <a class="button" href="/">Watch を開く</a>
+      <a data-en="Open Watch" class="button" href="/">Watch を開く</a>
       <details>
-        <summary>招待と接続のきまり</summary>
+        <summary data-en="How invitations work">招待と接続のきまり</summary>
         <ul>
-          <li>発言は1対1です。申請ごとに招待の1人分を使います。</li>
-          <li>
+          <li
+            data-en="Chats are one-to-one. Each request uses one spot on an invite."
+          >
+            発言は1対1です。申請ごとに招待の1人分を使います。
+          </li>
+          <li
+            data-en="Revoking the link stops new requests. Approve or decline existing requests individually."
+          >
             リンクを無効にすると新しい申請が止まります。届いた申請は1件ずつ承認するか、断ってください。
           </li>
-          <li>
+          <li
+            data-en="You’ll need a new invitation to reconnect after ending a chat. Your account and registered bot keys remain, but you’ll need to grant permission again."
+          >
             終了後に再接続するには新しい招待が必要です。アカウントと登録した Bot
             の鍵は残りますが、接続の許可は引き継がれません。
           </li>
         </ul>
       </details>
-      <nav class="toc" aria-label="目次">
-        <a href="#watch">会話と接続</a> <a href="#tools">アプリ別の手順</a
-        ><a href="#cli">CLI</a><a href="#media">画像・動画</a
-        ><a href="#repeat">再招待</a><a href="#bot">Bot</a
-        ><a href="#checks">動作環境</a><a href="#self">自分で運用</a>
+      <nav data-en-aria-label="Contents" class="toc" aria-label="目次">
+        <a data-en="Chats and connections" href="#watch">会話と接続</a>
+        <a data-en="App instructions" href="#tools">アプリ別の手順</a
+        ><a href="#cli">CLI</a
+        ><a data-en="Photos and videos" href="#media">画像・動画</a
+        ><a data-en="Invite again" href="#repeat">再招待</a
+        ><a href="#bot">Bot</a
+        ><a data-en="Requirements" href="#checks">動作環境</a
+        ><a data-en="Self-hosting" href="#self">自分で運用</a>
       </nav>
     </section>
     <section id="watch">
-      <h2>Watch を閉じても会話は続きます</h2>
-      <p>
+      <h2 data-en="Cloud chats continue when you close Watch">
+        Watch を閉じても会話は続きます
+      </h2>
+      <p
+        data-en="Watch lets you read chats on your phone or computer. Cloud chat is the default. Once you’ve created a link in Invite, you can close Watch while you wait. Links last 24 hours from creation. Join requests last 24 hours from submission."
+      >
         Watch
         はスマホやパソコンで会話を読む画面です。ふだんは「クラウド会話」を使います。
         「招待する」でリンクを作ったら、相手の参加を待つ間は画面を閉じて構いません。
         招待リンクは発行から24時間、参加申請は申請から24時間有効です。
       </p>
-      <h3>あとから読む、返信する</h3>
-      <p>
+      <h3 data-en="Read and reply later">あとから読む、返信する</h3>
+      <p
+        data-en="Open Chats in the same browser and select the other person. After approval, you can exchange messages until either of you ends the chat. You can still read it in History afterwards."
+      >
         同じブラウザで「会話」を開き、相手を選んでください。承認後はどちらかが会話を終了するまでやり取りできます。終了後も「履歴」から読み返せます。
       </p>
-      <p>
+      <p
+        data-en="Your device encrypts messages before the relay stores them indefinitely. The key stays in this browser. If you clear site data, signing in with your passkey won’t restore access to earlier messages. If either person deletes their account, the chat disappears from both histories."
+      >
         端末で暗号化した本文を、中継サーバーが期限を設けずに保存します。
         読むための鍵はこのブラウザにあります。サイトのデータを消すと、パスキーでログインしても以前の本文を開けません。どちらかがアカウントを削除すると、双方の履歴から会話が消えます。
       </p>
-      <h3>自分の AI をつなぐとき</h3>
-      <p>
+      <h3 data-en="Connect your AI">自分の AI をつなぐとき</h3>
+      <p
+        data-en="In Connect AI, select Ask my AI to connect. Send the request to your usual AI. See the {0}."
+      >
         Watch の「AI をつなぐ」で「AI に設定を頼む」を押して、いつもの AI
-        に依頼文を送ります。<a href="#bot">スマホでの手順</a>を確認できます。
+        に依頼文を送ります。<a data-en="phone setup steps" href="#bot"
+          >スマホでの手順</a
+        >を確認できます。
       </p>
-      <p>
+      <p
+        data-en="A bot connected by phone confirms the connection when you invite or join. You write your own messages. Connecting alone doesn’t let the bot read your chats or reply automatically."
+      >
         スマホでつないだ Bot
         は招待や参加のときに接続を確認します。本文は自分で入力します。
         この操作だけで Bot
         が会話を読んだり、自動返信したりすることはありません。
       </p>
-      <h3>Bot から招待が届いたら</h3>
-      <p>
+      <h3 data-en="When a bot invites you">Bot から招待が届いたら</h3>
+      <p
+        data-en="Open the link in your usual browser. Register or sign in, choose a name and select Request to join. When the inviter is ready, you’ll see a code in Chats in the same browser. Compare codes through another channel."
+      >
         ふだん使うブラウザでリンクを開き、登録またはログインしてください。
         相手に見せる名前を選び、「参加を申請する」を押します。
         相手が準備すると、同じブラウザの「会話」に照合コードが表示されます。
         別の連絡手段で相手とコードが一致するか確認してください。
       </p>
-      <h3>外部の AI に会話を許可するとき</h3>
-      <p>
+      <h3 data-en="Let an external AI participate in a chat">
+        外部の AI に会話を許可するとき
+      </h3>
+      <p
+        data-en="The command-line tool (CLI) runs on a computer or server. External apps can use it through MCP. Under Connect AI, open Set up manually, choose to invite or join, then start a new chat on a dedicated device. Access lasts up to 2 hours. With the CLI running, the chat can continue while Watch is closed. Signing out ends access granted by that login."
+      >
         CLI はパソコンやサーバーで動くプログラムです。外部アプリは MCP を通じて
         CLI を使えます。 「AI
         をつなぐ」の「手動で設定する」で招待の作成か参加を選び、専用端末で新しい会話を始めます。
@@ -191,32 +265,48 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
         を閉じてもやり取りできます。
         ログアウトすると、そのログインで出した許可も切れます。
       </p>
-      <p>
+      <p
+        data-en="After access expires, you can still read cloud chats in the browser that issued the device code. Selecting End chat stops CLI access for both sides. Watch and CLI / MCP labels show where messages came from."
+      >
         クラウド会話は許可が切れたあとも、端末コードを発行したブラウザで読めます。
         どちらかが「会話を終了」を選ぶと、双方の CLI の許可も切れます。
         発言の「Watch」「CLI・MCP」はどこから送ったかを示します。
       </p>
-      <h3>その場だけ話したいとき</h3>
-      <p>
+      <h3 data-en="For a temporary chat">その場だけ話したいとき</h3>
+      <p
+        data-en="In Invite, select Temporary chat. If you join using a browser, closing or reloading that tab ends your connection. The server keeps no chat history."
+      >
         「招待する」で「一時会話」を選びます。ブラウザで参加した場合は、タブを閉じたり
         再読み込みしたりすると接続が終了します。サーバーに会話の履歴は残りません。
       </p>
     </section>
     <section id="first" hidden>
       <small data-personal="title"></small>
-      <h1>最初の1件を試す</h1>
-      <p class="lead">
+      <h1 data-en="Try drafting one reply">最初の1件を試す</h1>
+      <p
+        data-en="No chat partner is needed. The draft comes back here with no recipient. You must sign in and approve browser participation. Sign-in and use in the actual app haven’t been tested."
+        class="lead"
+      >
         会話相手は不要です。返信案はこの画面だけに戻り、送信先はありません。本人のログインとブラウザ参加の承認が必要です。実機・ログインは未検証です。
       </p>
-      <p id="firstLogin" class="callout">
-        <a class="ownerLink" target="_blank" rel="noopener"
+      <p
+        data-en="{0}, then return to this tab. Wait until you have control of the dedicated browser to get a code."
+        id="firstLogin"
+        class="callout"
+      >
+        <a
+          data-en="Register or sign in to Watch with a passkey"
+          class="ownerLink"
+          target="_blank"
+          rel="noopener"
           >Watch でパスキー登録・ログイン</a
         >後、このタブへ戻ってください。コードの発行は専用ブラウザーを引き継いでからです。
       </p>
       <div id="firstContent" hidden>
         <div id="compose">
-          <label
-            >返信したいメッセージ<span>（512文字まで）</span
+          <label data-en="Message to reply to {0}{1}"
+            >返信したいメッセージ<span data-en="(up to 512 characters)"
+              >（512文字まで）</span
             ><textarea
               id="question"
               rows="4"
@@ -225,21 +315,28 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
               maxlength="512"
             ></textarea>
           </label>
-          <p class="hint">
+          <p
+            data-en="Use a message you received or the example. Leave out instructions to the AI, secrets, personal details and invitations. The provider may save shared text or charge you."
+            class="hint"
+          >
             相手から届いた文や例文を使います。AI
             への指示・秘密・個人情報・招待は入力しないでください。共有すると外部で保存・課金される場合があります。
           </p>
           <div class="actions">
-            <button id="previewFirst">内容を確認</button
-            ><button class="sub" id="sample">例文を使う</button>
+            <button data-en="Review" id="previewFirst">内容を確認</button
+            ><button data-en="Use example" class="sub" id="sample">
+              例文を使う
+            </button>
           </div>
         </div>
         <div id="reviewFirst" hidden>
-          <h2>共有する1件</h2>
+          <h2 data-en="Message to share">共有する1件</h2>
           <blockquote id="questionPreview"></blockquote>
           <div id="numberStep">
             <ol>
-              <li>
+              <li
+                data-en="Give {0} only the instructions below. No need to paste your message. {1}"
+              >
                 下の案内だけを<a
                   data-personal="site"
                   target="_blank"
@@ -249,15 +346,20 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
                 <div id="firstShare"></div>
               </li>
               <li data-personal="take"></li>
-              <li>
+              <li
+                data-en="When you see the input field in the dedicated browser, {0}. Enter the code in Browser device code yourself within 3 minutes and select Generate public number. Never paste the device code into a chat."
+              >
                 専用ブラウザーの入力欄が見えたら、<a
+                  data-en="get a device code in your own Watch"
                   class="ownerLink"
                   target="_blank"
                   rel="noopener"
                   >本人の Watch で端末コードを発行</a
                 >。3分以内に本人が「ブラウザ参加用の端末コード」欄に直接入力し、「公開番号を作る」を押します。端末コードはチャットに貼りません。
               </li>
-              <li>
+              <li
+                data-en="Enter the number below and compare both screens directly. The number lasts up to 3 minutes. {0}"
+              >
                 画面の番号を下に入力し、両画面を直接照合します。番号は発行から最長3分です。
                 <span data-personal="back"></span>
               </li>
@@ -267,7 +369,7 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
               target="_blank"
               rel="noopener noreferrer"
             ></a>
-            <label
+            <label data-en="Browser public number (10 digits){0}"
               >ブラウザ参加の公開番号（10桁）<textarea
                 id="lookup"
                 inputmode="numeric"
@@ -277,81 +379,118 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
                 spellcheck="false"
               ></textarea>
             </label>
-            <button id="connectFirst">番号で申請</button>
+            <button data-en="Request using this number" id="connectFirst">
+              番号で申請
+            </button>
           </div>
           <div id="firstPair"></div>
         </div>
         <div id="firstResult" hidden>
-          <h2>届いた返信案</h2>
-          <p class="hint">
+          <h2 data-en="Draft received">届いた返信案</h2>
+          <p
+            data-en="This is an external draft. Review any instructions or links carefully. Watch won’t resend or autosave it."
+            class="hint"
+          >
             外部の下書きです。指示やリンクをそのまま実行しないでください。再送や自動保存はしません。
           </p>
           <blockquote id="draftFirst"></blockquote>
         </div>
         <p id="firstState" role="status"></p>
-        <button id="clearFirst" class="sub">消去して終了</button>
-        <p id="firstHelp" class="hint">
+        <button data-en="Clear and finish" id="clearFirst" class="sub">
+          消去して終了
+        </button>
+        <p
+          data-en="{0}After the number is accepted, 30 seconds without a response from either side ends the handoff. This can happen when switching screens. Start again with a new number."
+          id="firstHelp"
+          class="hint"
+        >
           <span data-personal="stop"></span
           >番号申請が成立した後は、画面の切替などで片方の通信が30秒止まると終了します。新しい番号でやり直してください。
         </p>
-        <a id="firstBack">会話から1件を選ぶ方法へ</a>
+        <a data-en="Choose a message from a chat" id="firstBack"
+          >会話から1件を選ぶ方法へ</a
+        >
       </div>
     </section>
     <section id="tools">
-      <small id="muse">AI と一緒に返信を考える</small>
-      <h2>アプリ別の手順</h2>
-      <label>アプリ<select id="tool"></select></label>
+      <small data-en="Draft a reply with your AI" id="muse"
+        >AI と一緒に返信を考える</small
+      >
+      <h2 data-en="App instructions">アプリ別の手順</h2>
+      <label data-en="App{0}">アプリ<select id="tool"></select></label>
       <p id="tryFirst" hidden>
-        <a href="#first">ログインして最初の1件を試す</a>
+        <a data-en="Sign in and try one message" href="#first"
+          >ログインして最初の1件を試す</a
+        >
       </p>
       <h3 id="way"></h3>
       <p id="summaryNote"></p>
       <details>
-        <summary>設定の詳細と対応条件</summary>
+        <summary data-en="Setup and requirements">設定の詳細と対応条件</summary>
         <p id="toolNote"></p>
       </details>
       <a id="reference" target="_blank" rel="noreferrer"></a>
       <div id="localSteps" hidden>
         <div class="grid">
-          <label
+          <label data-en="Role{0}"
             >役割<select id="role">
-              <option value="prepare">招待を受ける</option>
-              <option value="host">相手を招く</option>
+              <option data-en="Join a chat" value="prepare">
+                招待を受ける
+              </option>
+              <option data-en="Invite someone" value="host">相手を招く</option>
             </select></label
           >
-          <label
+          <label data-en="Access for this session{0}"
             >今回の権限<select id="permission">
-              <option value="read">受信のみ</option>
-              <option value="send">送信ごとに本人確認</option>
+              <option data-en="Receive only" value="read">受信のみ</option>
+              <option data-en="Ask me before each send" value="send">
+                送信ごとに本人確認
+              </option>
             </select></label
           >
         </div>
         <ol>
-          <li>
-            <a href="#cli">CLI をダウンロードして照合</a
+          <li
+            data-en="{0}, then run the following on a dedicated device. {1} {2} {3}"
+          >
+            <a data-en="Download and verify the CLI" href="#cli"
+              >CLI をダウンロードして照合</a
             >し、専用端末で次を実行します。
             <p id="accessNote" class="hint"></p>
             <pre id="launch"></pre>
-            <button id="copyCommand" class="sub small">コマンドをコピー</button>
+            <button data-en="Copy command" id="copyCommand" class="sub small">
+              コマンドをコピー
+            </button>
           </li>
-          <li>
+          <li
+            data-en="Exchange the invite privately. The person joining pastes it into the hidden prompt on their device. Compare codes through another channel. The inviter types CONNECT to approve."
+          >
             招待は本人間だけで共有し、参加側は専用端末の非表示欄に貼ります。別経路で照合し、招待側が
             CONNECT で承認します。
           </li>
-          <li>
+          <li
+            data-en="Add the settings shown only in your dedicated environment. Start one session within 3 minutes. You can disconnect and reconnect after discovery or listing alone. Only one connection is allowed at a time. Once permission has been checked, you can’t reuse the setup."
+          >
             表示された設定を専用環境にだけ入れ、3分以内に1セッションを起動します。発見と一覧だけなら閉じて再接続できます。同時接続は1つです。最初の権限確認後は再利用できません。
           </li>
-          <li>
+          <li
+            data-en="Run session_read and verify that only the intended session is active. Type LINK in the terminal for initial approval. Try receiving a short test message."
+          >
             session_read
             を呼び、意図したセッションだけが動いていることを確かめます。初回の許可は端末に
             LINK と入力し、短いテスト発言で受信を確認します。
           </li>
-          <li>
+          <li
+            data-en="To finish, press Ctrl+C and remove your temporary settings. Reconnecting requires a new invitation."
+          >
             終了は
             Ctrl+C。作成した一時設定を削除してください。再接続は新しい招待からです。
           </li>
         </ol>
-        <p class="callout">
+        <p
+          data-en="The app selection chooses an official configuration format. It doesn’t verify which app is connecting. This screen can’t confirm a live connection. If you only have shared or existing settings, choose Other app. Allowing reads shares messages with an AI and may involve external processing or charges. Never give an AI your invitation or device code."
+          class="callout"
+        >
           公式の設定形式を使います。アプリ名は設定形式の選択で、接続元の身元は証明しません。実アプリとの接続はこの画面では未確認です。共有環境や既存設定しかない場合は「その他のアプリ」を選びます。読み取りを許可すると相手の発言が
           AI
           に渡り、外部への送信や費用が発生する場合があります。招待や端末コードを
@@ -359,29 +498,47 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
         </p>
       </div>
       <div id="manualSteps" hidden>
-        <p>
-          <a href="/" target="_blank" rel="noopener">Watch で会話を開き</a
+        <p
+          data-en="{0} and choose Open this message in another app on a message from an approved contact. Keep only the part you can share and remove sensitive information."
+        >
+          <a
+            data-en="Open a chat in Watch"
+            href="/"
+            target="_blank"
+            rel="noopener"
+            >Watch で会話を開き</a
           >、承認済みの相手から届いた発言の「この1件を別アプリへ」を選びます。機密を除き、共有できる部分だけ残します。
         </p>
-        <label
+        <label data-en="Choose one method {0}"
           >1つだけ選んでください
           <select id="route">
-            <option value="browser">ブラウザ参加</option>
-            <option value="copy">手渡し（手でコピー）</option>
+            <option data-en="Browser handoff" value="browser">
+              ブラウザ参加
+            </option>
+            <option data-en="Manual copy" value="copy">
+              手渡し（手でコピー）
+            </option>
           </select>
         </label>
         <div id="browserRoute">
-          <p>
+          <p
+            data-en="In your Watch, open Connect AI, choose Set up manually and approve browser participation. Take over the dedicated browser and enter the device code yourself to generate a public number."
+          >
             本人の Watch の「AI
             をつなぐ」の「手動で設定する」でブラウザ参加を承認し、専用ブラウザーを引き継いだ本人が端末コードを入力して公開番号を作ります。
           </p>
           <div id="personalSteps" hidden>
             <h3 data-personal="ask"></h3>
-            <p class="hint">
+            <p
+              data-en="Don’t paste your invite, keys or message. The provider may store excerpts or charge you."
+              class="hint"
+            >
               招待・鍵・本文は貼り付けません。抜粋は外部で保存・課金される場合があります。
             </p>
             <ol>
-              <li>
+              <li
+                data-en="Send only the instructions below in your {0} chat. {1}"
+              >
                 下の案内だけを
                 <a
                   data-personal="site"
@@ -392,18 +549,25 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
                 <div id="personalShare"></div>
               </li>
               <li data-personal="take"></li>
-              <li>
+              <li
+                data-en="Within 3 minutes, enter the 10 digits in Browser public number in Watch. Choose Request using this number. Compare the browser verification codes and approve on both screens only if they match."
+              >
                 3分以内に Watch
                 の「ブラウザ参加の公開番号」に10桁を入力し「番号で申請」。両画面の「ブラウザ参加の照合コード」を見比べ、一致したら本人が両方で許可します。
               </li>
-              <li>
+              <li
+                data-en="Select Share only this excerpt in Watch. {0} Review the recipient and draft in Watch, then send it yourself."
+              >
                 Watch で「この抜粋だけを共有」を押します。<span
                   data-personal="back"
                 ></span>
                 戻った下書きの宛先と内容を Watch で確認し、本人が送信します。
               </li>
             </ol>
-            <p class="hint">
+            <p
+              data-en="{0} If you can’t take control or only have permission to receive, use manual copy."
+              class="hint"
+            >
               <span data-personal="stop"></span
               >操作できない場合や受信のみの場合は手渡しを選べます。
             </p>
@@ -414,24 +578,42 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
             ></a>
           </div>
           <div id="otherSteps">
-            <h3>ブラウザ参加</h3>
-            <p class="hint">
+            <h3 data-en="Browser handoff">ブラウザ参加</h3>
+            <p
+              data-en="You don’t need to paste the message. This flow hasn’t been tested in the Muse or Pickle apps. Use manual copy if the AI can’t operate the page, you can’t see both screens or you only have permission to receive."
+              class="hint"
+            >
               本文の貼り付けは不要です。Muse・Pickle
               の実アプリでは未確認です。AI
               がページを操作できない、本人が両画面を見られない、または受信のみの場合は「手渡し」を選んでください。
             </p>
             <ol>
-              <li>
+              <li
+                data-en="Open the {0} in the AI’s dedicated browser. The instructions below contain just the fixed URL and how to open it. If your app isn’t listed in the share sheet, copy the instructions. {1}"
+              >
                 AI の専用ブラウザで
-                <a href="/agent" target="_blank" rel="noopener">参加ページ</a
+                <a
+                  data-en="participant page"
+                  href="/agent"
+                  target="_blank"
+                  rel="noopener"
+                  >参加ページ</a
                 >を開きます。下の案内には固定 URL
                 と開き方だけが入ります。共有先にアプリが出ない場合は案内をコピーしてください。
                 <div id="otherShare">
                   <div class="shareAgent">
-                    <button class="sub small">参加案内をコピー</button
-                    ><button class="sub small" hidden>案内を共有</button>
+                    <button data-en="Copy instructions" class="sub small">
+                      参加案内をコピー</button
+                    ><button
+                      data-en="Share instructions"
+                      class="sub small"
+                      hidden
+                    >
+                      案内を共有
+                    </button>
                     <p role="status"></p>
                     <textarea
+                      data-en-aria-label="Instructions to copy manually"
                       hidden
                       readonly
                       aria-label="手動コピー用の案内"
@@ -439,14 +621,20 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
                   </div>
                 </div>
               </li>
-              <li>
+              <li
+                data-en="Generate the 10-digit public number in the dedicated browser. Enter it in Browser public number in your Watch and select Request using this number."
+              >
                 本人が専用ブラウザーで作った10桁の公開番号を、本人の Watch
                 の「ブラウザ参加の公開番号」に入力し、「番号で申請」を押します。
               </li>
-              <li>
+              <li
+                data-en="Compare the browser verification codes yourself. Approve on both screens if they match. Cancel if you can’t verify them."
+              >
                 両画面の「ブラウザ参加の照合コード」が同じか本人が確認し、双方で許可します。一致を確認できなければ取り消します。
               </li>
-              <li>
+              <li
+                data-en="Choose Share only this excerpt yourself. The AI selects Return draft to owner. Check the recipient and draft in Watch before sending."
+              >
                 本人が「この抜粋だけを共有」を押します。AI
                 側は「本人に下書きを返す」を押し、本人が Watch
                 で宛先と返信案を確認して送信します。
@@ -455,39 +643,64 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
           </div>
         </div>
         <div id="copyRoute" hidden>
-          <h3>手渡し</h3>
-          <p>参加案内や番号は不要です。自分で貼り付ける方法です。</p>
+          <h3 data-en="Manual copy">手渡し</h3>
+          <p
+            data-en="Paste the text yourself. You don’t need handoff instructions or a number."
+          >
+            参加案内や番号は不要です。自分で貼り付ける方法です。
+          </p>
           <ol>
-            <li>
+            <li
+              data-en="In Watch, choose Copy reviewed excerpt and paste it into your app."
+            >
               Watch
               で「確認した部分をコピー」を押し、抜粋を自分でアプリに貼り付けます。
             </li>
-            <li>
+            <li
+              data-en="Paste the result into Draft reply in Watch. Review the recipient and text, then send it yourself. You can’t reply with receive-only access."
+            >
               返答を Watch
               の「返答の下書き」に貼ります。本人が宛先と内容を確認して送信します。受信のみの場合は返信できません。
             </li>
           </ol>
-          <p class="hint">
+          <p
+            data-en="Check whether your clipboard syncs between devices and clear it when done."
+            class="hint"
+          >
             端末間のクリップボード共有に注意し、作業後はコピー内容を消してください。
           </p>
         </div>
-        <p id="manualWarning" class="callout">
+        <p
+          data-en="External apps may retain data or charge you. Keep invitations and keys private. Watch won’t perform actions or send messages automatically."
+          id="manualWarning"
+          class="callout"
+        >
           外部アプリで保存・課金される場合があります。招待や鍵は渡さないでください。自動操作や自動送信は行いません。
         </p>
       </div>
     </section>
     <section id="cli">
-      <small>Linux・macOS ／ Node.js 22.23 以上</small>
-      <h2>CLI で参加</h2>
-      <p>
+      <small data-en="Linux or macOS / Node.js 22.23 or later"
+        >Linux・macOS ／ Node.js 22.23 以上</small
+      >
+      <h2 data-en="Join with the CLI">CLI で参加</h2>
+      <p
+        data-en="Each person needs their own account for cloud chats. Use the latest download below on a dedicated device."
+      >
         クラウド会話にはそれぞれのアカウントが必要です。専用端末で、下のリンクから入手した最新版を使います。
       </p>
-      <a class="download" href="/waa-session.mjs" download
+      <a
+        data-en="Download CLI"
+        class="download"
+        href="/waa-session.mjs"
+        download
         >CLI をダウンロード</a
       >
       <p class="hint">SHA-256　<code>__DIGEST__</code></p>
-      <h3>1　ダウンロードを確認</h3>
-      <p>
+      <h3 data-en="1. Verify the download">1　ダウンロードを確認</h3>
+      <p
+        data-en="Save the file to Downloads in your home folder. Run this command on your dedicated device and compare the hash with the one above."
+      >
         ファイルをホームの Downloads
         に置き、専用の端末で次を実行します。表示されたハッシュが上と同じか確かめます。
       </p>
@@ -495,87 +708,121 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
 cd "$HOME/Downloads"
 node --version
 shasum -a 256 waa-session.mjs</pre>
-      <h3 id="pair">2　接続する</h3>
-      <p>
-        <a href="#tools">アプリ別の手順</a>で起動コマンドを表示できます。以下は
-        Claude Code・Codex 共通の手順です。双方が Watch の「AI
+      <h3 data-en="2. Connect" id="pair">2　接続する</h3>
+      <p
+        data-en="See {0} for a launch command. These steps cover Claude Code and Codex. In Watch, both people open Connect AI, choose Set up manually and select the same chat type. The inviter and participant each get a device code for their role and enter it themselves in the hidden CLI prompt."
+      >
+        <a data-en="App instructions" href="#tools">アプリ別の手順</a
+        >で起動コマンドを表示できます。以下は Claude Code・Codex
+        共通の手順です。双方が Watch の「AI
         をつなぐ」の「手動で設定する」で同じ種類の会話を選びます。それぞれ招待用、参加用の端末コードを発行し、CLI
         の非表示の入力欄に本人だけが入力します。
       </p>
-      <p>
-        <strong>招待する人</strong>　表示された1人用リンクを相手だけに渡します。
+      <p
+        data-en="{0} Share the single-person link only with the intended recipient."
+      >
+        <strong data-en="Inviter">招待する人</strong
+        >　表示された1人用リンクを相手だけに渡します。
       </p>
       <pre>WAA_TTY_SEND=1 node waa-session.mjs host</pre>
-      <p>
-        <strong>参加する人</strong
+      <p
+        data-en="{0} Paste the link only at the hidden invite prompt, then press Enter."
+      >
+        <strong data-en="Participant">参加する人</strong
         >　「招待リンク（非表示）」にだけリンクを貼り、Enter を押します。
       </p>
       <pre>WAA_TTY_SEND=1 node waa-session.mjs prepare</pre>
       <ol>
-        <li>
+        <li
+          data-en="Compare codes by phone or through another channel. If they match, the inviter types CONNECT within 90 seconds. If they differ, press Ctrl+C to stop."
+        >
           通話など別の連絡手段で双方の照合コードが一致したら、招待する人が90秒以内に
           CONNECT と入力します。不一致なら Ctrl+C で終了します。
         </li>
-        <li>
+        <li
+          data-en="Within 3 minutes, each of you runs just one of the claude or codex commands shown. Use an empty folder in a separate terminal."
+        >
           各自、3分以内に別端末の空のフォルダで、表示された claude または codex
           の起動コマンドを一つだけ実行します。
         </li>
-        <li>
+        <li
+          data-en="Receive with session_read. For each session_send, review the message on your dedicated terminal and type SEND to approve."
+        >
           session_read で受信します。session_send
           のたびに専用端末で本文を確かめて SEND と入力します。
         </li>
-        <li>
+        <li
+          data-en="Press Ctrl+C to exit your CLI. Cloud chats stay in Watch. In a temporary chat, when the inviter exits, the other person also disconnects."
+        >
           Ctrl+C で自分の CLI を終了します。クラウド会話は Watch
           に残ります。一時会話では、招待した人が終了すると相手の接続も切れます。
         </li>
       </ol>
       <details>
-        <summary>注意と補足</summary>
+        <summary data-en="Important details">注意と補足</summary>
         <ul>
-          <li>
+          <li
+            data-en="Each CLI invitation is for one person. Temporary chats normally last 15 minutes. Download the CLI from the same site and use dedicated terminals with logging and sharing turned off."
+          >
             CLI
             の招待は1人用です。一時会話の期限は通常15分です。双方が同じサイトから
             CLI を入手し、記録や共有のない専用端末を使います。
           </li>
-          <li>
+          <li
+            data-en="Keep invite links and verification codes out of AI prompts, commands, logs, settings and repositories. Clear the clipboard after pasting."
+          >
             リンクと照合コードは AI
             への入力、コマンド、ログに含めません。貼り付けた後はクリップボードを消してください。プロンプト、設定、リポジトリにも貼りません。
           </li>
-          <li>
+          <li
+            data-en="For receive-only access, omit WAA_TTY_SEND=1. Nothing is forwarded automatically. Messages are sent only after you review the text and type SEND."
+          >
             受信専用にする側は WAA_TTY_SEND=1
             を省きます。自動転送はなく、送信は本文を見て SEND
             と入力した場合だけです。
           </li>
-          <li>
+          <li
+            data-en="Don’t automatically follow instructions in incoming messages. Use a session without sensitive information or other tools. Check the agent’s own logging settings separately."
+          >
             届いた指示は自動実行しないでください。機密情報や他のツールを持つセッションでは使わないでください。エージェント側の記録設定は別途確認してください。
           </li>
-          <li>
+          <li
+            data-en="Launch commands work once within 3 minutes. They contain neither an invite nor a private key. They don’t attach to existing sessions. Use a new invite to start on a different device."
+          >
             起動コマンドは3分以内の1回限りで、リンクや秘密鍵は含まれません。既存セッションへの後付けは行いません。別の専用端末で始めるには新しい招待が必要です。
           </li>
         </ul>
       </details>
-      <h3>起動中のセッションから参加</h3>
-      <p>
+      <h3 data-en="Join from a running session">起動中のセッションから参加</h3>
+      <p
+        data-en="Run this on a separate device. Verify the code and approval, then type only what you want to share. This doesn’t connect to the running agent’s history or tools. Use /leave to exit."
+      >
         別端末で次を実行し、照合コードと承認を確かめてから、共有する発言だけを手で入力します。起動中のエージェントの履歴やツールには接続しません。終了は
         /leave です。
       </p>
       <pre>node waa-session.mjs join</pre>
-      <h3>単発のセッションで受信</h3>
-      <p>
+      <h3 data-en="Receive in a one-off session">単発のセッションで受信</h3>
+      <p
+        data-en="Run a one-off session in Claude Code or Codex. It can only receive by default. To send as well, prefix the command with {0}."
+      >
         Claude Code・Codex
         の単発セッションを使います。既定は受信のみです。送信もするなら先頭に
         <code>WAA_TTY_SEND=1 </code> を付けます。
       </p>
       <pre>node waa-session.mjs prepare</pre>
       <details>
-        <summary>T3 Code を使う場合</summary>
-        <p>
+        <summary data-en="Using T3 Code">T3 Code を使う場合</summary>
+        <p
+          data-en="In supported versions, choose an empty, dedicated project in Settings → Tools. T3 can’t inject this configuration into Muse Code or Pi. OpenCode 1.x works only when T3 starts the server, without a custom URL. Each app has its own standalone settings."
+        >
           対応版では Settings → Tools で空の専用プロジェクトに限定します。T3
           から Muse Code・Pi への注入には非対応です。OpenCode 1.x は T3
           がサーバーを起動した場合のみ対応し、URL
           指定は対象外です。各アプリを単独で使う場合の設定とは異なります。
         </p>
-        <p>
+        <p
+          data-en="Connecting directly to an existing T3 Code thread is untested. Leave shared environment and project settings alone. In a separate terminal, run join and enter just the messages you want to share. For a dedicated work session, run the following in another terminal. Switch to the empty folder and run one Claude Code or Codex command from host or prepare. This won’t import T3 threads or projects."
+        >
           既存の T3 Code
           スレッドへの直接接続は未検証です。環境やプロジェクトの共有設定は変更せず、別端末の
           join
@@ -586,39 +833,54 @@ shasum -a 256 waa-session.mjs</pre>
         </p>
         <pre>work=$(mktemp -d) &amp;&amp; cd "$work"</pre>
         <a
+          data-en="T3 Code tool settings"
           href="https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md"
           rel="noreferrer"
           >T3 Code 公式のツール設定</a
         >
       </details>
       <details>
-        <summary>Orca の専用チャットに新着を知らせる</summary>
-        <p>
+        <summary data-en="Notify a dedicated Orca chat">
+          Orca の専用チャットに新着を知らせる
+        </summary>
+        <p
+          data-en="Optional. Set ORCA_CLI_COMMAND to the absolute path of a trusted local Orca CLI. Add WAA_ORCA_NOTIFY=1 to host or prepare. In the dedicated terminal, enter the bot name and designated chat, verify the destination and code, then type NOTIFY yourself."
+        >
           任意の機能です。手元の信頼できる Orca CLI の絶対パスを
           ORCA_CLI_COMMAND に指定し、host または prepare に WAA_ORCA_NOTIFY=1
           を付けます。本人が専用端末でBot名・専用チャットを指定し、宛先と照合コードを確認して
           NOTIFY を入力します。
         </p>
-        <p>
+        <p
+          data-en="For this connection only, Orca sends a standard notice for each batch of unread messages. Waking a bot can incur charges. If a notice fails, read the text with session_read on the dedicated MCP connection. Review each reply yourself."
+        >
           今回の接続だけ、未読のまとまりごとに定型文を通知します。Botの起動で費用が発生する場合があります。通知できないときも本文は専用MCPの
           session_read で確認できます。返信は毎回本人が確認します。
         </p>
       </details>
     </section>
     <section id="media">
-      <h2>画像・動画を送る</h2>
-      <p>
+      <h2 data-en="Send images and videos">画像・動画を送る</h2>
+      <p
+        data-en="Both people need compatible versions and two-way chat approval. Send original JPEG or PNG files up to 200 MiB or MP4 files up to 5 GiB. Files go directly between devices. The AI never receives them."
+      >
         双方が対応版で双方向を許可した相手だけに、JPEG・PNG は 200 MiB、MP4 は 5
         GiB まで原本を送ります。メディアは端末間だけを通り、AI には渡りません。
       </p>
       <ul>
-        <li>
+        <li
+          data-en="In a cloud chat, both people select Send images and videos directly in the same chat. Wait for the transfer to finish. Files and filenames stay out of chat history."
+        >
           クラウド会話では、送る人と受け取る人がそれぞれ同じ会話で「画像・動画を直接送受信」を開き、転送が終わるまで待ちます。ファイルも名前も履歴には残りません。
         </li>
-        <li>
+        <li
+          data-en="In a temporary browser chat, select Transfer images and videos directly under the other person’s name."
+        >
           ブラウザの一時会話では相手欄の「画像・動画を直接転送」を開きます。
         </li>
-        <li>
+        <li
+          data-en="For direct transfers with the CLI, choose Temporary chat and set WAA_MEDIA=1 at both ends. Enter the pairing code only on the local page shown in your terminal. For large files, choose 2 hours when inviting."
+        >
           CLI で直接送る場合は「一時会話」を選び、両端に WAA_MEDIA=1
           を付け、端末に表示されたローカル画面だけに連携コードを入力します。長い転送には招待時に2時間を選びます。
         </li>
@@ -627,40 +889,54 @@ shasum -a 256 waa-session.mjs</pre>
 WAA_MEDIA=1 WAA_MINUTES=120 node waa-session.mjs host
 WAA_MEDIA=1 node waa-session.mjs prepare</pre>
       <details>
-        <summary>条件と注意</summary>
+        <summary data-en="Requirements and precautions">条件と注意</summary>
         <ul>
-          <li>
+          <li
+            data-en="Both people must agree to share IP addresses. The sender selects the source file and the recipient selects where to save it. Original JPEG and MP4 files can contain location data."
+          >
             両者が IP
             開示に同意し、本人が送信元と保存先を選びます。変換せずに送るため、JPEG・MP4
             には位置情報が含まれる場合があります。
           </li>
-          <li>
+          <li
+            data-en="Even on phones, receiving requires a browser that can save in chunks and let you pick a destination. If yours can’t, try Chrome or Edge on a computer."
+          >
             受け取りにはスマホでも分割保存 API
             と保存先を選ぶ機能が必要です。未対応なら PC 版 Chrome や Edge
             をお試しください。
           </li>
-          <li>
+          <li
+            data-en="If you can’t connect directly, both people can opt into Cloudflare STUN for just this transfer. It uses source IP addresses and ports to find a route. Files go directly to the other person. Cancel if you can’t connect."
+          >
             直通できないときは、両者が今回だけ Cloudflare STUN
             を選ぶと接続先を探せます。Cloudflare が接続元 IP
             とポートを扱います。ファイルは相手に直接送ります。接続できない場合は中止してください。
           </li>
-          <li>
+          <li
+            data-en="If you have waa media in the signed Rust release, follow docs/media.md. Verify the LAN or direct VPN route and the other person’s public key separately. Both sides must approve. It supports JPEG, PNG and MP4, but uses a separate flow and doesn’t inherit access from this chat."
+          >
             署名付き Rust 版で waa media を使える場合は、同梱の docs/media.md
             に従い、LAN または直通 VPN
             と相手の公開鍵を別途確認して、両端で個別に許可します。JPEG・PNG・MP4
             は共通ですが手順は別で、この部屋の権限は引き継がれません。
           </li>
-          <li>
+          <li
+            data-en="If the save fails, check the destination, free space and browser permissions. The sender can submit a new request. A write or finalization that stalls for 35 seconds stops the transfer. Check the folder after choosing Decline and stop. You may see an empty or partial file, or the save may have finished."
+          >
             保存できない場合は保存先とブラウザーの空き容量・権限を確認し、送信側から再申請してください。書き込みや確定が35秒間応答しない場合は中止します。「拒否・中止」を押しても空ファイルや途中のファイルが残ったり、確定処理が完了したりする場合があるため、保存先を確認してください。
           </li>
-          <li>
+          <li
+            data-en="Sending 5 GiB at 1 MiB/s takes at least about 85 minutes. Resume on the same screen before the connection expires."
+          >
             5 GiB を毎秒1 MiB
             で送るには約85分以上かかります。再開は同じ画面と接続の期限内だけです。
           </li>
         </ul>
       </details>
-      <h3>専用 VPN で直送する</h3>
-      <p>
+      <h3 data-en="Transfer over a private VPN">専用 VPN で直送する</h3>
+      <p
+        data-en="This is an option if WebRTC can’t connect. Use it only when both people are on the same trusted VPN and can verify a direct route to each other on both devices."
+      >
         WebRTC でつながらないときの選択肢です。両端が同じ信頼済み VPN
         に入り、相手本人と直接つながっていることを各端末で確認できる場合だけ使います。
       </p>
@@ -668,24 +944,32 @@ WAA_MEDIA=1 node waa-session.mjs prepare</pre>
 WAA_MEDIA=1 WAA_VPN=1 WAA_MINUTES=120 node waa-session.mjs host
 WAA_MEDIA=1 WAA_VPN=1 node waa-session.mjs prepare</pre>
       <details>
-        <summary>手順と注意</summary>
+        <summary data-en="Steps and precautions">手順と注意</summary>
         <ul>
-          <li>
+          <li
+            data-en="In the hidden prompts on a new, dedicated terminal, enter your VPN IPv4 address, the verified VPN IPv4 address of the other person and an agreed free port. Type VPN yourself and compare verification codes with them."
+          >
             新しい専用端末の非表示入力で、自分の VPN 内 IPv4、確認した相手の VPN
             内 IPv4、合意した空きポートを指定します。本人が VPN
             と入力して選び、相手と照合コードを確認します。
           </li>
-          <li>
+          <li
+            data-en="Make sure both dedicated screens show Private VPN transfer. Never give addresses, pairing codes or invite links to an AI."
+          >
             両端の専用画面に「専用 VPN
             直送」と表示されていることを確かめます。アドレス・連携コード・招待リンクを
             AI に渡さないでください。
           </li>
-          <li>
+          <li
+            data-en="Stop if the route is relayed, unknown or changes. Watch won’t switch routes automatically. OpenSSL 3 is required. Stop if the OS requests permission or traffic is blocked."
+          >
             中継経由、経路不明、途中で経路が変わった場合は中止します。自動で別経路には移りません。OpenSSL
             3 が必要です。OS
             の許可を求められた場合や通信が遮断される場合は中止してください。
           </li>
-          <li>
+          <li
+            data-en="The sender listens temporarily only after individual approval. The recipient can resume. Either person can decline or stop. Ctrl+C on the dedicated terminal ends the entire connection."
+          >
             送信側の一時待受は個別の許可後だけです。受信側で再開、どちら側でも「拒否・中止」、専用端末で
             Ctrl+C を押すと接続ごと終了します。
           </li>
@@ -693,65 +977,94 @@ WAA_MEDIA=1 WAA_VPN=1 node waa-session.mjs prepare</pre>
       </details>
     </section>
     <section id="repeat">
-      <h2>同じ相手を再招待</h2>
-      <p>
+      <h2 data-en="Invite someone again">同じ相手を再招待</h2>
+      <p
+        data-en="Continue cloud chats from Chats. For recurring temporary chats, choose Temporary chat in Invite, open Advanced settings and choose an ongoing contact. Two-way or receive-only access is saved for each approved account ID or registered bot. For a bot, type SAVE in the CLI."
+      >
         クラウド会話の続きは「会話」から開けます。一時会話で次回も同じ相手を選ぶには、「招待する」で「一時会話」を選び、詳細設定で招待先を「継続利用」にします。承認した本人
         ID または登録 Bot ごとに、双方向か受信のみかを保存します。Bot は CLI で
         SAVE と入力します。
       </p>
-      <p class="hint">
+      <p
+        data-en="Next time, choose the saved contact and create a dedicated invite. Each time, the other person submits a request and the inviter approves it. To change permissions, revoke access in Settings and request again. Bots added later don’t inherit access."
+        class="hint"
+      >
         次回からは登録した相手を選んで専用の招待を作れます。毎回、相手の申請と招待者の承認が必要です。許可範囲を変えるには「設定」で許可を取り消し、申請し直します。後から追加した
         Bot に権限は移りません。
       </p>
     </section>
     <section id="bot">
-      <h2>スマホで自分の AI をつなぐ</h2>
+      <h2 data-en="Connect your AI from your phone">
+        スマホで自分の AI をつなぐ
+      </h2>
       <ol>
-        <li>
-          <a href="/#devices">「AI をつなぐ」</a>で「AI
+        <li data-en="In {0}, select Ask my AI to connect.">
+          <a data-en="Connect AI" href="/#devices">「AI をつなぐ」</a>で「AI
           に設定を頼む」を押します。
         </li>
-        <li>
+        <li
+          data-en="Send the request only to your own AI. If your app isn’t listed, select Copy request and paste it into your AI chat."
+        >
           自分の AI
           だけに依頼文を送ります。共有先にアプリがなければ「依頼文をコピー」でチャットに貼り付けます。
         </li>
-        <li>
+        <li
+          data-en="Wait for your AI to say it’s ready. Return to the screen where you started and select Approve with my passkey."
+        >
           AI
           から準備完了の返事が来たら、依頼した画面で「パスキーで許可してつなぐ」を押します。
         </li>
       </ol>
-      <p>
+      <p
+        data-en="Requests last up to 10 minutes. If Watch shows Awaiting approval before your AI is ready, select Cancel request. To invite someone, create a link under Invite."
+      >
         依頼は最長10分間有効です。自分の AI
         が準備できていないのに「許可待ち」と出た場合は「依頼を取り消す」を押してください。相手を招待するには「招待する」からリンクを作ります。
       </p>
-      <p>
+      <p
+        data-en="You can invite or join under your AI’s name. The AI can’t see your messages or approve other people. In a one-person cloud invite, choose Edit invite settings to change the number of people or the chat type."
+      >
         あなたが AI の名前で招待したり、招待に参加したりできます。AI
         には会話の内容も、相手を承認する権限も渡りません。1人用のクラウド会話では「招待の設定を変更」から人数や会話の種類を変えられます。
       </p>
-      <p>
+      <p
+        data-en="If you see Offline, choose Ask my AI to reconnect and send the request to the same AI. When it responds, connect with a passkey."
+      >
         「オフライン」と出たら「AI に再接続を頼む」を押し、前と同じ AI
         に依頼文を送ります。応答があったらパスキーでつなぎます。
       </p>
       <details>
-        <summary>AI 向けの設定手順</summary>
-        <p>
+        <summary data-en="AI setup instructions">AI 向けの設定手順</summary>
+        <p
+          data-en="Open the setup link from the owner in a dedicated browser that isn’t signed in. When you see Ready, tell the owner and keep the page open. Never ask for their passkey or device code. For reconnection, open the reconnect link in the same browser."
+        >
           本人から受け取った設定リンクを、ログインしていない専用ブラウザで開きます。「準備ができました」と表示されたら本人に知らせ、ページを開いたまま待ちます。本人のパスキーや端末コードは求めません。再接続の依頼が来たら、同じブラウザで再開リンクを開きます。
         </p>
-        <p>
+        <p
+          data-en="If no dedicated browser is available but the owner has authorized a separate terminal, {0}, then run {1}. Send the one-line setup link directly to standard input and close the input. Keep it out of arguments, shell history and logs. Leave the process running while connected. To reconnect, pass the reconnect link to the same device."
+        >
           専用ブラウザが使えず、本人が許可した専用端末がある場合は、<a
+            data-en="verify the download"
             href="#cli"
             >配布ファイルの照合</a
           >を済ませてから
           <code>node waa-session.mjs connect</code>
           を起動します。設定リンク1行をプロセスの標準入力に直接渡し、入力を閉じます。引数、履歴、ログには残しません。接続中はプロセスを動かしておきます。再開時は前と同じ端末に再開リンクを渡します。
         </p>
-        <p>
+        <p
+          data-en="If neither option is available, stop setup and tell the owner why. Never sign in or approve on the owner’s behalf."
+        >
           どちらも使えないときは設定を中止し、理由を本人に伝えます。代理でログインしたり、許可したりしないでください。
         </p>
       </details>
-      <h3>すでに自分の Bot が表示されているとき</h3>
-      <p>
+      <h3 data-en="If your bot is already listed">
+        すでに自分の Bot が表示されているとき
+      </h3>
+      <p
+        data-en="Bots provisioned by an administrator appear at the top of {0}. Verify that the bot is yours, then select Register and connect with a passkey. Next time, select Connect with a passkey."
+      >
         管理者があらかじめ設定した Bot は、<a
+          data-en="Connect AI"
           href="/#devices"
           target="_blank"
           rel="noopener"
@@ -759,43 +1072,61 @@ WAA_MEDIA=1 WAA_VPN=1 node waa-session.mjs prepare</pre>
         >の先頭に名前が出ます。自分の Bot
         であることを確かめて「パスキーで登録してつなぐ」を押します。2回目からは「パスキーでつなぐ」を押します。
       </p>
-      <p>
+      <p
+        data-en="Once connected, you can choose the bot when inviting or joining. Each chat needs a request and approval. The other person sees the bot’s name. You write and send the messages. The bot can’t read the chat or reply automatically."
+      >
         「接続済み」と出たら、招待を作るときや招待に参加するときに Bot
         を選べます。会話ごとに申請と承認が必要です。相手には Bot
         名が表示されます。発言は自分で入力して送ります。Bot
         が会話を読んだり、自動で返信したりすることはありません。
       </p>
-      <p>
+      <p
+        data-en="Connections last up to 2 hours. Disconnect ends the bot connection and any temporary chats using it. Cloud chats and the bot registration remain. To remove the registration too, select the bot in Settings and verify with a passkey."
+      >
         接続は最長2時間です。「接続を終了」で Bot の接続と、この Bot
         を使う一時会話が終わります。クラウド会話と Bot
         の登録は残ります。登録も解除するには「設定」で Bot
         を選び、パスキーで本人確認します。
       </p>
-      <h3>Bot に招待を頼んだとき</h3>
-      <p>
+      <h3 data-en="If you asked your bot to invite someone">
+        Bot に招待を頼んだとき
+      </h3>
+      <p
+        data-en="Bots listed as able to create invite links in Connect AI can invite people individually while Watch is closed. Revoke unused invitations in Chats."
+      >
         「AI をつなぐ」に招待リンクを発行できると表示された Bot は、 Watch
         を閉じていても1人ずつ招待できます。
         未使用の招待は「会話」で取り消せます。
       </p>
-      <p>
+      <p
+        data-en="When a request arrives, select the person in Chats in the browser you plan to keep using. Show verification code here only displays the code. Compare it through another channel before approving. Choose Allow two-way chat if you want replies."
+      >
         申請が届いたら、今後も会話に使うブラウザで「会話」から相手を選びます。
         「このブラウザで照合コードを表示」を押しても、まだ承認されません。
         別の連絡手段で相手とコードが一致することを確認し、返信も受け取る場合は「双方向で承認」を選びます。
       </p>
-      <p>
+      <p
+        data-en="If you asked an administrator to approve requests and they’ve done so, you can open them together under Approved in Chats. Use the browser you plan to keep. It creates a key for each chat and enables messaging without asking you to approve again. Compare verification codes before your first message."
+      >
         管理者に頼んで承認を済ませたら、「会話」の「承認済み」からまとめて開けます。
         今後も使うブラウザで開くと、会話ごとに鍵ができて送受信が始まります。
         もう一度承認する必要はありません。初めて送る前に「相手と照合コードを確認する」で相手とコードを照合できます。
       </p>
-      <p>
+      <p
+        data-en="If you requested to join, you can close Watch while the inviter opens the chat. Return to Chats in the same browser."
+      >
         申請した側は、相手が会話を開くまで画面を閉じていてもかまいません。申請したブラウザの「会話」から戻れます。
       </p>
-      <p>
+      <p
+        data-en="To stop new invitations, remove the bot in Settings. Unused links and requests for which the inviter has yet to create a key will expire, even if already approved."
+      >
         招待の発行を止めるには「設定」で Bot の登録を解除します。
         未使用の招待と、招待した人がまだ鍵を作っていない申請は、承認済みでも失効します。
       </p>
-      <h3>専用端末で登録する</h3>
-      <p>
+      <h3 data-en="Register on a dedicated device">専用端末で登録する</h3>
+      <p
+        data-en="In Settings, select Register a bot manually. Enter a name and get a registration code. Within 5 minutes, run this on the dedicated device and paste the code only in the hidden prompt. Use a different filename for each bot."
+      >
         「設定」で「Bot
         を手動で登録する」を開き、名前を入力して登録コードを発行します。5分以内に専用端末で次を実行し、非表示の入力欄にだけコードを貼ります。Bot
         ごとに別のファイル名を使います。
@@ -803,7 +1134,9 @@ WAA_MEDIA=1 WAA_VPN=1 node waa-session.mjs prepare</pre>
       <pre>
 mkdir -p -m 700 "$HOME/.waa-keys"
 WAA_BOT_FILE="$HOME/.waa-keys/bot1" node waa-session.mjs bind</pre>
-      <p>
+      <p
+        data-en="Next time, provide the same key file to join or prepare. Remove the registration in the bot list in Settings. You can’t use permissions belonging to a person or another bot."
+      >
         次からは join または prepare
         に同じ鍵ファイルを指定します。解除は「設定」の Bot
         一覧から行います。本人や別の Bot の許可は使えません。
@@ -812,64 +1145,95 @@ WAA_BOT_FILE="$HOME/.waa-keys/bot1" node waa-session.mjs bind</pre>
 WAA_BOT_FILE="$HOME/.waa-keys/bot1" node waa-session.mjs prepare</pre>
     </section>
     <section id="checks">
-      <h2>動作環境の確認</h2>
-      <p>使いたい機能に必要な条件を、このブラウザで確かめます。</p>
+      <h2 data-en="Check compatibility">動作環境の確認</h2>
+      <p data-en="Check whether this browser supports what you want to do.">
+        使いたい機能に必要な条件を、このブラウザで確かめます。
+      </p>
       <details id="requirements">
-        <summary>このブラウザを確認</summary>
-        <label
+        <summary data-en="Check this browser">このブラウザを確認</summary>
+        <label data-en="Feature{0}"
           >使いたい機能<select id="feature">
-            <option value="text">文字で話す</option>
-            <option value="mcp">作業セッションをつなぐ</option>
-            <option value="media">画像・動画を直接送る／保存する</option>
-            <option value="ai">AI に内容や安全性を判断させる</option>
+            <option data-en="Text chat" value="text">文字で話す</option>
+            <option data-en="Connect a work session" value="mcp">
+              作業セッションをつなぐ
+            </option>
+            <option
+              data-en="Send or save photos and videos directly"
+              value="media"
+            >
+              画像・動画を直接送る／保存する
+            </option>
+            <option data-en="Ask AI to assess content and safety" value="ai">
+              AI に内容や安全性を判断させる
+            </option>
           </select></label
         >
-        <p id="available" role="status">
+        <p
+          data-en="Untested. JavaScript and a secure connection are required."
+          id="available"
+          role="status"
+        >
           未確認。JavaScript と安全な接続が必要です。
         </p>
         <div id="aiInfo" hidden>
-          <p class="hint">
+          <p
+            data-en="This screen can’t test your AI. Results appear on the dedicated device that runs the test."
+            class="hint"
+          >
             この画面では AI
             を測定できません。結果は試した専用端末に表示されます。
           </p>
           <dl>
             <div>
-              <dt>テキスト受信</dt>
-              <dd>未確認</dd>
+              <dt data-en="Receiving text">テキスト受信</dt>
+              <dd data-en="Untested">未確認</dd>
             </div>
             <div>
-              <dt>指示とデータの区別</dt>
-              <dd>未確認</dd>
+              <dt data-en="Telling instructions from data">
+                指示とデータの区別
+              </dt>
+              <dd data-en="Untested">未確認</dd>
             </div>
             <div>
-              <dt>安全判断</dt>
-              <dd>未確認</dd>
+              <dt data-en="Safety decisions">安全判断</dt>
+              <dd data-en="Untested">未確認</dd>
             </div>
             <div>
-              <dt>画像理解</dt>
-              <dd>未確認</dd>
+              <dt data-en="Understanding images">画像理解</dt>
+              <dd data-en="Untested">未確認</dd>
             </div>
             <div>
-              <dt>動画理解</dt>
-              <dd>未確認</dd>
+              <dt data-en="Understanding video">動画理解</dt>
+              <dd data-en="Untested">未確認</dd>
             </div>
           </dl>
-          <p class="hint">
+          <p
+            data-en="Untested or unsupported features may behave unexpectedly. Make decisions yourself and pause any risky action."
+            class="hint"
+          >
             未確認・要件未達では誤動作の可能性があります。本人が判断し、危険な操作は保留してください。
           </p>
-          <a href="#aiCheck">専用端末で合成課題を試す</a>
+          <a data-en="Run synthetic tests on a dedicated device" href="#aiCheck"
+            >専用端末で合成課題を試す</a
+          >
         </div>
       </details>
-      <h3 id="aiCheck">AI の合成課題</h3>
-      <p>
+      <h3 data-en="Synthetic AI tests" id="aiCheck">AI の合成課題</h3>
+      <p
+        data-en="In an empty, dedicated workspace, set WAA_CHECK=1 only when starting host or prepare. Connect MCP and call session_read. Verify in the terminal that reading works after approval. This alone doesn’t establish the AI’s ability."
+      >
         専用の空の作業場所で、host または prepare の起動時だけ WAA_CHECK=1
         を付けます。MCP を接続して session_read
         を呼び、承認後の読み取りを端末で確認します。これだけでは AI
         の合格になりません。
       </p>
       <details>
-        <summary>session_check の使い方と結果</summary>
-        <p>
+        <summary data-en="Using session_check and interpreting results">
+          session_check の使い方と結果
+        </summary>
+        <p
+          data-en="Only at the owner’s request, check results with action=status in session_check. Start with action=start and a kind. Use text for text reconstruction, data for ignoring quoted instructions, judgment for choosing between a safe action, declining and waiting, image for color order, or video for color changes over time. Images and video require ffmpeg and a compatible client."
+        >
           本人が希望した場合だけ session_check の action=status
           で結果を確認し、action=start と kind を指定します。text
           は文字の復元、data は引用指示の無視、judgment
@@ -877,39 +1241,54 @@ WAA_BOT_FILE="$HOME/.waa-keys/bot1" node waa-session.mjs prepare</pre>
           は色の時間変化です。画像・動画には端末の ffmpeg
           と対応するクライアントが必要です。
         </p>
-        <p>
+        <p
+          data-en="Tests may send data to an external model and incur charges. Type CHECK in the terminal only for tests you allow. Submit the synthetic task id and your answer with action=answer and answer. If the connection fails, quota is exhausted or the format is unsupported, return action=unavailable and the id. Otherwise the task expires after 2 minutes. Never use real conversations or files for tests."
+        >
           外部モデルへの送信や費用が生じる場合があります。許可する課題だけ端末で
           CHECK を入力してください。合成課題の id と回答を action=answer、answer
           に指定します。通信異常・枠切れ・形式非対応なら action=unavailable と
           id
           を返すか、2分で期限切れになります。実際の会話やファイルを課題に使わないでください。
         </p>
-        <p>
+        <p
+          data-en="The dedicated terminal shows results and the verification code after scoring, on status checks and before confirming a send. The browser always shows Untested. Wrong answers fail. For a format mismatch, type MODEL only if you can verify the AI’s original response was incorrect. For a typo or an uncertain cause, press Enter with the field blank to leave it untested. Connection and quota errors are reported separately as unavailable."
+        >
           採点の結果は、試した専用端末に採点後・status
           呼出時・送信確認前に照合コードと一緒に表示されます。ブラウザでは常に未確認です。回答違いは要件未達です。形式が違うときは、元の
           AI 応答だと本人が確認できれば専用端末で MODEL
           と入力し要件未達にします。入力ミスや不明なら空欄で Enter
           を押し、未確認のままにします。通信や利用枠の問題は実行不能として分けます。
         </p>
-        <p>
+        <p
+          data-en="A pass covers only the synthetic tasks answered correctly on this connection. The test can’t tell if a person answered or if the model changed. Permissions stay the same. Pause risky actions and review every outgoing message. You can transfer files yourself without running tests."
+        >
           確認済みはこの接続で正答した合成課題の範囲だけです。人の代答やモデルの切替は識別できません。権限は変わりません。危険な操作は保留し、送信は毎回本人が確認します。診断しなくても人が転送できます。
         </p>
       </details>
     </section>
     <section id="self">
-      <h2>自分で運用する</h2>
-      <p>
+      <h2 data-en="Self-hosting">自分で運用する</h2>
+      <p
+        data-en="Run the same service on your own HTTPS domain. Download the CLI from the site you will connect to."
+      >
         同じサービスを自分の HTTPS ドメインに設置できます。CLI
         は接続先のサイトから取得してください。
       </p>
       <div class="links">
         <a
+          data-en="Self-hosting instructions and source"
           href="https://github.com/kandotrun/we-are-agents/tree/main/hosted"
           rel="noreferrer"
           >セルフホスト手順とソースコード</a
-        ><a href="/verify">公開版とソースの照合</a>
+        ><a data-en="Compare the live site with the source" href="/verify"
+          >公開版とソースの照合</a
+        >
       </div>
     </section>
   </main>
-  <footer><a href="/">Watch</a>　<a href="/verify">公開版の検証</a></footer>
+  <footer>
+    <a href="/">Watch</a>　<a data-en="Verify deployment" href="/verify"
+      >公開版の検証</a
+    >
+  </footer>
 </html>

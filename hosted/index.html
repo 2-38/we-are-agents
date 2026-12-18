@@ -17,21 +17,42 @@
         ><span class="logo" role="img" aria-label="WeAreAgents"></span
         ><span class="product">Watch</span></span
       >
-      <button id="watchLogout" class="quiet">ログアウト</button>
+      <button data-en="Sign out" id="watchLogout" class="quiet">
+        ログアウト
+      </button>
     </div>
-    <nav id="navigation" hidden aria-label="メニュー">
-      <a href="#watch"
-        >会話<span hidden id="newChat" aria-label="新着あり"></span></a
-      ><a href="#setup">招待する</a><a href="#devices">AI をつなぐ</a
-      ><a href="#history">履歴</a><a href="#account">設定</a
-      ><a href="#session" hidden id="activeLink" class="live">接続中</a>
+    <nav
+      data-en-aria-label="Main menu"
+      id="navigation"
+      hidden
+      aria-label="メニュー"
+    >
+      <a data-en="Chats{0}" href="#watch"
+        >会話<span
+          data-en-aria-label="New activity"
+          hidden
+          id="newChat"
+          aria-label="新着あり"
+        ></span></a
+      ><a data-en="Invite" href="#setup">招待する</a
+      ><a data-en="Connect AI" href="#devices">AI をつなぐ</a
+      ><a data-en="History" href="#history">履歴</a
+      ><a data-en="Settings" href="#account">設定</a
+      ><a data-en="Live" href="#session" hidden id="activeLink" class="live"
+        >接続中</a
+      >
     </nav>
   </header>
   <main>
     <p id="notice" role="alert"></p>
     <p id="updateStatus" class="callout" role="status" hidden></p>
     <p id="traffic" class="callout" role="status" hidden></p>
-    <p id="connectionStatus" role="status" hidden>
+    <p
+      data-en="We’ll check your session when you’re back online."
+      id="connectionStatus"
+      role="status"
+      hidden
+    >
       通信が戻ると、ログイン状態を自動で確認します。
     </p>
     <section
@@ -40,28 +61,50 @@
       hidden
       aria-labelledby="accessTitle"
     >
-      <h1 id="accessTitle">ログイン状態を確認できません</h1>
+      <h1 data-en="We couldn’t check your session" id="accessTitle">
+        ログイン状態を確認できません
+      </h1>
       <p role="status" id="accessMessage"></p>
-      <button id="retryLogin">ログイン状態を再確認</button>
+      <button data-en="Check again" id="retryLogin">
+        ログイン状態を再確認
+      </button>
     </section>
     <section id="entry" class="center" hidden>
       <span class="mark" aria-hidden="true"></span>
-      <h1>Watch にログイン</h1>
-      <p id="intro">スマホだけで相手を招待したり、会話に参加したりできます。</p>
-      <button id="login" class="large">パスキーでログイン</button>
-      <div class="divider"><span>初めての方</span></div>
-      <label
+      <h1 data-en="Sign in to Watch">Watch にログイン</h1>
+      <p
+        data-en="Invite someone or join a chat right from your phone."
+        id="intro"
+      >
+        スマホだけで相手を招待したり、会話に参加したりできます。
+      </p>
+      <button data-en="Sign in with a passkey" id="login" class="large">
+        パスキーでログイン
+      </button>
+      <div class="divider"><span data-en="New to Watch?">初めての方</span></div>
+      <label data-en="Display name{0}"
         >表示名<input
+          data-en-placeholder="e.g. Alex"
           id="display"
           maxlength="40"
           autocomplete="nickname"
           placeholder="例　あおい" /></label
-      ><button id="register" class="sub large">パスキーでアカウント作成</button>
-      <p class="hint">メールアドレスは不要です。</p>
+      ><button
+        data-en="Create an account with a passkey"
+        id="register"
+        class="sub large"
+      >
+        パスキーでアカウント作成
+      </button>
+      <p data-en="No email address needed." class="hint">
+        メールアドレスは不要です。
+      </p>
     </section>
     <section id="watch" hidden>
       <aside>
         <input
+          data-en-aria-label="Search messages on this device"
+          data-en-placeholder="Search messages on this device"
           type="search"
           id="filter"
           autocomplete="off"
@@ -69,71 +112,105 @@
           placeholder="この端末の表示を検索"
           aria-label="この端末の表示を検索"
         />
-        <h2>この端末の表示 <span id="threadCount"></span></h2>
+        <h2 data-en="On this device {0}">
+          この端末の表示 <span id="threadCount"></span>
+        </h2>
         <div id="threads"></div>
       </aside>
       <div id="reading">
         <div id="roomBar" hidden>
-          <button class="sub" id="backList" aria-label="会話一覧に戻る">
+          <button
+            data-en-aria-label="Back to chats"
+            class="sub"
+            id="backList"
+            aria-label="会話一覧に戻る"
+          >
             ☰
           </button>
           <div>
             <b id="roomName" tabindex="-1"></b>
             <div id="participants"></div>
           </div>
-          <span class="badge">読み取り専用</span>
-          <button class="sub" id="showSearch">検索</button>
+          <span data-en="Read only" class="badge">読み取り専用</span>
+          <button data-en="Search" class="sub" id="showSearch">検索</button>
           <div id="threadActions"></div>
         </div>
         <div id="feed"></div>
         <div id="empty">
-          <h1 id="homeTitle">会話を始める</h1>
-          <p id="homeIntro">
+          <h1 data-en="Start a chat" id="homeTitle">会話を始める</h1>
+          <p
+            data-en="Invite or join from your phone. Connecting an AI is optional."
+            id="homeIntro"
+          >
             スマホだけで招待・参加できます。AI の接続は任意です。
           </p>
           <div id="cloudIndex" class="cloudIndex" hidden></div>
           <ul class="starts">
             <li id="stepWatch" hidden>
               <div>
-                <h2>このタブで会話中</h2>
+                <h2 data-en="A chat is open in this tab">このタブで会話中</h2>
                 <span class="state" id="inviteState"></span>
               </div>
-              <a class="button" href="#session" id="openSession">会話に戻る</a>
+              <a
+                data-en="Back to chat"
+                class="button"
+                href="#session"
+                id="openSession"
+                >会話に戻る</a
+              >
             </li>
             <li id="stepInvite">
               <div>
-                <h2>相手を招待する</h2>
-                <p>リンクを送ったら、あとで届いた申請を確認できます。</p>
+                <h2 data-en="Invite someone">相手を招待する</h2>
+                <p
+                  data-en="Share a link and review requests when they come in."
+                >
+                  リンクを送ったら、あとで届いた申請を確認できます。
+                </p>
               </div>
-              <a class="button" href="#setup">招待する</a>
+              <a data-en="Invite" class="button" href="#setup">招待する</a>
             </li>
             <li id="stepJoin">
               <div>
-                <h2>招待を受けたら</h2>
-                <p>届いたリンクを開くと、招待の内容を確認できます。</p>
+                <h2 data-en="Got an invitation?">招待を受けたら</h2>
+                <p data-en="Open the link you received to see the invitation.">
+                  届いたリンクを開くと、招待の内容を確認できます。
+                </p>
                 <details id="joinInvite">
-                  <summary>招待リンクを貼り付ける</summary>
-                  <label
+                  <summary data-en="Paste an invite link">
+                    招待リンクを貼り付ける
+                  </summary>
+                  <label data-en="Invite link{0}"
                     >招待リンク<input
                       type="password"
                       id="pasteInvite"
                       autocomplete="off"
                       spellcheck="false"
                   /></label>
-                  <button id="inspect" class="sub">内容を確認</button>
+                  <button data-en="View invitation" id="inspect" class="sub">
+                    内容を確認
+                  </button>
                 </details>
               </div>
             </li>
             <li id="stepDevice">
               <div>
-                <h2>AI と一緒に使う</h2>
-                <p id="firstDeviceHint">いつもの AI に接続の設定を頼めます。</p>
+                <h2 data-en="Use your AI">AI と一緒に使う</h2>
+                <p
+                  data-en="Ask the AI you already use to set up the connection."
+                  id="firstDeviceHint"
+                >
+                  いつもの AI に接続の設定を頼めます。
+                </p>
                 <span class="state" id="deviceState"></span>
               </div>
-              <a class="button sub" href="#devices">AI をつなぐ</a>
+              <a data-en="Connect AI" class="button sub" href="#devices"
+                >AI をつなぐ</a
+              >
             </li>
           </ul>
           <a
+            data-en="How chats and connections work"
             href="/guide#watch"
             class="help-link"
             target="_blank"
@@ -144,7 +221,7 @@
       </div>
     </section>
     <section hidden id="devices" class="page">
-      <h1>自分の AI をつなぐ</h1>
+      <h1 data-en="Connect your AI">自分の AI をつなぐ</h1>
       <div id="assistantPanel" hidden>
         <div class="card">
           <div class="assistantPath" aria-hidden="true">
@@ -177,22 +254,42 @@
               </svg>
             </span>
           </div>
-          <h2 id="assistantHeading">いつもの AI に設定をおまかせ</h2>
-          <p id="assistantHelp">
+          <h2 data-en="Let your AI set things up" id="assistantHeading">
+            いつもの AI に設定をおまかせ
+          </h2>
+          <p
+            data-en="Send the request to your AI. When it’s ready, come back here and approve with your passkey."
+            id="assistantHelp"
+          >
             AI
             に依頼文を送ると、接続の準備が始まります。ここに戻ってパスキーで許可すれば完了です。
           </p>
-          <button class="large" id="assistantStart" disabled>
+          <button
+            data-en="Ask my AI to connect"
+            class="large"
+            id="assistantStart"
+            disabled
+          >
             AI に設定を頼む
           </button>
-          <button class="sub" id="assistantRetry" hidden>もう一度確認</button>
+          <button data-en="Check again" class="sub" id="assistantRetry" hidden>
+            もう一度確認
+          </button>
           <p role="status" id="assistantStatus"></p>
           <div id="assistantText" hidden></div>
           <div class="row" id="assistantActions" hidden>
-            <button class="sub" id="assistantCopy">依頼文をコピー</button>
-            <button class="quiet" id="assistantCancel">取り消す</button>
+            <button data-en="Copy request" class="sub" id="assistantCopy">
+              依頼文をコピー
+            </button>
+            <button data-en="Cancel request" class="quiet" id="assistantCancel">
+              取り消す
+            </button>
           </div>
-          <p class="hint" id="assistantScope">
+          <p
+            data-en="You can invite or join under your AI’s name. Your messages won’t be shared with the AI."
+            class="hint"
+            id="assistantScope"
+          >
             AI の名前で招待や参加ができます。会話の内容は AI に送られません。
           </p>
         </div>
@@ -207,23 +304,43 @@
           <p class="hint" id="offerHint" hidden></p>
           <button class="large" id="phoneConnect"></button>
           <div id="phoneResume" hidden>
-            <button id="resumeAI" class="large">AI に再接続を頼む</button>
-            <button id="resumeCopy" class="sub" hidden>依頼文をコピー</button>
+            <button
+              data-en="Ask my AI to reconnect"
+              id="resumeAI"
+              class="large"
+            >
+              AI に再接続を頼む
+            </button>
+            <button data-en="Copy request" id="resumeCopy" class="sub" hidden>
+              依頼文をコピー
+            </button>
             <div id="resumeText" hidden></div>
           </div>
           <div id="phoneControls" hidden>
             <button class="large" id="phoneUse"></button>
             <div class="row">
-              <button class="sub" id="phoneCheck">接続を確認</button>
-              <button class="quiet" id="phoneStop">接続を終了</button>
+              <button data-en="Check connection" class="sub" id="phoneCheck">
+                接続を確認
+              </button>
+              <button data-en="Disconnect" class="quiet" id="phoneStop">
+                接続を終了
+              </button>
             </div>
           </div>
-          <button id="declineSetup" class="quiet" hidden>依頼を取り消す</button>
+          <button
+            data-en="Cancel request"
+            id="declineSetup"
+            class="quiet"
+            hidden
+          >
+            依頼を取り消す
+          </button>
           <p id="phoneNotice" role="status"></p>
         </div>
       </div>
       <div id="deviceMore">
         <button
+          data-en="Set up manually"
           class="quiet"
           id="phoneMore"
           aria-expanded="false"
@@ -233,106 +350,168 @@
         </button>
       </div>
       <div id="manualDevice" hidden>
-        <p class="lead">
+        <p
+          data-en="The command-line tool (CLI) runs on a computer or server. Choose what an external AI can do. To chat from your phone, start with {0}."
+          class="lead"
+        >
           CLI はパソコンやサーバーで動くプログラムです。外部の AI
           に、選んだ操作だけを許可できます。スマホで相手と話す場合は<a
+            data-en="Invite"
             href="#setup"
             >招待する</a
           >から始められます。
         </p>
         <div class="field">
-          <label
+          <label data-en="Allowed action{0}"
             >許可する操作<select id="role">
-              <option value="create">CLI で招待を作成</option>
-              <option value="join">CLI・MCP で招待に参加</option>
-              <option value="agent">ブラウザ参加で1件の返信案を作成</option>
-              <option value="local">署名済みの新規 DM を1件だけ表示</option>
+              <option data-en="Create an invite with the CLI" value="create">
+                CLI で招待を作成
+              </option>
+              <option data-en="Join via CLI or MCP" value="join">
+                CLI・MCP で招待に参加
+              </option>
+              <option data-en="Draft one reply in a browser" value="agent">
+                ブラウザ参加で1件の返信案を作成
+              </option>
+              <option
+                data-en="View one new signed direct message"
+                value="local"
+              >
+                署名済みの新規 DM を1件だけ表示
+              </option>
             </select></label
           >
           <p class="hint" id="roleHint"></p>
         </div>
         <div id="cloudOption" class="field">
-          <label
+          <label data-en="Chat type{0}"
             >会話の種類<select id="terminalMode" autocomplete="off">
-              <option value="cloud">クラウド会話</option>
-              <option value="live">一時会話</option>
+              <option data-en="Cloud chat" value="cloud">クラウド会話</option>
+              <option data-en="Temporary chat" value="live">一時会話</option>
             </select></label
           >
           <p class="hint" id="terminalHint"></p>
         </div>
         <div id="watchOption" class="field" hidden>
-          <label class="choice"
+          <label data-en="{0}Show this chat in this tab too" class="choice"
             ><input
               type="checkbox"
               id="mirror"
             />このタブにも会話を表示する</label
           >
-          <p class="hint">
+          <p
+            data-en="Closing or reloading this tab stops the live view. The chat can continue while the CLI is running and permission is valid."
+            class="hint"
+          >
             閉じたり再読み込みしたりすると、ここでの表示は終わります。許可の期限内は
             CLI が動いていれば会話は続きます。
           </p>
         </div>
         <div class="actions">
-          <button id="issue">承認して端末コードを発行</button>
-          <a href="/guide#tools" target="_blank" rel="noopener"
+          <button data-en="Approve and get device code" id="issue">
+            承認して端末コードを発行
+          </button>
+          <a
+            data-en="App instructions"
+            href="/guide#tools"
+            target="_blank"
+            rel="noopener"
             >アプリ別の手順</a
           >
         </div>
         <div id="codeBox" class="codebox">
-          <span class="label">端末コード</span>
+          <span data-en="Device code" class="label">端末コード</span>
           <output id="deviceCode"></output>
           <p id="checkValue"></p>
-          <p>
+          <p
+            data-en="Use this code once within 3 minutes. Enter it yourself on your device. Keep it out of AI chats and never share your passkey or cookies."
+          >
             3分以内に1回だけ使えます。本人が自分の端末に直接入力し、AI
             のチャットに貼ったり、パスキーや Cookie を渡したりしないでください。
           </p>
-          <a hidden id="guideBack"
+          <a
+            data-en="Enter the number in the original tab. If you closed it, reopen the guide."
+            hidden
+            id="guideBack"
             >元のタブで番号を入力してください。閉じた場合はガイドを開き直す</a
           >
         </div>
       </div>
       <div class="group" id="permissionGroup" hidden>
         <div class="group-head">
-          <h2 id="permissionHeading">接続と許可</h2>
-          <button id="reloadPermissions" class="sub small">更新</button>
+          <h2 data-en="Connections and permissions" id="permissionHeading">
+            接続と許可
+          </h2>
+          <button data-en="Refresh" id="reloadPermissions" class="sub small">
+            更新
+          </button>
         </div>
         <div id="permissions" class="rows"></div>
       </div>
       <div class="zone" id="disconnectGroup" hidden>
-        <button id="disconnect" class="sub">すべての接続を解除</button>
-        <p class="hint">
+        <button data-en="Disconnect all" id="disconnect" class="sub">
+          すべての接続を解除
+        </button>
+        <p
+          data-en="End all bot and CLI connections and invalidate unused device codes."
+          class="hint"
+        >
           Bot と CLI の接続を終了し、未使用の端末コードを無効にします。
         </p>
       </div>
     </section>
     <section hidden id="setup" class="page">
       <p id="preview" class="callout"></p>
-      <h1 id="setupTitle">相手を招待</h1>
+      <h1 data-en="Invite someone" id="setupTitle">相手を招待</h1>
       <div id="simpleInvite" hidden>
         <p id="simpleSummary"></p>
-        <button class="quiet" id="editInvite">招待の設定を変更</button>
+        <button data-en="Edit invite settings" class="quiet" id="editInvite">
+          招待の設定を変更
+        </button>
       </div>
       <div
+        data-en-aria-label="Chat type"
         class="modeChoice"
         id="chatMode"
         role="group"
         aria-label="会話の種類"
       >
-        <button id="openCloud" aria-pressed="true">クラウド会話</button>
-        <button id="openLive" aria-pressed="false">一時会話</button>
+        <button data-en="Cloud chat" id="openCloud" aria-pressed="true">
+          クラウド会話
+        </button>
+        <button data-en="Temporary chat" id="openLive" aria-pressed="false">
+          一時会話
+        </button>
       </div>
       <div id="cloudLead" class="cloudLead">
-        <p id="cloudReason">同時に開いていなくても、あとから返信できます。</p>
-        <p class="hint">
+        <p
+          data-en="Reply later, even if you’re online at different times."
+          id="cloudReason"
+        >
+          同時に開いていなくても、あとから返信できます。
+        </p>
+        <p
+          data-en="Encrypted messages are stored indefinitely. You’ll need the keys in this browser to read them again."
+          class="hint"
+        >
           本文は暗号化して期限なしで保存します。読み返すには、同じブラウザに残る鍵が必要です。
         </p>
       </div>
-      <p class="lead" id="liveLead" hidden>
+      <p
+        data-en="This temporary chat runs in this tab. Closing or reloading the tab ends the connection."
+        class="lead"
+        id="liveLead"
+        hidden
+      >
         このタブで一時的に話します。閉じたり再読み込みしたりすると接続が終了します。
       </p>
-      <button class="quiet" id="cancelInvite" hidden>この招待を閉じる</button>
+      <button data-en="Close invitation" class="quiet" id="cancelInvite" hidden>
+        この招待を閉じる
+      </button>
       <p id="phoneFirst" hidden>
-        <a href="#devices">自分の Bot をつないで使う</a>
+        <a data-en="Connect a bot to use it here" href="#devices"
+          >自分の Bot をつないで使う</a
+        >
       </p>
       <div id="phoneChoice" hidden>
         <label class="choice"
@@ -346,83 +525,120 @@
       </div>
       <div id="nicknameField">
         <div class="namePrompt">
-          <label for="nickname">相手に見せる名前</label
-          ><button id="useDisplay" class="quiet">表示名を使う</button>
+          <label data-en="Name others will see" for="nickname"
+            >相手に見せる名前</label
+          ><button data-en="Use display name" id="useDisplay" class="quiet">
+            表示名を使う
+          </button>
         </div>
-        <input id="nickname" maxlength="40" placeholder="例　あおい" />
+        <input
+          data-en-placeholder="e.g. Alex"
+          id="nickname"
+          maxlength="40"
+          placeholder="例　あおい"
+        />
       </div>
-      <label hidden id="asMember" class="choice"
+      <label
+        data-en="{0}Request to join with my display name and account ID"
+        hidden
+        id="asMember"
+        class="choice"
         ><input
           type="checkbox"
           id="human"
         />アカウントの表示名と本人IDで申請する</label
       >
-      <p id="required" class="callout" hidden>
+      <p
+        data-en="This invitation is for ongoing access. Use your account ID or a registered bot’s CLI. Once approved, the inviter saves your registered name, ID and permissions in their contacts."
+        id="required"
+        class="callout"
+        hidden
+      >
         継続利用の招待です。本人 ID で申請するか、登録 Bot の CLI
         を使ってください。承認されると、登録名・ID
         と許可範囲が相手の招待先に残ります。
       </p>
       <div id="cloudSettings">
-        <label
+        <label data-en="Request limit{0}"
           >申請できる人数<select id="chatSlots">
-            <option value="1">1人</option>
-            <option value="2">2人</option>
-            <option value="4">4人</option>
-            <option value="8">8人</option>
+            <option data-en="1 person" value="1">1人</option>
+            <option data-en="2 people" value="2">2人</option>
+            <option data-en="4 people" value="4">4人</option>
+            <option data-en="8 people" value="8">8人</option>
           </select></label
         >
-        <p class="hint">
+        <p
+          data-en="The link lasts 24 hours. Approve each person separately for a private chat."
+          class="hint"
+        >
           招待リンクは24時間有効です。1人ずつ承認し、それぞれと個別に話せます。
         </p>
       </div>
       <details id="advanced" hidden>
-        <summary>詳細設定<span id="advancedValue"></span></summary>
+        <summary data-en="Advanced settings{0}">
+          詳細設定<span id="advancedValue"></span>
+        </summary>
         <div id="directory" hidden>
-          <label
+          <label data-en="Contact{0}"
             >招待先<select id="destination">
-              <option value="">今回だけ・招待先に保存しない</option>
-              <option value="new">継続利用・新しい本人または Bot</option>
+              <option data-en="Once only · Don’t save" value="">
+                今回だけ・招待先に保存しない
+              </option>
+              <option data-en="Ongoing · New person or bot" value="new">
+                継続利用・新しい本人または Bot
+              </option>
             </select></label
           >
           <p id="directoryInfo" class="hint"></p>
         </div>
         <div id="options" class="grid">
-          <label
+          <label data-en="Duration{0}"
             >接続時間<select id="duration">
-              <option value="5">5分</option>
-              <option selected value="15">15分</option>
-              <option value="30">30分</option>
-              <option value="60">1時間</option>
-              <option value="120">2時間（大容量向け）</option>
+              <option data-en="5 minutes" value="5">5分</option>
+              <option data-en="15 minutes" selected value="15">15分</option>
+              <option data-en="30 minutes" value="30">30分</option>
+              <option data-en="1 hour" value="60">1時間</option>
+              <option data-en="2 hours (large transfers)" value="120">
+                2時間（大容量向け）
+              </option>
             </select></label
           >
-          <label
+          <label data-en="Request limit{0}"
             >申請できる人数<select id="count">
-              <option value="1">1人・使い切り</option>
-              <option value="2">2人</option>
-              <option value="4">4人</option>
-              <option value="8">8人</option>
+              <option data-en="1 person · Single use" value="1">
+                1人・使い切り
+              </option>
+              <option data-en="2 people" value="2">2人</option>
+              <option data-en="4 people" value="4">4人</option>
+              <option data-en="8 people" value="8">8人</option>
             </select></label
           >
         </div>
-        <label class="choice"
+        <label
+          data-en="{0}Save an encrypted copy in this browser"
+          class="choice"
           ><input
             id="keep"
             type="checkbox"
             autocomplete="off"
           />会話をこのブラウザに暗号化保存</label
         >
-        <p class="hint">
+        <p
+          data-en="Unsaved chats disappear when you end the session or reload. Saved messages stay in History for up to 180 days. Each person chooses independently."
+          class="hint"
+        >
           保存しない場合、終了や再読み込みで会話は消えます。保存すると最長180日間、「履歴」で読めます。相手の設定とは別です。
         </p>
         <div hidden id="saving" class="codebox">
-          <span class="label">保存キー</span>
+          <span data-en="History key" class="label">保存キー</span>
           <output id="generated"></output>
-          <p>
+          <p
+            data-en="Only your messages and those received on this screen are saved. Keep this key in a password manager. If you lose it, you can’t open the history. Don’t share it with the other person."
+          >
             自分の発言と、この画面で受信した発言だけを保存します。パスワード管理アプリなどに控えてください。紛失すると開けません。相手とは共有しないでください。
           </p>
           <p id="scope"></p>
-          <label class="choice"
+          <label data-en="{0}I’ve saved my history key" class="choice"
             ><input
               id="recorded"
               type="checkbox"
@@ -430,24 +646,31 @@
             />保存キーを控えました</label
           >
         </div>
-        <p class="hint">接続先 <span id="endpoint"></span></p>
+        <p data-en="Connect to {0}" class="hint">
+          接続先 <span id="endpoint"></span>
+        </p>
       </details>
-      <button id="start" class="large">招待リンクを作る</button>
+      <button data-en="Create invite link" id="start" class="large">
+        招待リンクを作る
+      </button>
     </section>
     <section id="chat" hidden class="page">
       <div class="chatNav">
-        <a href="#watch" class="backChat">‹ 会話一覧</a>
-        <span class="chatKind">クラウド会話</span>
+        <a data-en="‹ Chats" href="#watch" class="backChat">‹ 会話一覧</a>
+        <span data-en="Cloud chat" class="chatKind">クラウド会話</span>
       </div>
       <p id="chatStatus" role="status"></p>
       <div id="cloudInvite" hidden>
-        <h1>招待を送る</h1>
+        <h1 data-en="Share your invite">招待を送る</h1>
         <p id="cloudDeadline"></p>
         <div class="card">
-          <p>
+          <p
+            data-en="Send this link only to the people you want to invite. Review their requests in Chats."
+          >
             招待する相手だけにリンクを送ってください。届いた参加申請は「会話」で確認できます。
           </p>
           <input
+            data-en-aria-label="Invite link"
             id="cloudLink"
             class="privateLink"
             aria-label="招待リンク"
@@ -455,16 +678,24 @@
             readonly
           />
           <div class="shareActions">
-            <button id="shareCloud" hidden>招待を共有</button>
-            <button id="copyCloud">リンクをコピー</button>
+            <button data-en="Share invite" id="shareCloud" hidden>
+              招待を共有
+            </button>
+            <button data-en="Copy link" id="copyCloud">リンクをコピー</button>
           </div>
           <p role="status" class="shareStatus" id="cloudShareStatus"></p>
           <details id="showCloudQR">
-            <summary>QR コードを表示</summary>
-            <img id="cloudQR" alt="招待用 QR コード" />
+            <summary data-en="Show QR code">QR コードを表示</summary>
+            <img
+              data-en-alt="Invitation QR code"
+              id="cloudQR"
+              alt="招待用 QR コード"
+            />
           </details>
         </div>
-        <button id="revokeCloud" class="quiet">招待リンクを失効する</button>
+        <button data-en="Revoke invite link" id="revokeCloud" class="quiet">
+          招待リンクを失効する
+        </button>
         <div class="cloudIndex" id="invitedPeers"></div>
       </div>
       <div id="cloudChat" hidden>
@@ -474,14 +705,18 @@
         </div>
         <p class="chatSource" id="chatSource"></p>
         <div id="chatApproval" class="card" hidden>
-          <h2 id="approvalTitle">会話の照合コード</h2>
+          <h2 data-en="Chat verification code" id="approvalTitle">
+            会話の照合コード
+          </h2>
           <output id="comparison"></output>
           <p id="compareHint"></p>
-          <button id="prepareChat" hidden>
+          <button data-en="Show verification code here" id="prepareChat" hidden>
             このブラウザで照合コードを表示
           </button>
           <div id="chatDecisions" hidden>
-            <label class="choice"
+            <label
+              data-en="{0}I checked the code with the other person through another channel. The codes match."
+              class="choice"
               ><input
                 type="checkbox"
                 id="compared"
@@ -489,26 +724,46 @@
               />別の連絡手段で相手と照合し、一致を確認しました</label
             >
             <div class="shareActions">
-              <button id="bothWays" disabled>双方向で承認</button>
-              <button id="oneWay" class="sub" disabled>
+              <button data-en="Allow two-way chat" id="bothWays" disabled>
+                双方向で承認
+              </button>
+              <button
+                data-en="Let them receive only"
+                id="oneWay"
+                class="sub"
+                disabled
+              >
                 相手には受信だけ許可
               </button>
             </div>
           </div>
-          <button id="declineChat" class="quiet">申請を取り消す</button>
+          <button data-en="Withdraw request" id="declineChat" class="quiet">
+            申請を取り消す
+          </button>
         </div>
         <div id="chatBody" hidden>
           <details id="activeComparison" hidden>
-            <summary>相手と照合コードを確認する</summary>
-            <p class="hint">
+            <summary data-en="Compare verification codes">
+              相手と照合コードを確認する
+            </summary>
+            <p
+              data-en="Check the code with the other person through another channel. If the codes differ, end the chat without sending anything."
+              class="hint"
+            >
               別の連絡手段で相手と照合してください。コードが違うときは、送信せずに会話を終了してください。
             </p>
             <output id="activeCode"></output>
           </details>
-          <button class="sub small" id="chatOlder" hidden>
+          <button
+            data-en="Show earlier messages"
+            class="sub small"
+            id="chatOlder"
+            hidden
+          >
             前の発言を表示
           </button>
           <div
+            data-en-aria-label="Chat messages"
             id="chatLog"
             role="log"
             aria-label="会話の本文"
@@ -517,6 +772,7 @@
           <div id="chatComposer"></div>
           <div id="chatDirect" hidden>
             <button
+              data-en="Send images and videos directly"
               id="directStart"
               class="quiet"
               aria-expanded="false"
@@ -524,7 +780,10 @@
             >
               画像・動画を直接送受信
             </button>
-            <p class="hint">
+            <p
+              data-en="Both devices must be online. Photos and videos aren’t saved in chat history."
+              class="hint"
+            >
               同時に接続した端末どうしで送ります。画像や動画は履歴に残りません。
             </p>
             <p role="status" id="directStatus"></p>
@@ -532,94 +791,153 @@
           </div>
         </div>
         <div id="chatActions" hidden>
-          <button id="chatEnd" class="quiet">会話を終了</button>
-          <button id="chatForget" class="sub danger" hidden>
+          <button data-en="End chat" id="chatEnd" class="quiet">
+            会話を終了
+          </button>
+          <button
+            data-en="Delete from my history"
+            id="chatForget"
+            class="sub danger"
+            hidden
+          >
             自分の履歴から削除
           </button>
         </div>
       </div>
     </section>
     <section id="session" hidden class="page">
-      <small>一時会話 · このタブ</small>
+      <small data-en="Temporary chat · This tab">一時会話 · このタブ</small>
       <h1 id="until"></h1>
       <p id="retention" role="status"></p>
       <div id="share">
         <div id="invite">
-          <img id="qr" alt="招待用QRコード" />
+          <img data-en-alt="Invitation QR code" id="qr" alt="招待用QRコード" />
           <div>
             <div class="group-head">
-              <span class="label">招待リンク</span><strong id="left"></strong>
+              <span data-en="Invite link" class="label">招待リンク</span
+              ><strong id="left"></strong>
             </div>
-            <input id="link" aria-label="招待リンク" readonly />
+            <input
+              data-en-aria-label="Invite link"
+              id="link"
+              aria-label="招待リンク"
+              readonly
+            />
             <div class="shareActions">
-              <button id="shareLive" hidden>招待を共有</button>
-              <button id="copy">リンクをコピー</button>
-              <button class="quiet" id="revoke">招待を失効</button>
+              <button data-en="Share invite" id="shareLive" hidden>
+                招待を共有
+              </button>
+              <button data-en="Copy link" id="copy">リンクをコピー</button>
+              <button data-en="Revoke invite" class="quiet" id="revoke">
+                招待を失効
+              </button>
             </div>
             <p role="status" class="shareStatus" id="shareStatus"></p>
-            <p class="hint">
+            <p
+              data-en="Only share this link with people you invite. Each request uses one spot."
+              class="hint"
+            >
               このリンクは招待する相手だけに送ってください。申請ごとに1人分を使います。
             </p>
           </div>
         </div>
       </div>
-      <p id="waiting">参加申請を待っています</p>
-      <p id="verifyNote" class="callout">
+      <p data-en="Waiting for requests" id="waiting">参加申請を待っています</p>
+      <p
+        data-en="People choose their own names. Compare the verification code on both screens through another channel."
+        id="verifyNote"
+        class="callout"
+      >
         名前は自己申告です。照合コードが相手の画面と同じか、別の連絡手段で確かめてください。
       </p>
       <div id="peers"></div>
-      <div class="zone"><button id="end" class="sub">接続を終了</button></div>
+      <div class="zone">
+        <button data-en="Disconnect" id="end" class="sub">接続を終了</button>
+      </div>
     </section>
     <section hidden id="history" class="page">
-      <h1>履歴</h1>
+      <h1 data-en="History">履歴</h1>
       <div id="chatHistory">
-        <h2>クラウド会話</h2>
-        <p class="hint" id="cloudHistoryHint">
+        <h2 data-en="Cloud chats">クラウド会話</h2>
+        <p
+          data-en="Messages are kept indefinitely. Open them in the browser where you started the chat."
+          class="hint"
+          id="cloudHistoryHint"
+        >
           本文を期限なしで保存します。会話を始めたブラウザで開けます。
         </p>
         <div id="cloudHistory" class="cloudIndex"></div>
       </div>
       <details id="localRecords">
-        <summary>このブラウザに保存した一時会話</summary>
-        <p class="lead">
+        <summary data-en="Temporary chats saved here">
+          このブラウザに保存した一時会話
+        </summary>
+        <p
+          data-en="Use your history key to open saved temporary chats. For cloud chats, use the list above."
+          class="lead"
+        >
           一時会話の保存分だけを、発行済みの保存キーで開きます。クラウド会話は上の一覧から開けます。
         </p>
         <div id="locked">
           <div class="inline">
-            <label
+            <label data-en="History key{0}"
               >保存キー<input
                 type="password"
                 id="unlockCode"
                 autocomplete="off"
                 maxlength="43"
             /></label>
-            <button id="unlock">開く</button>
+            <button data-en="Open" id="unlock">開く</button>
           </div>
           <details id="moveHistory">
-            <summary>一時会話を別のブラウザに引き継ぐ</summary>
+            <summary data-en="Move temporary chats to another browser">
+              一時会話を別のブラウザに引き継ぐ
+            </summary>
             <ol class="numbered">
-              <li>
-                <b>元のブラウザで</b>上に保存キーを入力し、
-                <button id="exportHistory" class="sub small">
+              <li data-en="{0}, enter your history key above and select {1}.">
+                <b data-en="In the original browser">元のブラウザで</b
+                >上に保存キーを入力し、
+                <button
+                  data-en="Review export"
+                  id="exportHistory"
+                  class="sub small"
+                >
                   書き出す件数を確認</button
                 >を押します。
               </li>
-              <li>
+              <li
+                data-en="Transfer the encrypted file and the history key to your new device using separate secure channels."
+              >
                 暗号化ファイルと保存キーを、別々の安全な方法で新しい端末へ移します。
               </li>
-              <li>
-                <b>新しいブラウザで</b>同じアカウントにログインし、
+              <li
+                data-en="{0}, sign in to the same account. Select {1}{2}, enter the original history key above, then select {3}."
+              >
+                <b data-en="In the new browser">新しいブラウザで</b
+                >同じアカウントにログインし、
                 <input hidden id="historyFile" type="file" accept=".waah" />
-                <button id="pickHistory" class="sub small">
+                <button
+                  data-en="Choose file"
+                  id="pickHistory"
+                  class="sub small"
+                >
                   ファイルを選ぶ
                 </button>
                 → 元の保存キーを上に入力 →
-                <button id="importHistory" class="sub small" disabled>
+                <button
+                  data-en="Review import"
+                  id="importHistory"
+                  class="sub small"
+                  disabled
+                >
                   取り込む件数を確認
                 </button>
               </li>
             </ol>
-            <p class="hint">
+            <p
+              data-en="Messages older than 180 days can’t be opened or imported. Your original history stays on the old device. Exported files remain after expiry, so delete them when you’re done."
+              class="hint"
+            >
               保存から180日を過ぎた発言は開けず、取り込めません。元の端末の履歴は消えません。書き出したファイルは期限後も残るため、不要になったら削除してください。
             </p>
           </details>
@@ -628,61 +946,84 @@
           <h3 id="transferTitle"></h3>
           <p id="transferPreview" role="status"></p>
           <p id="transferHint" class="hint"></p>
-          <button class="sub" id="cancelTransfer">中止</button>
+          <button data-en="Cancel" class="sub" id="cancelTransfer">中止</button>
           <button id="commitTransfer" disabled></button>
         </div>
         <p id="transferStatus" role="status"></p>
         <div hidden id="opened">
           <div class="inline">
-            <label
+            <label data-en="Search names and messages{0}"
               >名前・本文を検索<input
                 type="search"
                 id="query"
                 autocomplete="off"
             /></label>
-            <button id="lock" class="sub">閉じる</button>
+            <button data-en="Close" id="lock" class="sub">閉じる</button>
           </div>
           <div id="results"></div>
           <div class="zone">
-            <button class="sub danger" id="erase">この履歴を全削除</button>
+            <button
+              data-en="Delete all local history"
+              class="sub danger"
+              id="erase"
+            >
+              この履歴を全削除
+            </button>
           </div>
         </div>
       </details>
     </section>
     <section hidden id="account" class="page">
-      <h1>設定</h1>
+      <h1 data-en="Settings">設定</h1>
       <div id="member" hidden>
         <div class="card">
-          <h2>アカウント</h2>
+          <h2 data-en="Account">アカウント</h2>
           <div class="row">
             <strong id="who"></strong
-            ><button id="logout" class="sub small">ログアウト</button>
+            ><button data-en="Sign out" id="logout" class="sub small">
+              ログアウト
+            </button>
           </div>
         </div>
         <div class="card">
-          <h2>パスキー</h2>
-          <p>
+          <h2 data-en="Passkeys">パスキー</h2>
+          <p
+            data-en="Add a backup on a different device, such as a phone or security key. If you lose all your passkeys, you can’t recover your account."
+          >
             別の保存先（スマホやセキュリティキー）に予備を作ってください。すべて失うと復旧できません。
           </p>
           <div id="keys" class="rows"></div>
-          <button id="add" class="sub">本人確認して予備を追加</button>
+          <button data-en="Verify and add a backup" id="add" class="sub">
+            本人確認して予備を追加
+          </button>
           <p id="keyStatus" role="status"></p>
           <div id="backup"></div>
           <details id="keyHelp">
-            <summary>予備の作り方と紛失時の手順</summary>
+            <summary data-en="Backups and lost passkeys">
+              予備の作り方と紛失時の手順
+            </summary>
             <ol>
-              <li>
+              <li
+                data-en="Verify with your current passkey and create a backup somewhere else. Synced copies of the same passkey count as one."
+              >
                 今のキーで本人確認し、別の保存先に予備を作ります。同期した同じキーは1本と数えます。
               </li>
-              <li>
+              <li
+                data-en="Sign in with your backup. Note the identifier and registration date next to “Used this time”."
+              >
                 予備でログインし、「今回使用」の目印と登録日時を控えます。
               </li>
-              <li>
+              <li
+                data-en="If you lose a passkey, check its identifier. Verify with a passkey you’ll keep to revoke the lost one. All devices will be signed out and disconnected."
+              >
                 紛失時は失ったキーの目印を確認し、残すキーで本人確認して失効します。全端末のログインと接続が終了します。
               </li>
             </ol>
-            <p>
+            <p
+              data-en="Passkeys remain in your device’s settings. To read cloud chats you still need the original browser with your chat keys. Transfer saved temporary chats from {0}."
+            >
               端末の管理画面にはパスキーが残ります。クラウド会話を読むには、会話の鍵が残る元のブラウザが必要です。保存した一時会話は<a
+                data-en="History"
                 href="#history"
                 >履歴</a
               >から引き継げます。
@@ -690,18 +1031,26 @@
           </details>
         </div>
         <div class="card">
-          <h2>ログイン中の端末</h2>
+          <h2 data-en="Signed-in devices">ログイン中の端末</h2>
           <details id="sessions">
-            <summary>一覧と全端末からのログアウト</summary>
+            <summary data-en="View devices and sign out everywhere">
+              一覧と全端末からのログアウト
+            </summary>
             <div id="logins" class="rows"></div>
-            <button id="logoutAll" class="sub">
+            <button
+              data-en="Verify and sign out everywhere"
+              id="logoutAll"
+              class="sub"
+            >
               本人確認して全端末からログアウト
             </button>
           </details>
         </div>
         <div class="card">
-          <h2>継続利用の招待先</h2>
-          <p>
+          <h2 data-en="Saved contacts">継続利用の招待先</h2>
+          <p
+            data-en="To invite the same person again, select them in the advanced invite settings. Revoking permission also ends ongoing connections with them."
+          >
             「招待する」の詳細設定で選ぶと、同じ相手を再招待できます。許可を取り消すと、その相手との継続接続も切れます。
           </p>
           <div id="contacts" class="rows"></div>
@@ -709,58 +1058,95 @@
         <div class="card">
           <div class="group-head">
             <h2>Bot</h2>
-            <a href="/guide#bot" target="_blank" rel="noopener">使い方</a>
+            <a data-en="Guide" href="/guide#bot" target="_blank" rel="noopener"
+              >使い方</a
+            >
           </div>
-          <p id="phoneShortcut"><a href="#devices">AI をつなぐ</a></p>
-          <p>
+          <p id="phoneShortcut">
+            <a data-en="Connect AI" href="#devices">AI をつなぐ</a>
+          </p>
+          <p
+            data-en="Registration alone won’t join a chat. Each connection needs a request and your approval."
+          >
             登録しても会話には参加しません。接続ごとに申請と承認が必要です。
           </p>
           <div id="bots" class="rows"></div>
           <details id="manualPair">
-            <summary>Bot を手動で登録する</summary>
+            <summary data-en="Register a bot manually">
+              Bot を手動で登録する
+            </summary>
             <div class="inline">
-              <label>Bot名<input id="botname" maxlength="40" /></label
-              ><button id="pair" class="sub">登録コードを発行</button>
+              <label data-en="Bot name{0}"
+                >Bot名<input id="botname" maxlength="40" /></label
+              ><button data-en="Get registration code" id="pair" class="sub">
+                登録コードを発行
+              </button>
             </div>
             <div id="botCode" class="codebox">
-              <span class="label">登録コード</span>
+              <span data-en="Registration code" class="label">登録コード</span>
               <output id="code"></output>
-              <p>
+              <p
+                data-en="Use once within 5 minutes. Enter it yourself in the hidden CLI prompt."
+              >
                 5分以内に1回だけ使えます。本人が CLI
                 の非表示入力に直接入力してください。
               </p>
             </div>
             <div class="row quietRow">
-              <button id="cancelpair" class="quiet small">
+              <button
+                data-en="Revoke all codes"
+                id="cancelpair"
+                class="quiet small"
+              >
                 コードを全失効
               </button>
-              <button id="reloadBots" class="quiet small">一覧を更新</button>
+              <button
+                data-en="Refresh list"
+                id="reloadBots"
+                class="quiet small"
+              >
+                一覧を更新
+              </button>
             </div>
           </details>
         </div>
         <div id="deletion" class="card danger">
-          <h2>アカウントの削除</h2>
-          <p>
+          <h2 data-en="Delete account">アカウントの削除</h2>
+          <p
+            data-en="Cloud chats will also disappear from the other person’s history. First delete saved temporary chats from History in each browser."
+          >
             クラウド会話は相手の履歴からも消えます。一時会話の保存分は先に各ブラウザの「履歴」で削除してください。
           </p>
-          <button id="delete" class="sub danger">削除する内容を確認</button>
+          <button
+            data-en="Review what will be deleted"
+            id="delete"
+            class="sub danger"
+          >
+            削除する内容を確認
+          </button>
         </div>
         <dialog
           id="deleteDialog"
           aria-labelledby="deleteTitle"
           aria-describedby="deleteEffects"
         >
-          <h2 id="deleteTitle">アカウントを削除しますか？</h2>
+          <h2 data-en="Delete this account?" id="deleteTitle">
+            アカウントを削除しますか？
+          </h2>
           <strong id="deleteName"></strong>
           <div id="deleteEffects">
-            <p>
+            <p
+              data-en="This deletes your account, passkey registrations, registered bots and saved contacts. It signs out and disconnects all devices. Cloud chats disappear from both people’s history."
+            >
               アカウント、パスキーの登録、Bot登録、継続利用の招待先を削除し、全端末のログインと接続を終了します。クラウド会話は相手側の履歴からも消えます。
             </p>
-            <p>
+            <p
+              data-en="Passkeys on your devices, saved local history and server audit records will remain. You won’t be able to open this account’s saved history after deletion."
+            >
               端末内のパスキーと保存履歴、サーバーの監査記録は残ります。削除後はこのアカウントの保存履歴を開けません。
             </p>
           </div>
-          <label class="choice"
+          <label data-en="{0}I understand this cannot be undone" class="choice"
             ><input
               id="deleteConsent"
               type="checkbox"
@@ -769,8 +1155,15 @@
           >
           <p id="deleteStatus" role="status"></p>
           <div class="dialog-actions">
-            <button id="deleteCancel" class="sub" autofocus>キャンセル</button>
-            <button id="deleteConfirm" class="danger" disabled>
+            <button data-en="Cancel" id="deleteCancel" class="sub" autofocus>
+              キャンセル
+            </button>
+            <button
+              data-en="Verify and delete"
+              id="deleteConfirm"
+              class="danger"
+              disabled
+            >
               本人確認して削除
             </button>
           </div>
@@ -779,6 +1172,6 @@
     </section>
   </main>
   <footer>
-    <a href="/guide" target="_blank" rel="noopener">使い方</a>
+    <a data-en="Guide" href="/guide" target="_blank" rel="noopener">使い方</a>
   </footer>
 </html>

@@ -1260,7 +1260,13 @@ function phoneLinks({
       );
       const x = slotFor(
         b.pub,
-        b.kind === "browser" ? "ブラウザの AI" : "端末の AI",
+        b.kind === "browser"
+          ? r.english
+            ? "Browser AI"
+            : "ブラウザの AI"
+          : r.english
+            ? "Terminal AI"
+            : "端末の AI",
         b.kind,
       );
       check(!sql("select 1 from bots where pub=?").get(x.pub));
@@ -1298,7 +1304,13 @@ function phoneLinks({
         bots(s.owner).length < 16,
     );
     openConnection();
-    const r = { id: b.id, s, end: Math.min(s.end, now() + 600000) };
+    // Use the requesting owner’s language for the initial display name.
+    const r = {
+      id: b.id,
+      s,
+      english: b.language === "en",
+      end: Math.min(s.end, now() + 600000),
+    };
     delete s.setupSeed;
     requests.set(r.id, r);
     s.setupRequest = r;

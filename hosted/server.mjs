@@ -1143,9 +1143,9 @@ function remoteService() {
       const q = authorize(req);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(
-        '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script><main id="authorize"><h1>' +
+        '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><script type="module" src="/channel.js"></script><main id="authorize"><h1 data-en="Connect to {0}"><span>' +
           clients.get(q.client_id)[0] +
-          " と連携</h1><p>他人から届いた認可 URL は使わないでください。照合しても外部アカウントの本人性は確認できません。WAA で別途共有する抜粋1件の読み取りと返信案の作成のみ、最長3分です。WAA サーバーと外部 AI が内容を読み、外部で保存・課金される場合があります。元の会話に送信できません。</p></main></html>",
+          '</span> と連携</h1><p data-en="Only use an authorization link you opened yourself. Comparing codes doesn’t verify the external account owner. For up to 3 minutes, the AI can read one excerpt you choose separately in WAA and draft a reply. The WAA server and the external AI will read that excerpt. The external service may store it or charge you. The AI can’t send messages to the original chat.">他人から届いた認可 URL は使わないでください。照合しても外部アカウントの本人性は確認できません。WAA で別途共有する抜粋1件の読み取りと返信案の作成のみ、最長3分です。WAA サーバーと外部 AI が内容を読み、外部で保存・課金される場合があります。元の会話に送信できません。</p></main></html>',
       );
       return true;
     }

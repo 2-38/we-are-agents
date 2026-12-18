@@ -1880,3 +1880,162 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+// Only generated UI should be localized. Never include page contents,
+// authorization strings or handoff URLs in assertion output.
+async function englishPage(page) {
+  await page.waitForSelector('html[lang="en"] #languageToggle');
+  assert.equal(await page.innerText("#languageToggle"), "日本語");
+  const ok = await page.evaluate(() => {
+    const jp = /[\u3040-\u30ff\u4e00-\u9fff]/;
+    if (jp.test(document.title)) return false;
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      const n = walk.currentNode;
+      if (
+        !n.parentElement.closest("script, template, #languageToggle") &&
+        jp.test(n.data)
+      )
+        return false;
+    }
+    for (const key of ["aria-label", "placeholder", "alt", "title"]) {
+      for (const node of document.querySelectorAll("[" + key + "]")) {
+        if (jp.test(node.getAttribute(key))) return false;
+      }
+    }
+    return document.documentElement.scrollWidth <= innerWidth + 1;
+  });
+  assert.ok(ok);
+}
+
+test(
+  "language choice works before login, survives navigation and never requires storage",
+  { timeout: 32000 },
+  async (t) => {
+    const { browser, errors } = await setupWatch(t);
+    const context = await browser.newContext({
+      viewport: { width: 320, height: 740 },
+      locale: "en-US",
+    });
+    const p = await context.newPage();
+    p.setDefaultTimeout(6000);
+    p.on("pageerror", (e) => errors.push(e.name));
+    await p.goto(origin);
+    await p.waitForSelector("#display");
+    assert.equal(await p.locator("html").getAttribute("lang"), "ja");
+    assert.equal(await p.innerText("#languageToggle"), "English");
+    await p.click("#register");
+    await p.waitForSelector("#notice:not(:empty)");
+    await p.fill("#display", "設定 {0} <name>");
+    await p.click("#languageToggle");
+    await englishPage(p);
+    assert.equal(await p.inputValue("#display"), "設定 {0} <name>");
+    assert.equal(await p.getAttribute("#display", "placeholder"), "e.g. Alex");
+    assert.match(await p.innerText("#notice"), /40 characters/);
+    await p.reload();
+    await englishPage(p);
+    await p.waitForSelector("#entry");
+    const guide = await context.newPage();
+    guide.setDefaultTimeout(6000);
+    guide.on("pageerror", (e) => errors.push(e.name));
+    for (const path of [
+      "/guide#tools",
+      "/guide#first-pickle",
+      "/agent",
+      "/verify",
+    ]) {
+      await guide.goto(origin + path);
+      await englishPage(guide);
+      if (path === "/guide#tools") {
+        await guide.selectOption("#tool", "pickle");
+        await englishPage(guide);
+      }
+      await guide.click("#languageToggle");
+      await p.waitForSelector('html[lang="ja"] #languageToggle');
+      if (path === "/guide#tools")
+        assert.equal(await guide.inputValue("#tool"), "pickle");
+      await p.click("#languageToggle");
+      await englishPage(guide);
+    }
+    await context.close();
+    const blocked = await browser.newPage({
+      viewport: { width: 360, height: 740 },
+    });
+    blocked.setDefaultTimeout(6000);
+    blocked.on("pageerror", (e) => errors.push(e.name));
+    await blocked.addInitScript(() => {
+      Object.defineProperty(window, "localStorage", {
+        get() {
+          throw new DOMException("", "SecurityError");
+        },
+      });
+    });
+    await blocked.goto(origin);
+    await blocked.waitForSelector("#display");
+    await blocked.click("#languageToggle");
+    await englishPage(blocked);
+    await blocked.click("#languageToggle");
+    assert.match(await blocked.innerText("#entry"), /パスキー/);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  "English AI setup preserves the pending request, passkey approval and agent identity across language changes",
+  { timeout: 38000 },
+  async (t) => {
+    const { b, anon, errors } = await setupWatch(t);
+    await b.goto(origin);
+    await b.click("#languageToggle");
+    const { link } = await startAssistant(b, true);
+    assert.ok(
+      await b.evaluate(
+        () =>
+          typeof window.instruction === "string" &&
+          window.instruction.startsWith("Please set up my WeAreAgents") &&
+          !/[\u3040-\u30ff\u4e00-\u9fff]/.test(window.instruction),
+      ),
+    );
+    await b.click("#languageToggle");
+    await b.click("#assistantCopy");
+    assert.ok(
+      await b.evaluate(
+        (link) =>
+          window.instruction.startsWith("WeAreAgents の接続") &&
+          window.instruction.endsWith("\n" + link),
+        link,
+      ),
+    );
+    await b.click("#languageToggle");
+    await anon.goto(link).catch(() => {
+      throw Error("setup fixture");
+    });
+    await anon.waitForSelector("#agentStop");
+    await anon.click("#languageToggle");
+    await englishPage(anon);
+    await b.bringToFront();
+    await b.waitForSelector("#phoneConnect:enabled");
+    assert.equal(await b.innerText("#phoneName"), "Browser AI");
+    assert.match(await b.innerText("#phoneHint"), /2 hours/);
+    await b.click("#languageToggle");
+    assert.equal(await b.innerText("#phoneName"), "Browser AI");
+    assert.match(await b.innerText("#phoneHint"), /2時間/);
+    await b.click("#languageToggle");
+    await b.click("#phoneConnect");
+    await b.waitForSelector("#phoneControls");
+    assert.equal(await b.innerText("#phoneState"), "Connected");
+    await b.click("#phoneCheck");
+    await b.waitForFunction(() =>
+      document
+        .getElementById("phoneNotice")
+        .textContent.includes("Your AI responded."),
+    );
+    await b.click("#phoneUse");
+    assert.ok(await b.isChecked("#usePhone"));
+    assert.match(await b.innerText("#phoneAs"), /Invite as Browser AI/);
+    await b.click("#languageToggle");
+    assert.ok(await b.isChecked("#usePhone"));
+    assert.match(await b.innerText("#phoneAs"), /Browser AI として招待/);
+    assert.deepEqual(errors, []);
+  },
+);

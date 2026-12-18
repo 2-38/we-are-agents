@@ -4,61 +4,89 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   />
-  <title>公開版の検証 · WeAreAgents</title>
+  <title data-en="Verify the deployment · WeAreAgents">
+    公開版の検証 · WeAreAgents
+  </title>
   <link rel="stylesheet" href="/style.css" />
+  <script type="module" src="/channel.js"></script>
   <header class="app">
     <div class="bar">
       <a class="brand" href="/"
         ><span class="logo" role="img" aria-label="WeAreAgents"></span
-        ><span class="product">公開版の検証</span></a
+        ><span data-en="Verification" class="product">公開版の検証</span></a
       >
-      <a class="button sub small" href="/guide">使い方</a>
+      <a data-en="Guide" class="button sub small" href="/guide">使い方</a>
     </div>
   </header>
   <main class="doc">
     <section>
-      <h1>公開版とソースを照合</h1>
-      <p class="lead">
+      <h1 data-en="Compare the live site with the source">
+        公開版とソースを照合
+      </h1>
+      <p
+        data-en="Check which source files were used to build the files served by this site."
+        class="lead"
+      >
         このサイトが配信しているファイルが、どのソースから作られたかを示します。
       </p>
       <div class="result">
         <div><span class="status-badge">__STATUS__</span></div>
         <div>
-          <span class="label">ソースのコミット</span>
+          <span data-en="Source commit" class="label">ソースのコミット</span>
           <pre>__COMMIT__</pre>
         </div>
         <div>
-          <span class="label">配布物の SHA-256</span>
+          <span data-en="Release SHA-256" class="label">配布物の SHA-256</span>
           <pre>__SHA__</pre>
         </div>
         <div class="links">
-          <a href="__SOURCE__">GitHub でソースを見る</a
-          ><a href="/.well-known/waa-build.json">公開ファイルのハッシュ一覧</a>
+          <a data-en="View source on GitHub" href="__SOURCE__"
+            >GitHub でソースを見る</a
+          ><a data-en="Public file hashes" href="/.well-known/waa-build.json"
+            >公開ファイルのハッシュ一覧</a
+          >
         </div>
         <div>__PROVENANCE__</div>
       </div>
     </section>
     <section>
-      <h2>手元で確かめる</h2>
+      <h2 data-en="Verify on your own device">手元で確かめる</h2>
       <ol>
-        <li>
+        <li
+          data-en="On a trusted device, clone the public GitHub repository and check out the commit above."
+        >
           信頼できる端末で GitHub
           の公開リポジトリを取得し、上のコミットを確認します。
         </li>
-        <li>
+        <li
+          data-en="For a signed release, download the Actions artifact. Use GitHub CLI to verify the signer and source."
+        >
           署名付き版では Actions の成果物を取得し、GitHub CLI
           で署名者とソースを確認します。
         </li>
-        <li>
+        <li
+          data-en="Rebuild from the same source and compare the release archive. Also compare the files served directly, including JavaScript and the CLI."
+        >
           同じソースから再ビルドして配布物と比較し、配信された JavaScript・CLI
           なども直接照合します。
         </li>
       </ol>
-      <p><a href="__SOURCE__#公開版を照合する">検証コマンドと手順</a></p>
-      <p class="callout">
+      <p>
+        <a
+          data-en="Verification commands and steps"
+          href="__SOURCE__#公開版を照合する"
+          >検証コマンドと手順</a
+        >
+      </p>
+      <p
+        data-en="This page and the hash list are reported by the server. You can independently verify the release’s origin and match the files you retrieved. This doesn’t prove what the backend is running or that other devices always get the same response."
+        class="callout"
+      >
         このページと一覧はサーバーの申告です。外部から検証できるのは配布物の来歴と、取得した公開ファイルの一致までです。稼働中のバックエンドや他の端末への応答が常に同じであることは証明できません。
       </p>
     </section>
   </main>
-  <footer><a href="/">Watch</a>　<a href="/guide">使い方</a></footer>
+  <footer>
+    <a href="/">Watch</a>　<a data-en="Guide" href="/guide">使い方</a>
+  </footer>
 </html>
