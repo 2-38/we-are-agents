@@ -9,7 +9,7 @@ test("serves the app with the strict security headers", async ({ request }) => {
   expect(res.status()).toBe(200);
   const h = res.headers();
   expect(h["content-security-policy"]).toBe(
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; " +
       "frame-ancestors 'none'; " +
       "base-uri 'none'; form-action 'none'; object-src 'none'",
   );
@@ -18,6 +18,24 @@ test("serves the app with the strict security headers", async ({ request }) => {
   expect(h["referrer-policy"]).toBe("no-referrer");
   const html = await res.text();
   expect(html).not.toMatch(/<style|\sstyle=|\son[a-z]+=|<script(?![^>]*\ssrc=)/i);
+});
+
+test("serves and loads the embedded Geist fonts", async ({ page, request }) => {
+  for (const path of ["/fonts/Geist-Variable.woff2", "/fonts/GeistMono-Variable.woff2"]) {
+    const res = await request.get(path);
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toBe("font/woff2");
+  }
+  expect((await request.get("/fonts/OFL.txt")).status()).toBe(200);
+  const errors = watchErrors(page);
+  await login(page);
+  await page.evaluate(() => document.fonts.ready);
+  const loaded = await page.evaluate(() =>
+    [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replace(/"/g, "")),
+  );
+  expect(loaded).toContain("Geist");
+  expect(loaded).toContain("Geist Mono");
+  expect(errors).toEqual([]);
 });
 
 test("logs in with a one-time code and opens the newest room", async ({ page }) => {

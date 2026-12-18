@@ -48,7 +48,7 @@ use crate::config::{BindTarget, Config, ConfigError, bind_target};
 use crate::deadline::WriteDeadline;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-    connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+    font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 const JSON: &str = "application/json; charset=utf-8";
 /// Per-connection read buffer cap. hyper refuses a request head that is still incomplete
 /// once this much is buffered (431); it checks between reads, so a head that completes in

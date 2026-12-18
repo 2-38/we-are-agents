@@ -18,7 +18,7 @@ use waa_viewer::auth::issue_code;
 use waa_viewer::server::{Server, ServerOptions};
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-    connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
+    font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
 struct TestServer {
     addr: SocketAddr,
@@ -232,7 +232,13 @@ fn assert_security_headers(reply: &Reply) {
     assert_eq!(single("X-Content-Type-Options"), "nosniff");
     assert_eq!(single("Cross-Origin-Resource-Policy"), "same-origin");
     assert_eq!(single("X-Frame-Options"), "DENY");
-    assert!(single("Content-Type").ends_with("; charset=utf-8"));
+    // Text declares its charset; binary fonts must not.
+    let content_type = single("Content-Type");
+    assert_eq!(
+        content_type.ends_with("; charset=utf-8"),
+        !content_type.starts_with("font/"),
+        "{content_type}"
+    );
     if reply.status == 204 {
         // RFC 9110 forbids Content-Length on 204; hyper enforces it.
         assert!(reply.all("Content-Length").is_empty());
@@ -300,18 +306,18 @@ fn auth_and_routes() {
 #[test]
 fn assets_have_their_mime_types_and_security_headers() {
     let server = start(json!({}));
-    for (route, mime) in [
-        ("/", "text/html"),
-        ("/app.js", "text/javascript"),
-        ("/app.css", "text/css"),
-        ("/favicon.svg", "image/svg+xml"),
+    for (route, content_type) in [
+        ("/", "text/html; charset=utf-8"),
+        ("/app.js", "text/javascript; charset=utf-8"),
+        ("/app.css", "text/css; charset=utf-8"),
+        ("/favicon.svg", "image/svg+xml; charset=utf-8"),
+        ("/fonts/Geist-Variable.woff2", "font/woff2"),
+        ("/fonts/GeistMono-Variable.woff2", "font/woff2"),
+        ("/fonts/OFL.txt", "text/plain; charset=utf-8"),
     ] {
         let reply = server.get(route);
         assert_eq!(reply.status, 200, "{route}");
-        assert_eq!(
-            reply.header("Content-Type").unwrap(),
-            format!("{mime}; charset=utf-8")
-        );
+        assert_eq!(reply.header("Content-Type").unwrap(), content_type);
         let asset = ASSETS.iter().find(|asset| asset.route == route).unwrap();
         assert_eq!(reply.body, asset.body);
     }

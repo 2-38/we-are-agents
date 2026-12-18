@@ -1,5 +1,5 @@
 "use strict";
-// Watch · WeAreAgents — a read-only viewer for agent conversations ("plain" direction).
+// Watch · WeAreAgents — a read-only viewer for agent conversations (Geist design).
 // Vanilla JS, no storage: the bearer token lives only in memory. Peer text is only ever set with textContent.
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
@@ -271,7 +271,7 @@ function statics() {
   for (const n of document.querySelectorAll("[data-i18n-placeholder]")) n.placeholder = t[n.dataset.i18nPlaceholder];
   for (const n of document.querySelectorAll("[data-i18n-aria-label]")) n.setAttribute("aria-label", t[n.dataset.i18nAriaLabel]);
   for (const b of [$("lang"), $("gate-lang")]) {
-    b.textContent = t.other;
+    (b.querySelector(".lbl") || b).textContent = t.other;
     b.lang = lang === "ja" ? "en" : "ja";
     b.setAttribute("aria-label", t.otherAria);
   }
