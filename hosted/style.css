@@ -984,9 +984,6 @@ footer a:hover {
   font-size: 13px;
   margin-bottom: 12px;
 }
-#copy {
-  margin-right: 8px;
-}
 #waiting {
   display: flex;
   align-items: center;
@@ -1616,7 +1613,7 @@ main:has(> #watch:not([hidden])) {
   font-size: 12px;
 }
 
-/* Start steps (empty home) */
+/* Conversation choices */
 #empty {
   width: 100%;
   max-width: 680px;
@@ -1627,64 +1624,73 @@ main:has(> #watch:not([hidden])) {
   margin: 8px 0 0;
   color: var(--gray-900);
 }
-.steps {
+.starts {
   margin: 28px 0 0;
   padding: 0;
   list-style: none;
   border-radius: 12px;
   box-shadow: var(--ring);
-  counter-reset: step;
 }
-.steps > li {
-  counter-increment: step;
+.starts > li {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 16px;
   align-items: start;
   padding: 20px 24px;
   border-top: 1px solid var(--gray-a-400);
 }
-.steps > li:first-child {
+.starts > li:first-child,
+#stepInvite,
+#stepWatch:not([hidden]) + #stepInvite + #stepJoin {
   border-top: 0;
 }
-.steps > li::before {
-  content: counter(step);
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px var(--gray-a-500);
-  color: var(--gray-900);
-  font: 500 13px/1 var(--font-mono);
+#stepJoin > div {
+  grid-column: 1 / -1;
 }
-.steps > li.next {
-  background: color-mix(in srgb, var(--accent-100) 45%, transparent);
+.help-link {
+  display: inline-block;
+  margin-top: 20px;
+  font-size: 14px;
 }
-.steps > li.next::before {
-  background: var(--accent);
-  box-shadow: none;
-  color: #fff;
+.namePrompt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0 12px;
 }
-.steps > li.done::before {
-  content: "✓";
-  background: var(--gray-1000);
-  box-shadow: none;
-  color: var(--bg-100);
-  font-family: var(--font-sans);
+.namePrompt label {
+  margin: 0;
 }
-.steps h2 {
+#nicknameField {
+  margin: 20px 0;
+}
+.namePrompt button,
+.shareActions button {
+  min-height: 44px;
+}
+.shareActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.shareStatus {
+  font-size: 14px;
+  margin: 8px 0;
+}
+.shareStatus:empty {
+  display: none;
+}
+.starts h2 {
   font-size: 16px;
   line-height: 28px;
 }
-.steps > li.done h2 {
-  color: var(--gray-900);
-}
-.steps p {
+.starts p {
   margin: 2px 0 0;
   color: var(--gray-900);
 }
-.steps .state {
+.starts .state {
   display: inline-block;
   margin-top: 8px;
   padding: 1px 8px;
@@ -1694,10 +1700,10 @@ main:has(> #watch:not([hidden])) {
   font-size: 12px;
   font-weight: 500;
 }
-.steps .state:empty {
+.starts .state:empty {
   display: none;
 }
-.steps > li > a.button {
+.starts > li > a.button {
   align-self: center;
 }
 #joinInvite {
@@ -2057,6 +2063,7 @@ main:has(> #watch:not([hidden])) {
   }
   #qr {
     justify-self: center;
+    order: 1;
   }
   .grid {
     gap: 8px;
@@ -2073,13 +2080,14 @@ main:has(> #watch:not([hidden])) {
   #empty {
     padding: 28px 16px 48px;
   }
-  .steps > li {
-    grid-template-columns: 28px minmax(0, 1fr);
+  .starts > li {
+    grid-template-columns: minmax(0, 1fr);
     padding: 16px;
   }
-  .steps > li > a.button {
-    grid-column: 2;
-    justify-self: start;
+  .starts > li > a.button {
+    grid-column: 1;
+    justify-self: stretch;
+    min-height: 44px;
     margin-top: 12px;
   }
   /* Conversations: one pane at a time */

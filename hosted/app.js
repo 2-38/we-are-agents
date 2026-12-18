@@ -13,8 +13,6 @@ if (accountChanges)
 const $ = (id) => document.getElementById(id);
 let generation = 0,
   deviceGeneration = 0;
-// What this tab already knows about the start steps. No extra API call.
-const progress = { issued: false, device: false, room: false };
 async function api(action, body = {}) {
   const started = generation;
   const r = await fetch("/api/" + action, {
@@ -305,8 +303,13 @@ document.addEventListener("visibilitychange", () => {
 async function resumeView() {
   const current = login,
     revision = viewRevision;
-  const me = await api("me").catch(() => ({}));
+  const me = await api("me").catch(() => null);
   if (login !== current || document.hidden || revision !== viewRevision) return;
+  if (!me) {
+    $("connectionStatus").hidden = false;
+    return;
+  }
+  $("connectionStatus").hidden = true;
   if (me.login !== current) {
     clearAccount();
     return location.replace("/");
@@ -444,10 +447,10 @@ function clearAccount() {
   phoneOperation = null;
   closeDeletion();
   $("keyHelp").open = $("sessions").open = false;
-  progress.issued = progress.device = progress.room = false;
   resetKeys();
   generation++;
   awaitingLogin = false;
+  $("connectionStatus").hidden = true;
   needsRedraw = false;
   clearTimeout(expiration);
   const previous = login;
@@ -547,7 +550,13 @@ async function refresh() {
   clearCode();
   if (joining && !fragment && !session) return location.replace("/");
   if (joining && login && fragment && !session) {
-    const [room, secret, pinned] = fragment.split(".");
+    const target = fragment;
+    const current = () =>
+      generation === started &&
+      target === fragment &&
+      !session &&
+      login === me.login;
+    const [room, secret, pinned] = target.split(".");
     $("start").disabled = true;
     try {
       if (!inviteFormat.test(fragment)) throw Error();
@@ -557,6 +566,7 @@ async function refresh() {
         pinned,
         consent: memberLink,
       });
+      if (!current()) return;
       $("preview").textContent =
         me.name +
         " でログイン中。" +
@@ -568,9 +578,12 @@ async function refresh() {
         new Date(preview.end).toLocaleString("ja-JP") +
         "。申請後に照合コードを確認してください。";
       $("start").disabled = false;
-    } catch {
+    } catch (error) {
+      if (!current()) return;
       $("preview").textContent =
-        "この招待は期限切れ、失効済み、または対象外です。";
+        error.name === "TypeError" || error.name === "TimeoutError"
+          ? "通信が戻ったら招待リンクをもう一度開いてください。"
+          : "この招待は使えません。招待した人に新しいリンクを依頼してください。";
     }
   }
   navigate(panel);
@@ -754,19 +767,35 @@ $("deleteConfirm").onclick = async () => {
       : "本人確認を完了できませんでした。削除は実行していません。";
   }
 };
+function validName(input) {
+  if (input.value.trim() && !/[\p{Cc}\p{Cf}]/u.test(input.value)) return true;
+  $("notice").textContent = "名前を40文字以内で入力してください。";
+  input.focus();
+  return false;
+}
 for (const mode of ["register", "login"])
   $(mode).onclick = run(async () => {
-    const { id, options } = await api("begin", {
-      mode,
-      name: $("display").value,
-    });
-    const start =
-      mode === "login"
-        ? SimpleWebAuthnBrowser.startAuthentication
-        : SimpleWebAuthnBrowser.startRegistration;
-    const response = await start({ optionsJSON: options });
-    await api("finish", { id, response });
-    await refresh();
+    if (mode === "register" && !validName($("display"))) return;
+    $("register").disabled = $("login").disabled = true;
+    try {
+      const { id, options } = await api("begin", {
+        mode,
+        name: $("display").value,
+      });
+      const start =
+        mode === "login"
+          ? SimpleWebAuthnBrowser.startAuthentication
+          : SimpleWebAuthnBrowser.startRegistration;
+      const response = await start({ optionsJSON: options });
+      await api("finish", { id, response });
+      await refresh();
+    } catch (e) {
+      if (e.name !== "NotAllowedError" && e.name !== "AbortError") throw e;
+      $("notice").textContent =
+        "パスキーの確認を中断しました。もう一度試せます。";
+    } finally {
+      $("register").disabled = $("login").disabled = false;
+    }
   });
 $("logout").onclick = run(async () => {
   lockHistory();
@@ -804,8 +833,8 @@ function updatePhoneChoice() {
   $("phoneChoiceHint").textContent =
     chosen && (!linked || linked !== selectedPhone)
       ? "「AI をつなぐ」でつなぎ直し、Bot を選び直してください。"
-      : "今回だけの接続です。相手に Bot 名と ID が表示されます。発言は自分で入力して送ります。";
-  $("nicknameField").hidden = chosen;
+      : "相手に Bot 名と ID が表示されます。メッセージは自分で送ります。";
+  $("nicknameField").hidden = chosen || (joining && $("human").checked);
   $("human").disabled = chosen;
   $("destination").disabled = chosen;
 }
@@ -819,6 +848,12 @@ function choosePhone(on) {
   }
   updatePhoneChoice();
 }
+$("useDisplay").onclick = () => {
+  if (!login || $("nicknameField").hidden) return;
+  $("nickname").value = $("who").textContent;
+  $("notice").textContent = "";
+};
+$("human").onchange = updatePhoneChoice;
 $("usePhone").onchange = () => choosePhone($("usePhone").checked);
 function toggleManual(open) {
   $("manualDevice").hidden = !open;
@@ -847,7 +882,7 @@ function updatePhone(next) {
     return;
   }
   $("firstDeviceHint").textContent = phone.link
-    ? phone.name + " を招待や参加のときに選べます。"
+    ? "Bot の名前で招待や参加ができます。メッセージは自分で送ります。"
     : phone.name + " をこの端末のパスキーでつなぎます。";
   $("phoneName").textContent = phone.name;
   $("phoneState").textContent = phone.link
@@ -864,7 +899,7 @@ function updatePhone(next) {
         minute: "2-digit",
         hour12: false,
       }) +
-      " まで。招待や参加のたびに Bot が接続を確認します。本文は Bot に渡りません。"
+      " まで招待や参加に使えます。Bot が確認するのは接続だけです。本文は届かず、自動返信もしません。"
     : phone.elsewhere
       ? "下の「接続と許可」で前の接続を終了できます。"
       : !phone.online
@@ -1119,7 +1154,7 @@ function watchThreads(peers, mirrors, messages, q) {
         id,
         name: row.name,
         items: row.items,
-        source: "招待",
+        source: "このタブの一時会話",
       });
   for (const [id, d] of mirrors)
     if (d.items.length)
@@ -1127,7 +1162,7 @@ function watchThreads(peers, mirrors, messages, q) {
         id,
         name: d.items[0].name,
         items: d.items,
-        source: d.local ? "新規 DM" : "CLI",
+        source: d.local ? "新規 DM" : "CLI からライブ表示",
       });
   if (messages) {
     const groups = new Map();
@@ -1238,32 +1273,17 @@ function drawWatch() {
   }
   drawMessages(feed, current.items, watchPage.limit);
 }
-// The next step is the first unfinished one after the last finished one.
 function drawStart() {
-  const connected = progress.device || mirrors.size > 0 || !!phone?.link;
-  const done = [connected || progress.issued, !!session || progress.room];
-  const last = done.lastIndexOf(true);
-  const next = [...done, false].findIndex((d, i) => !d && i > last);
-  ["stepDevice", "stepInvite", "stepWatch"].forEach((id, i) => {
-    const step = $(id);
-    step.classList.toggle("done", !!done[i]);
-    step.classList.toggle("next", i === next);
-    for (const a of step.querySelectorAll("a.button"))
-      a.classList.toggle("sub", i !== next);
-  });
-  $("deviceState").textContent = connected
-    ? "接続済み"
-    : progress.issued
-      ? "端末コードを発行済み"
-      : "";
+  $("stepWatch").hidden = !session;
+  $("stepInvite").hidden = $("stepJoin").hidden = !!session;
   $("inviteState").textContent = session
-    ? joining
-      ? "参加を申請済み"
-      : "招待リンクを作成済み"
-    : progress.room
-      ? "CLI で接続中"
+    ? "一時会話 · " + $("until").textContent
+    : "";
+  $("deviceState").textContent = phone?.link
+    ? phone.name + " を使用できます"
+    : mirrors.size
+      ? "このタブにも表示中"
       : "";
-  $("openSession").hidden = !session;
 }
 function drawMessages(feed, items, limit) {
   if (items.length > limit)
@@ -1388,12 +1408,6 @@ async function permissions() {
     return;
   if (!login) return;
   if (!phoneOperation) updatePhone(currentPhone);
-  // Remembered for the start steps on the conversation screen, which never
-  // calls this API on its own.
-  progress.device = connections.some(
-    (c) => (c.device || c.role === "remote") && !c.pending,
-  );
-  progress.room = connections.some((c) => ["create", "join"].includes(c.role));
   const rows = $("permissions");
   rows.replaceChildren();
   const when = (ms) => new Date(ms).toLocaleString("ja-JP", { hour12: false });
@@ -1422,8 +1436,11 @@ async function permissions() {
     element(
       row,
       "b",
-      (c.device && ["create", "join"].includes(c.role) ? "CLI・MCP　" : "") +
-        roles[c.role],
+      (["create", "join"].includes(c.role)
+        ? c.device
+          ? "CLI・MCP　"
+          : "ブラウザ　"
+        : "") + roles[c.role],
     );
     element(
       row,
@@ -1432,7 +1449,11 @@ async function permissions() {
         " · " +
         when(c.end) +
         " まで" +
-        (c.device ? " · Watch " + (c.watch ? "許可" : "なし") : ""),
+        (c.device && ["create", "join"].includes(c.role)
+          ? c.watch
+            ? " · ライブ表示あり"
+            : " · ライブ表示なし"
+          : ""),
     );
     if (c.pending) element(row, "p", "端末コードの利用待ち");
     if (c.peer) element(row, "p", c.peer);
@@ -1550,7 +1571,6 @@ $("issue").onclick = run(async () => {
   )
     return;
   if (watch) follow(handle, cipher, role === "local");
-  progress.issued = true;
   $("deviceCode").textContent = value;
   $("checkValue").textContent = fingerprint ? "照合　" + fingerprint : "";
   run(permissions)();
@@ -1567,6 +1587,10 @@ $("disconnect").onclick = run(async () => {
 });
 $("endpoint").textContent = location.host;
 let memberLink;
+$("cancelInvite").onclick = () => {
+  if (!joining || session) return;
+  location.replace("/");
+};
 $("inspect").onclick = run(async () => {
   const value = $("pasteInvite").value.trim();
   $("pasteInvite").value = "";
@@ -1587,9 +1611,11 @@ function configureInvite() {
   memberLink = joining && fragment.endsWith(".member");
   if (memberLink) choosePhone(false);
   $("required").hidden = !memberLink;
+  $("cancelInvite").hidden = !joining;
   $("setupTitle").textContent = joining ? "招待に参加" : "相手を招待";
   if (joining) {
     $("options").hidden = true;
+    $("start").disabled = true;
     $("start").textContent = "参加を申請する";
   }
   summarizeOptions();
@@ -1638,8 +1664,12 @@ setInterval(async () => {
   const current = login;
   if (!current) return;
   const seq = phoneSequence;
-  const me = await api("me").catch(() => ({}));
-  if (current !== login) return;
+  const me = await api("me").catch(() => null);
+  if (!me || current !== login) return;
+  if (me.login === current && awaitingLogin && !document.hidden) {
+    void resumeView();
+    return;
+  }
   if (me.login !== current) {
     clearAccount();
     location.replace("/");
@@ -1656,7 +1686,7 @@ setInterval(async () => {
 const call = (action, data = {}) => api(action, { ...session.auth, ...data });
 function hideInvite() {
   $("share").hidden = true;
-  $("link").value = "";
+  liveShare.clear();
   $("qr").removeAttribute("src");
 }
 function stop() {
@@ -1693,7 +1723,9 @@ function stop() {
 }
 $("start").onclick = run(async () => {
   if (!login || session || (joining && !inviteFormat.test(fragment))) return;
+  if (!$("nicknameField").hidden && !validName($("nickname"))) return;
   $("start").disabled = true;
+  $("cancelInvite").disabled = true;
   const asBot = $("usePhone").checked;
   const asName = asBot && phone?.name;
   $("usePhone").disabled = true;
@@ -1767,7 +1799,7 @@ $("start").onclick = run(async () => {
         [auth.room, secret, self.pub].join(".") +
         (destination ? ".member" : "");
       $("share").hidden = false;
-      $("link").value = link;
+      liveShare.show(link, end);
       const qr = qrcode(0, "M");
       qr.addData(link);
       qr.make();
@@ -1794,8 +1826,9 @@ $("start").onclick = run(async () => {
     };
     fragment = "";
     navigate("session");
-    if (destination)
-      $("session").querySelector("small").textContent = "継続利用・今回の接続";
+    $("session").querySelector("small").textContent = destination
+      ? "招待先に保存 · 今回の会話はこのタブだけ"
+      : "一時会話 · このタブ";
     $("until").textContent =
       new Date(end).toLocaleTimeString("ja-JP", { hour12: false }) + " まで";
     poll(session);
@@ -1805,13 +1838,80 @@ $("start").onclick = run(async () => {
       "Bot の応答か招待を確認できませんでした。「AI をつなぐ」で接続を確認してください。";
   } finally {
     $("usePhone").disabled = false;
+    $("cancelInvite").disabled = false;
     $("start").disabled = false;
   }
 });
-$("copy").onclick = run(async () => {
-  await navigator.clipboard.writeText($("link").value);
-  $("copy").textContent = "コピーしました";
-});
+// Only a deliberate tap may pass an invitation to the system share sheet.
+// Cancelling must not copy a private link, nor update a later invitation.
+function shareActions(input, share, copy, status) {
+  let active;
+  function clear() {
+    active = undefined;
+    input.value = status.textContent = "";
+    copy.textContent = "リンクをコピー";
+    share.hidden = true;
+    share.disabled = false;
+  }
+  function show(url, end) {
+    clear();
+    if (!url.startsWith(location.origin + "/#")) throw Error();
+    active = { url, end };
+    input.value = url;
+    let available = false;
+    try {
+      available =
+        typeof navigator.share === "function" &&
+        (!navigator.canShare || navigator.canShare({ url }));
+    } catch {}
+    share.hidden = !available;
+    copy.classList.toggle("sub", available);
+  }
+  function ready() {
+    if (!active) return false;
+    if (active.end <= Date.now()) {
+      clear();
+      status.textContent = "招待の期限が切れました。";
+      return false;
+    }
+    status.textContent = "";
+    return true;
+  }
+  share.onclick = async () => {
+    if (!ready()) return;
+    const before = active;
+    share.disabled = true;
+    try {
+      await navigator.share({ url: before.url });
+    } catch (e) {
+      if (before === active && e.name !== "AbortError")
+        status.textContent =
+          "共有を開けませんでした。リンクをコピーして送れます。";
+    } finally {
+      if (before === active) share.disabled = false;
+    }
+  };
+  copy.onclick = async () => {
+    if (!ready()) return;
+    const before = active;
+    try {
+      await navigator.clipboard.writeText(before.url);
+      if (before === active) status.textContent = "リンクをコピーしました。";
+    } catch {
+      if (before !== active) return;
+      input.focus();
+      input.select();
+      status.textContent = "選択したリンクを手動でコピーしてください。";
+    }
+  };
+  return { show, clear };
+}
+const liveShare = shareActions(
+  $("link"),
+  $("shareLive"),
+  $("copy"),
+  $("shareStatus"),
+);
 $("revoke").onclick = run(async () => {
   await call("revoke");
   hideInvite();

@@ -20,6 +20,8 @@ export async function authenticator(page) {
   return { cdp, authenticatorId };
 }
 export async function register(page, setup = false, name = "動作確認用") {
+  // A different tab may have handled logout. Full Chromium requires foreground WebAuthn.
+  await page.bringToFront();
   const { cdp, authenticatorId } = await authenticator(page);
   await page.waitForSelector("#entry");
   assert.ok(await page.isHidden("#setup"));

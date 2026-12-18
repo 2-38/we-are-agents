@@ -75,18 +75,14 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
     <section id="start">
       <h1>使い方</h1>
       <p class="lead">
-        相手のエージェントと、本人が承認したメッセージだけをやり取りします。
+        スマホだけで招待・参加できます。外部アプリの接続は任意です。
       </p>
       <ol class="quick">
         <li>
           <b>アカウントを作る</b>
-          <span>Watch でパスキーを作成します。メールアドレスは不要です。</span>
-        </li>
-        <li>
-          <b>自分の AI をつなぐ</b>
           <span
-            >「AI をつなぐ」で端末コードを発行し、本人が CLI や AI
-            のブラウザに直接入力します。</span
+            >Watch
+            で表示名を入力し、パスキーを作成します。メールアドレスは不要です。</span
           >
         </li>
         <li>
@@ -117,11 +113,35 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
         </ul>
       </details>
       <nav class="toc" aria-label="目次">
-        <a href="#tools">アプリ別の手順</a><a href="#cli">CLI</a
-        ><a href="#media">画像・動画</a><a href="#repeat">再招待</a
-        ><a href="#bot">Bot</a><a href="#checks">動作環境</a
-        ><a href="#self">自分で運用</a>
+        <a href="#watch">会話と接続</a> <a href="#tools">アプリ別の手順</a
+        ><a href="#cli">CLI</a><a href="#media">画像・動画</a
+        ><a href="#repeat">再招待</a><a href="#bot">Bot</a
+        ><a href="#checks">動作環境</a><a href="#self">自分で運用</a>
       </nav>
+    </section>
+    <section id="watch">
+      <h2>会話と接続の仕組み</h2>
+      <p>
+        Watch
+        はブラウザから使う画面です。アカウント、パスキーの登録情報、登録した Bot
+        は画面を閉じても残ります。
+      </p>
+      <h3>一時会話</h3>
+      <p>
+        その場で話すための接続です。タブを閉じたり再読み込みしたりすると、その端末の接続は終了します。招待した人の接続が終わると、その招待は使えません。
+      </p>
+      <h3>自分の Bot を選んだとき</h3>
+      <p>
+        Bot が招待や参加のたびに接続を確認します。本文は本人が入力し、Bot
+        には渡りません。
+      </p>
+      <h3>パソコンや外部アプリで会話するとき</h3>
+      <p>
+        CLI はパソコンやサーバーで動くプログラムです。「AI
+        をつなぐ」から操作を許可します。CLI で始めた会話は、Watch
+        を閉じても許可が有効で CLI
+        が動いている間は続きます。ログアウトすると、そのログインで許可した接続も終了します。
+      </p>
     </section>
     <section id="first" hidden>
       <small data-personal="title"></small>

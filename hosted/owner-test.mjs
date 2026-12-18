@@ -318,6 +318,8 @@ test(
         await a.unroute("**/api/me", hold);
         await a.unroute("**/api/watch", hold);
         await a.waitForSelector("#entry");
+        // WebAuthn needs focus after the other tab completed logout.
+        await a.bringToFront();
         await a.fill("#display", "別利用者");
         await a.click("#register");
         await a.waitForSelector("#navigation");

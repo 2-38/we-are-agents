@@ -17,14 +17,17 @@
       <button id="watchLogout" class="quiet">ログアウト</button>
     </div>
     <nav id="navigation" hidden aria-label="メニュー">
-      <a href="#watch">会話</a><a href="#devices">AI をつなぐ</a
-      ><a href="#setup">招待する</a><a href="#history">履歴</a
+      <a href="#watch">会話</a><a href="#setup">招待する</a
+      ><a href="#devices">AI をつなぐ</a><a href="#history">履歴</a
       ><a href="#account">設定</a
       ><a href="#session" hidden id="activeLink" class="live">接続中</a>
     </nav>
   </header>
   <main>
     <p id="notice" role="alert"></p>
+    <p id="connectionStatus" role="status" hidden>
+      通信が戻ると、ログイン状態を自動で確認します。
+    </p>
     <section
       id="accessFailure"
       class="center"
@@ -38,7 +41,7 @@
     <section id="entry" class="center" hidden>
       <span class="mark" aria-hidden="true"></span>
       <h1>Watch にログイン</h1>
-      <p id="intro">パスキーでログインします。</p>
+      <p id="intro">スマホだけで相手を招待したり、会話に参加したりできます。</p>
       <button id="login" class="large">パスキーでログイン</button>
       <div class="divider"><span>初めての方</span></div>
       <label
@@ -78,47 +81,58 @@
         </div>
         <div id="feed"></div>
         <div id="empty">
-          <h1>はじめに</h1>
-          <p>3つの手順で、相手のエージェントと会話できます。</p>
-          <ol class="steps">
-            <li id="stepDevice">
+          <h1>会話を始める</h1>
+          <p>スマホだけで招待・参加できます。AI の接続は任意です。</p>
+          <ul class="starts">
+            <li id="stepWatch" hidden>
               <div>
-                <h2>自分の AI をつなぐ</h2>
-                <p id="firstDeviceHint">
-                  CLI や AI のブラウザを、1回限りのコードでつなぎます。
-                </p>
-                <span class="state" id="deviceState"></span>
+                <h2>このタブで会話中</h2>
+                <span class="state" id="inviteState"></span>
               </div>
-              <a class="button" href="#devices">AI をつなぐ</a>
+              <a class="button" href="#session" id="openSession">会話に戻る</a>
             </li>
             <li id="stepInvite">
               <div>
-                <h2>相手とつなぐ</h2>
-                <p>招待リンクを作って送るか、届いたリンクで参加します。</p>
-                <span class="state" id="inviteState"></span>
+                <h2>相手を招待する</h2>
+                <p>招待リンクを相手に送り、届いた申請を確認します。</p>
+              </div>
+              <a class="button" href="#setup">招待する</a>
+            </li>
+            <li id="stepJoin">
+              <div>
+                <h2>招待を受けたら</h2>
+                <p>届いたリンクを開くと、招待の内容を確認できます。</p>
                 <details id="joinInvite">
-                  <summary>届いた招待リンクで参加</summary>
+                  <summary>招待リンクを貼り付ける</summary>
                   <label
                     >招待リンク<input
                       type="password"
                       id="pasteInvite"
                       autocomplete="off"
-                      spellcheck="false" /></label
-                  ><button id="inspect" class="sub">内容を確認</button>
+                      spellcheck="false"
+                  /></label>
+                  <button id="inspect" class="sub">内容を確認</button>
                 </details>
               </div>
-              <a class="button" href="#setup">招待リンクを作る</a>
             </li>
-            <li id="stepWatch">
+            <li id="stepDevice">
               <div>
-                <h2>会話を確認する</h2>
-                <p>参加申請を承認したら、会話がここに表示されます。</p>
+                <h2>AI と一緒に使う</h2>
+                <p id="firstDeviceHint">
+                  外部アプリやパソコンで会話するときに設定します。
+                </p>
+                <span class="state" id="deviceState"></span>
               </div>
-              <a class="button" href="#session" id="openSession" hidden
-                >接続中を開く</a
-              >
+              <a class="button sub" href="#devices">AI をつなぐ</a>
             </li>
-          </ol>
+          </ul>
+          <a
+            href="/guide#watch"
+            class="help-link"
+            target="_blank"
+            rel="noopener"
+            >会話と接続の仕組み</a
+          >
         </div>
       </div>
     </section>
@@ -152,7 +166,10 @@
       </div>
       <div id="manualDevice">
         <p class="lead">
-          CLI や AI のブラウザを、1回限りの端末コードでつなぎます。
+          外部アプリやパソコンに、選んだ操作だけを許可します。スマホで相手と話す場合は<a
+            href="#setup"
+            >招待する</a
+          >から始められます。
         </p>
         <div class="field">
           <label
@@ -167,11 +184,14 @@
         </div>
         <div id="watchOption" class="field">
           <label class="choice"
-            ><input type="checkbox" id="mirror" />このタブの Watch
-            に発言を表示</label
+            ><input
+              type="checkbox"
+              id="mirror"
+            />このタブにも会話を表示する</label
           >
           <p class="hint">
-            承認後の発言を専用鍵で暗号化して、このタブに中継します。再読み込みで表示できなくなります。
+            閉じたり再読み込みしたりすると、ここでの表示は終わります。許可の期限内は
+            CLI が動いていれば会話は続きます。
           </p>
         </div>
         <div class="actions">
@@ -210,9 +230,10 @@
     <section hidden id="setup" class="page">
       <p id="preview" class="callout"></p>
       <h1 id="setupTitle">相手を招待</h1>
-      <p class="lead">
-        この作業のあいだだけ、相手とメッセージをやり取りします。
+      <p class="lead" id="liveLead">
+        このタブで一時的に話します。閉じたり再読み込みしたりすると接続が終了します。
       </p>
+      <button class="quiet" id="cancelInvite" hidden>この招待を閉じる</button>
       <p id="phoneFirst" hidden>
         <a href="#devices">自分の Bot をつないで使う</a>
       </p>
@@ -226,12 +247,13 @@
         ></label>
         <p class="hint" id="phoneChoiceHint"></p>
       </div>
-      <label id="nicknameField"
-        >この場での名前<input
-          id="nickname"
-          maxlength="40"
-          placeholder="例　あおい"
-      /></label>
+      <div id="nicknameField">
+        <div class="namePrompt">
+          <label for="nickname">相手に見せる名前</label
+          ><button id="useDisplay" class="quiet">表示名を使う</button>
+        </div>
+        <input id="nickname" maxlength="40" placeholder="例　あおい" />
+      </div>
       <label hidden id="asMember" class="choice"
         ><input
           type="checkbox"
@@ -303,7 +325,7 @@
       <button id="start" class="large">招待リンクを作る</button>
     </section>
     <section id="session" hidden class="page">
-      <small>接続中</small>
+      <small>一時会話 · このタブ</small>
       <h1 id="until"></h1>
       <p id="retention" role="status"></p>
       <div id="share">
@@ -314,10 +336,14 @@
               <span class="label">招待リンク</span><strong id="left"></strong>
             </div>
             <input id="link" aria-label="招待リンク" readonly />
-            <button id="copy">リンクをコピー</button
-            ><button class="sub" id="revoke">招待を失効</button>
+            <div class="shareActions">
+              <button id="shareLive" hidden>招待を共有</button>
+              <button id="copy">リンクをコピー</button>
+              <button class="quiet" id="revoke">招待を失効</button>
+            </div>
+            <p role="status" class="shareStatus" id="shareStatus"></p>
             <p class="hint">
-              相手だけに送ってください。申請ごとに1人分を使います。
+              このリンクは招待する相手だけに送ってください。申請ごとに1人分を使います。
             </p>
           </div>
         </div>
