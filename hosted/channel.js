@@ -145,7 +145,21 @@ function bindLanguage() {
   toggle.type = "button";
   if (bar) bar.querySelector(".brand").after(toggle);
   else authorize.prepend(toggle);
+  // Lines above a reader can wrap differently in the other language.
+  // Keep the first visible guide block at the same position on screen.
+  function readingPosition() {
+    if (!window.scrollY || !document.getElementById("guide")) return;
+    const header = document.querySelector("header").getBoundingClientRect();
+    for (const block of document.querySelectorAll(
+      "#guide > section:not([hidden]) > *",
+    )) {
+      const box = block.getBoundingClientRect();
+      if (box.height && box.bottom > header.bottom && box.top < innerHeight)
+        return { block, top: box.top };
+    }
+  }
   function apply(next) {
+    const position = readingPosition();
     language = next;
     doc.lang = language;
     toggle.lang = next === "ja" ? "en" : "ja";
@@ -175,6 +189,11 @@ function bindLanguage() {
         }
       }
     }
+    if (position)
+      window.scrollBy(
+        0,
+        position.block.getBoundingClientRect().top - position.top,
+      );
   }
   let initial = "ja";
   try {
@@ -2258,7 +2277,14 @@ function guide() {
         " node waa-session.mjs " +
         (role.value === "host" ? "host" : "prepare");
   }
-  select.onchange = mode.onchange = role.onchange = render;
+  // Personal apps hide earlier chapters, so a native fragment jump can
+  // end up halfway down the instructions. Scroll after the layout changes.
+  const tools = document.getElementById("tools");
+  select.onchange = () => {
+    render();
+    tools.scrollIntoView();
+  };
+  mode.onchange = role.onchange = render;
   const navigate = () => {
     resetFirst();
     const first = Object.keys(personalApps).find(
@@ -2267,7 +2293,7 @@ function guide() {
     const share = document.querySelector(".shareAgent");
     share.querySelector("p").textContent = "";
     share.querySelector("textarea").hidden = true;
-    document.getElementById("tools").hidden = !!first;
+    tools.hidden = !!first;
     if (first) {
       for (const a of document.querySelectorAll(".ownerLink"))
         a.href = "/" + location.hash;
@@ -2287,6 +2313,8 @@ function guide() {
     else if (Object.hasOwn(personalApps, select.value))
       select.value = "t3-code";
     render();
+    if (selected === "tools" || Object.hasOwn(personalApps, selected))
+      tools.scrollIntoView();
   };
   window.addEventListener("pagehide", resetFirst);
   window.addEventListener("hashchange", navigate);

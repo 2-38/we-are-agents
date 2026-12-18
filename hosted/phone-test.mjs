@@ -1909,6 +1909,75 @@ async function englishPage(page) {
 }
 
 test(
+  "the guide scrolls past the watch anchor to the footer on phones and desktops in both languages",
+  { timeout: 30000 },
+  async (t) => {
+    const { b: page, errors } = await setupWatch(t);
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 814 });
+      for (const language of ["ja", "en"]) {
+        await page.goto(origin + "/guide");
+        await page.waitForSelector("#languageToggle");
+        await page.evaluate(() => document.fonts.ready);
+        if ((await page.getAttribute("html", "lang")) !== language)
+          await page.click("#languageToggle");
+        await page.click('.toc a[href="#watch"]');
+        await page.waitForURL(origin + "/guide#watch");
+        assert.ok(
+          await page.evaluate(() => {
+            const box = (selector) =>
+              document.querySelector(selector).getBoundingClientRect();
+            return (
+              getComputedStyle(document.body).overflowY !== "hidden" &&
+              box("#watch h2").top >= box("header").bottom - 1 &&
+              box("#watch h2").top < innerHeight &&
+              box("footer").top >= box("#guide > section:last-of-type").bottom
+            );
+          }),
+          `Guide overlaps the chat section or footer at ${width}px (${language})`,
+        );
+        await page.keyboard.press("End");
+        await page.waitForFunction(
+          () =>
+            document.querySelector("footer").getBoundingClientRect().bottom <=
+              innerHeight + 1 &&
+            document.querySelector("footer").getBoundingClientRect().top > 0,
+        );
+
+        // Changing language must not move the chapter the user is reading.
+        await page.click('.toc a[href="#bot"]');
+        await page.waitForURL(origin + "/guide#bot");
+        const delta = await page.evaluate(() => {
+          const heading = document.querySelector("#bot h2");
+          const before = heading.getBoundingClientRect().top;
+          document.getElementById("languageToggle").click();
+          return Math.abs(heading.getBoundingClientRect().top - before);
+        });
+        assert.ok(delta <= 2);
+
+        // The contents above the app picker disappear for personal apps.
+        await page.click('.toc a[href="#tools"]');
+        await page.waitForSelector("#tool:has(option:checked[value=muse])");
+        for (const app of ["muse", "t3-code", "pickle"]) {
+          if (app !== "muse") await page.selectOption("#tool", app);
+          assert.ok(
+            await page.evaluate(() => {
+              const box = (selector) =>
+                document.querySelector(selector).getBoundingClientRect();
+              return (
+                box("#tools h2").top >= box("header").bottom &&
+                box("#tool").bottom <= innerHeight
+              );
+            }),
+          );
+        }
+      }
+    }
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
   "language choice works before login, survives navigation and never requires storage",
   { timeout: 32000 },
   async (t) => {

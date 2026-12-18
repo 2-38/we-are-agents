@@ -1440,23 +1440,24 @@ article .handoff div {
   margin-top: 20px;
 }
 
-/* 会話 (Watch) — app shell fills the window */
-body:has(#watch:not([hidden])) {
+/* Only the chat view fills the window. The guide also uses #watch as a
+   permanent link to its section on conversations. */
+body:has(.chat-view:not([hidden])) {
   height: 100dvh;
   overflow: hidden;
 }
-main:has(> #watch:not([hidden])) {
+main:has(> .chat-view:not([hidden])) {
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-#watch {
+.chat-view {
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
 }
-#watch aside {
+.chat-view aside {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1466,21 +1467,21 @@ main:has(> #watch:not([hidden])) {
   border-right: 1px solid var(--gray-a-400);
   background: var(--bg-100);
 }
-#watch.populated aside:has(#cloudIndex:not([hidden])) {
+.chat-view.populated aside:has(#cloudIndex:not([hidden])) {
   overflow-y: auto;
 }
-#watch aside #cloudIndex {
+.chat-view aside #cloudIndex {
   flex: none;
   margin-bottom: 8px;
 }
-#watch aside #cloudIndex h2 {
+.chat-view aside #cloudIndex h2 {
   margin-bottom: 6px;
 }
-#watch aside #cloudIndex:not([hidden]) ~ #threads {
+.chat-view aside #cloudIndex:not([hidden]) ~ #threads {
   flex: 1 0 auto;
   overflow: visible;
 }
-#watch aside .cloudRow {
+.chat-view aside .cloudRow {
   padding: 10px 12px;
 }
 #filter {
@@ -1488,7 +1489,7 @@ main:has(> #watch:not([hidden])) {
   margin: 0;
   font-size: 13px;
 }
-#watch aside h2 {
+.chat-view aside h2 {
   margin: 8px 6px 0;
   font-size: 13px;
   line-height: 16px;
@@ -1546,10 +1547,10 @@ main:has(> #watch:not([hidden])) {
   font-size: 13px;
   color: var(--gray-900);
 }
-#watch:not(.populated) {
+.chat-view:not(.populated) {
   grid-template-columns: minmax(0, 1fr);
 }
-#watch:not(.populated) aside {
+.chat-view:not(.populated) aside {
   display: none;
 }
 #reading {
@@ -2199,23 +2200,23 @@ main:has(> #watch:not([hidden])) {
     margin-top: 12px;
   }
   /* Conversations: one pane at a time */
-  #watch {
+  .chat-view {
     display: block;
     overflow: auto;
   }
-  #watch aside {
+  .chat-view aside {
     height: 100%;
     border-right: 0;
   }
-  #watch.populated.reading aside,
-  #watch.populated:not(.reading) #reading {
+  .chat-view.populated.reading aside,
+  .chat-view.populated:not(.reading) #reading {
     display: none;
   }
-  #watch.populated #reading {
+  .chat-view.populated #reading {
     height: 100%;
   }
-  body:has(#watch.reading:not([hidden])) > header,
-  body:has(#watch.reading:not([hidden])) > footer {
+  body:has(.chat-view.reading:not([hidden])) > header,
+  body:has(.chat-view.reading:not([hidden])) > footer {
     display: none;
   }
   #backList {
@@ -2234,7 +2235,7 @@ main:has(> #watch:not([hidden])) {
     min-height: 38px;
     padding: 4px 8px;
   }
-  #watch.populated #threads button {
+  .chat-view.populated #threads button {
     padding: 10px;
     font-size: 15px;
   }
