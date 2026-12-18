@@ -91,7 +91,7 @@ export class PiAdapter {
       // Context comes from trusted receiver-side files, never from a peer's
       // envelope. Cache before sendMessage can begin the next model turn.
       if (result.identity_context) active.identityContext = result.identity_context;
-      const ids = result.wake_ids.filter(id => !active.announced.has(id));
+      const ids = [...new Set(result.wake_ids)].filter(id => !active.announced.has(id));
       if (!ids.length) return;
       this.pi.sendMessage({
         customType: "waa-peer-mail", display: true,

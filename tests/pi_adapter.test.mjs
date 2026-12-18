@@ -147,3 +147,13 @@ test("trusted local owner policy reaches each turn and is cleared on session rep
   assert.match(replacement.systemPrompt, /human's decision and permission boundaries/);
   handlers.get("session_shutdown")();
 });
+
+test("a poll announces each new ID once in first-seen order without acknowledging", async () => {
+  const f = fixture();
+  f.wake(["a", "b", "a"]);
+  await f.adapter.poll();
+  f.wake(["b", "c", "c"]);
+  await f.adapter.poll();
+  assert.deepEqual(f.messages.map(([message]) => message.details.messageIds), [["a", "b"], ["c"]]);
+  assert.deepEqual(f.calls.map(([op]) => op), ["poll", "poll"]);
+});
