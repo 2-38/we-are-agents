@@ -5,6 +5,8 @@ import { spawn } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
+  copyFileSync,
+  existsSync,
   rmSync,
   writeFileSync,
   readdirSync,
@@ -504,6 +506,52 @@ test(
     assert.equal(modelInputs.length, 0);
   },
 );
+
+// Optional cold start using the two pinned files from an offline model
+// cache. No model download and no real accounts or agent configuration.
+// WAA_TEST_MODEL_DIR=/path/to/cache node --test companion-test.mjs
+if (process.env.WAA_TEST_MODEL_DIR) {
+  test(
+    "long home paths keep the runtime off the shared socket volume",
+    {
+      timeout: 100000,
+    },
+    async (t) => {
+      const { launch, page, home } = await fixture(t);
+      const p = await page(375);
+      const privateHome = home + "/" + "private-home-".repeat(9);
+      const cache = privateHome + "/.waa-companions/runtime";
+      mkdirSync(cache, { recursive: true, mode: 0o700 });
+      const target =
+        process.platform === "darwin"
+          ? "macos-arm64"
+          : "ubuntu-" + process.arch;
+      for (const name of [
+        "llama-b13468-" + target + ".tar.gz",
+        "qwen2.5-1.5b-q4_k_m.gguf",
+      ]) {
+        copyFileSync(
+          process.env.WAA_TEST_MODEL_DIR + "/" + name,
+          cache + "/" + name,
+        );
+      }
+      const task = await launch("Local", {
+        HOME: privateHome,
+        TMPDIR: home,
+        WAA_AI_ENGINE: "ondevice",
+      });
+      await enrolled(p, task, "Private");
+      await p.waitForSelector("#personalState:text-is('接続中')", {
+        timeout: 70000,
+      });
+      const run = readdirSync(cache).filter((name) => name.startsWith("run-"));
+      assert.equal(run.length, 1);
+      assert.ok(existsSync(cache + "/" + run[0] + "/llama-server"));
+      await stop(task.child);
+      assert.ok(!existsSync(cache + "/" + run[0]));
+    },
+  );
+}
 
 test("durable grants, bounded turn leases, pending cancellation, stale work and closing a parent", async (t) => {
   const path = mkdtempSync(tmpdir() + "/waa-test-grants-");

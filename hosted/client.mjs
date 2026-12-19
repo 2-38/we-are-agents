@@ -2226,20 +2226,26 @@ async function onDevice(dir, signal) {
     1117320736,
     deadline,
   );
-  // Prefer the private cache: shared temporary filesystems may be
-  // non-executable or quota limited. Keep the Unix socket path short.
-  const base = [cache, tmpdir(), "/tmp"].find(
-    (path) => isAbsolute(path) && Buffer.byteLength(path) < 72,
-  );
-  const tmp = mkdtempSync(base + "/waa-chat-"),
-    socket = tmp + "/model.sock";
+  // Keep binaries and scratch data on the same private volume as the
+  // verified download, including for long home paths. Only the socket may
+  // need a shorter directory on a shared, quota-limited filesystem.
+  const tmp = mkdtempSync(cache + "/run-");
   const env = { HOME: tmp, PATH: "/usr/bin:/bin", TMPDIR: tmp };
-  let child;
+  let child, shortDir;
   const close = () => {
     child?.kill();
+    if (shortDir) rmSync(shortDir, { recursive: true, force: true });
     rmSync(tmp, { recursive: true, force: true });
   };
   try {
+    let socket = tmp + "/m.sock";
+    if (Buffer.byteLength(socket) > 100) {
+      const base = [tmpdir(), "/tmp"].find(
+        (path) => isAbsolute(path) && Buffer.byteLength(path) < 80,
+      );
+      shortDir = mkdtempSync(base + "/waa-");
+      socket = shortDir + "/m.sock";
+    }
     execFileSync(
       "/usr/bin/tar",
       ["-xzf", archive, "--strip-components=1", "-C", tmp],
