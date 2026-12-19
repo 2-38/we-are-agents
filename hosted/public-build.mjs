@@ -52,6 +52,22 @@ export function publicFiles(origin) {
       fragment +
       "</html>",
   });
+  // Published in the signed file manifest. Keep the existing Poppy draft
+  // skill separate. It never opts a caller into background registration.
+  for (const [id, path, type] of [
+    ["registrationSkill", "/SKILL.md", "text/markdown"],
+    ["agentIndex", "/llms.txt", "text/plain"],
+  ]) {
+    const text = guide
+      .split('<template id="' + id + '">')[1]
+      .split("</template>")[0];
+    assets.set(path, {
+      type,
+      body: text
+        .replaceAll("@@ORIGIN@@", origin)
+        .replaceAll("@@DIGEST@@", digest(cli)),
+    });
+  }
   // A single static skill for all visitors. No session header, token or account lookup.
   const tasks = "/poppy/tasks.json";
   const skill = "/poppy/waa-reply-draft/SKILL.md";

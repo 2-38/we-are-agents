@@ -26,7 +26,7 @@ import {
   sign,
 } from "node:crypto";
 import { chromium } from "playwright";
-import { register, authenticator } from "./account-test.mjs";
+import { otherMethods, register, authenticator } from "./account-test.mjs";
 import { identity, ticketHash } from "./channel.js";
 import {
   invitation,
@@ -311,6 +311,7 @@ async function setupWatch(t, allowOffers = false) {
   }
   await a.goto(origin + "/#devices");
   const auth = await register(a);
+  await otherMethods(a);
   await a.waitForSelector("#phonePanel");
   const me = await ok(a, "me"),
     login = me.login,
@@ -366,6 +367,7 @@ test(
     assert.ok(!("phone" in (await ok(b, "permissions"))));
     assert.ok(await b.isHidden("#phonePanel"));
     assert.ok(await b.isHidden("#manualDevice"));
+    await otherMethods(b);
     await b.waitForSelector("#assistantStart:enabled");
     await b.click("#phoneMore");
     assert.ok(await b.isVisible("#manualDevice"));
@@ -488,6 +490,7 @@ test(
       credential: credentials[0],
     });
     await second.click("#login");
+    await otherMethods(second);
     await second.waitForSelector("#phonePanel");
     const next = await ok(second, "me");
     // Carry back the virtual authenticator's new counter, as a single
@@ -569,6 +572,7 @@ test(
     assert.ok(!(await ok(a, "permissions")).connections.length);
     assert.equal((await ok(a, "bots")).length, 1);
     await a.goto(origin + "/#devices");
+    await otherMethods(a);
     await a.click("#phoneConnect");
     await a.waitForSelector("#phoneControls");
     const renewed = (await ok(a, "me")).phone;
@@ -1302,6 +1306,8 @@ test("an offline receipt survives restart and request expiry but never changes a
       key: (x) => x,
       name: (x) => x,
       limit: () => {},
+      origin,
+      audit: () => {},
       registered: (owner, bot) => enabled && owner === id && bot === "paired",
       decisionKey: () =>
         enabled ? { origin, owner: config.owner, verifier } : undefined,
@@ -1382,6 +1388,28 @@ test("an offline receipt survives restart and request expiry but never changes a
   assert.ok(
     read(id, a).approved && read("b", b).approved && !read("d", d).approved,
   );
+  // Approved Bot introductions are available to the owner directly in
+  // Connect AI. Showing them neither materializes keys nor authorizes an AI.
+  sql("insert into agent_devices values(?,?,?,?,?,?,?)").run(
+    word(),
+    id,
+    word(),
+    word(),
+    "local AI",
+    "local",
+    ms,
+  );
+  const contacts = () => store.agents.overview({ owner: id }).peers;
+  assert.deepEqual(
+    contacts()
+      .map((p) => p.id)
+      .sort(),
+    [a.id, b.id, c.id].sort(),
+  );
+  assert.ok(
+    contacts().every((p) => p.preparing && p.approved && !p.mine && !p.child),
+  );
+  assert.equal(store.agents.overview({ owner: "d" }).peers.length, 0);
   const key = { id: a.id, peer: a.pub, pub: word() };
   const receive = { keys: [key], retain: true };
   assert.throws(() =>
@@ -1408,7 +1436,17 @@ test("an offline receipt survives restart and request expiry but never changes a
   assert.ok(read(id, a).approved && read("a", a).approved);
   assert.throws(() => read(id, b));
   assert.throws(() => read(id, d));
+  assert.deepEqual(
+    contacts().map((p) => p.id),
+    [a.id],
+  );
   assert.equal(run(id, "receive", receive).ready[0].mode, 1);
+  assert.ok(
+    contacts().length === 1 &&
+      contacts()[0].id === a.id &&
+      !contacts()[0].preparing &&
+      !contacts()[0].mine,
+  );
   assert.equal(sql("select count(*) n from chat_decisions").get().n, 0);
   start();
   store.expire();
@@ -1420,6 +1458,7 @@ test("an offline receipt survives restart and request expiry but never changes a
 async function startAssistant(p, native = false) {
   await p.goto(origin + "/#devices");
   const auth = await register(p);
+  await otherMethods(p);
   await p.waitForSelector("#assistantStart:enabled");
   for (const item of [
     "#phonePanel",
@@ -1606,6 +1645,7 @@ test(
       credential: credentials[0],
     });
     await second.click("#login");
+    await otherMethods(second);
     await second.waitForSelector("#assistantStart:enabled");
     const elsewhere = await ok(second, "me");
     assert.ok(!elsewhere.phone && elsewhere.login !== login);
@@ -1666,6 +1706,7 @@ test(
     await deny(b, "finish", { login, id: challenge, response });
     assert.equal((await ok(b, "bots")).length, 0);
     await b.goto(origin + "/#devices");
+    await otherMethods(b);
     await b.waitForSelector("#assistantStart:enabled");
     assert.deepEqual(errors, []);
   },
@@ -1716,6 +1757,7 @@ test(
     assert.ok(!!key.d && !readFileSync(path, "utf8").includes(id));
     await advance(37000);
     await b.goto(origin + "/#devices");
+    await otherMethods(b);
     await b.waitForSelector("#resumeAI:enabled");
     await b.evaluate(() => {
       Object.defineProperty(navigator, "share", {
@@ -1769,6 +1811,7 @@ test(
       times: 1,
     });
     await nav(b, "devices");
+    await otherMethods(b);
     await b.waitForSelector("#assistantRetry");
     assert.ok(await b.isHidden("#assistantStart"));
     await b.click("#assistantRetry");
@@ -1837,6 +1880,7 @@ test(
     await anon.goto("about:blank");
     await advance(650000);
     await b.goto(origin + "/#devices");
+    await otherMethods(b);
     await b.waitForSelector("#resumeAI");
     assert.ok(await b.isHidden("#phoneConnect"));
     assert.ok(await b.isHidden("#assistantPanel"));

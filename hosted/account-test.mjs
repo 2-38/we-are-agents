@@ -31,6 +31,13 @@ export async function register(page, setup = false, name = "動作確認用") {
   if (setup) await page.click('nav a[href="#setup"]');
   return { cdp, authenticatorId };
 }
+export async function otherMethods(page) {
+  await page.waitForSelector("#showOtherMethods");
+  if (await page.isHidden("#otherMethods"))
+    await page.click("#showOtherMethods");
+  await page.waitForSelector("#otherMethods");
+}
+
 export async function issue(page, role, watch = false) {
   const origin = new URL(page.url()).origin;
   const r = await page.request.post(origin + "/api/device", {

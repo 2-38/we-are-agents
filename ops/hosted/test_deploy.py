@@ -227,6 +227,21 @@ class Deployment(unittest.TestCase):
             served["/fonts/Geist-Variable.woff2"] = b"modified"
             with self.assertRaises(ValueError):
                 audit.check_web(self.old, True)
+            guide = self.old / "guide.html"
+            original = guide.read_bytes()
+            guide.write_bytes(original + b'<template id="registrationSkill">@@ORIGIN@@ @@DIGEST@@</template>')
+            with self.assertRaises(ValueError):
+                audit.expected_assets(self.old, self.origin)
+            guide.write_bytes(guide.read_bytes() + b'<template id="agentIndex">@@ORIGIN@@/SKILL.md</template>')
+            served = responses("WeAreAgents", 19)
+            self.assertEqual(served["/llms.txt"], (self.origin + "/SKILL.md").encode())
+            self.assertEqual(served["/SKILL.md"], self.origin.encode() + b" " +
+                             p.digest(served["/waa-session.mjs"]).encode())
+            audit.check_web(self.old, True)
+            served["/SKILL.md"] = b"modified"
+            with self.assertRaises(ValueError):
+                audit.check_web(self.old, True)
+            guide.write_bytes(original)
             fonts.rename(self.home / "removed")
             served = old
             audit.check_web(self.old, True)

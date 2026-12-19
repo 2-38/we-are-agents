@@ -44,11 +44,24 @@ def probe(data, end=None, body=BODY, main=COMMIT, expected=ARCHIVE):
 class Delivery(unittest.TestCase):
     def test_generations(self):
         for paths, n in [(check.OLD, 10), (check.INTERMEDIATE, 12), (check.POPPY, 14),
-                         (check.CURRENT, 17)]:
+                         (check.FONTS, 17), (check.CURRENT, 19)]:
             result, code, count = probe(manifest(paths))
             self.assertEqual((result["status"], count), ("consistent", n * 2 + 2))
-            self.assertEqual(code, int(n != 17))
+            self.assertEqual(code, int(n != 19))
             self.assertFalse(result["signature_verified"])
+
+    def test_registration_assets(self):
+        self.assertEqual(set(check.CURRENT) - set(check.FONTS), {"/SKILL.md", "/llms.txt"})
+        for path in ("/SKILL.md", "/llms.txt"):
+            self.assertEqual(probe(manifest(check.FONTS + (path,)))[0]["status"],
+                             "invalid_manifest")
+            data = manifest()
+            data["files"][path] = "a" * 64
+            result, code, _ = probe(data)
+            self.assertEqual((result["generation"], result["status"], code),
+                             ("current", "mismatch", 2))
+            for report in result["profiles"].values():
+                self.assertEqual(report["issues"], {path: "sha256_mismatch"})
 
     def test_independent_comparisons(self):
         result, code, _ = probe(manifest(), main="c" * 40)
