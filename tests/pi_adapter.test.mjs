@@ -157,3 +157,26 @@ test("a poll announces each new ID once in first-seen order without acknowledgin
   assert.deepEqual(f.messages.map(([message]) => message.details.messageIds), [["a", "b"], ["c"]]);
   assert.deepEqual(f.calls.map(([op]) => op), ["poll", "poll"]);
 });
+
+test("overlapping polls share one outstanding read and recover after rejection", async () => {
+  const f = fixture();
+  const read = f.bridge.call;
+  let rejectRead;
+  let reads = 0;
+  f.bridge.call = () => {
+    reads++;
+    return new Promise((_, reject) => { rejectRead = reject; });
+  };
+  const pending = f.adapter.poll();
+  await f.adapter.poll();
+  assert.equal(reads, 1);
+  rejectRead(new Error("temporary outage"));
+  await assert.rejects(pending, /temporary outage/);
+  assert.equal(f.messages.length, 0);
+
+  f.bridge.call = read;
+  f.wake(["retry"]);
+  await f.adapter.poll();
+  assert.deepEqual(f.messages[0][0].details.messageIds, ["retry"]);
+  assert.deepEqual(f.calls.map(([op]) => op), ["poll"]);
+});
