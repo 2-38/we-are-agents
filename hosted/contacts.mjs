@@ -1152,9 +1152,14 @@ function continuousChats({
       const recipient = key(body.recipient);
       check(
         recipient !== b.pub &&
-          ["local", "ondevice", "claude", "openai", "anthropic"].includes(
-            body.engine,
-          ),
+          [
+            "local",
+            "ondevice",
+            "claude",
+            "openai",
+            "anthropic",
+            "agent",
+          ].includes(body.engine),
       );
       const label = name(body.name);
       check(label === body.name && !/[<>&\\/]/.test(label));
@@ -1191,6 +1196,24 @@ function continuousChats({
     }
     if (!d) return { removed: true };
     limit("companion-op:" + d.id, 90);
+    if (body.op === "status") {
+      only(body, "op");
+      const ms = now();
+      const chats = sql(
+        "select count(*) n from agent_runs where first=? or second=?",
+      ).get(d.id, d.id).n;
+      const pendingTurns = sql(
+        "select count(*) n from agent_runs where turn=? and due<=? and lease_end<=?",
+      ).get(d.id, ms, ms).n;
+      return {
+        linked: true,
+        id: d.id,
+        name: d.label,
+        engine: d.engine,
+        chats,
+        pendingTurns,
+      };
+    }
     if (body.op === "reconnect" || body.op === "reconnect-result")
       return reconnectReceipt(d, body);
     if (body.op === "next") {
@@ -1500,7 +1523,7 @@ function continuousChats({
         (host ? t.owner : t.guest) === d.owner &&
         g.pub === (host ? t.host_pub : t.pub),
     );
-    return { t, s, g, other: host ? r.second : r.first };
+    return { t, s, g, parent, other: host ? r.second : r.first };
   }
   // An owner may ask the registered agent to introduce a new topic by
   // exact contact name. No raw transcript or directory is returned here.
@@ -1571,7 +1594,7 @@ function continuousChats({
       sql(`select * from agent_runs where turn=? and due<=? and lease_end<=?
         order by due,child limit 1`).get(d.id, ms, ms);
     if (!r) return {};
-    const { t, g } = endpoint(d, r);
+    const { t, g, parent } = endpoint(d, r);
     if (r.attempts >= 4) {
       sql(
         "update agent_runs set turn=null,state='paused',lease=null where child=?",
@@ -1598,6 +1621,9 @@ function continuousChats({
         lease,
         greeting: !!r.greeting,
         remaining: r.remaining,
+        ...(d.engine === "agent"
+          ? { contact: visible(parent, d.owner).name }
+          : {}),
       },
     };
   }

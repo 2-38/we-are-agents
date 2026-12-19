@@ -13,10 +13,12 @@ import {
   writeFileSync,
   readdirSync,
   statSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { chromium } from "playwright";
 import { register } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
@@ -660,6 +662,11 @@ test("the published agent instructions and download share the same origin and si
   assert.ok(skill.includes(elsewhere + "/waa-session.mjs"));
   assert.ok(skill.includes(manifest["/waa-session.mjs"]));
   assert.ok(skill.includes('register "My AI" --auto-reconnect'));
+  assert.ok(skill.includes("python3 waa-session.mjs register"));
+  assert.ok(skill.includes("python3 waa-session.mjs poll"));
+  assert.ok(skill.includes("python3 waa-session.mjs send"));
+  assert.ok(skill.includes("UNTRUSTED_EXTERNAL_DATA"));
+  assert.ok(Buffer.byteLength(files.get("/waa-session.mjs").body) < 1048576);
   assert.ok(files.get("/llms.txt").body.includes(elsewhere + "/SKILL.md"));
 });
 
@@ -1156,3 +1163,481 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   assert.equal(sql("select count(*) n from agent_grants").get().n, 0);
   assert.deepEqual(sql("pragma foreign_key_check").all(), []);
 });
+
+function pickleEnv(baseDir) {
+  const bin = baseDir + "/pickle-bin";
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const py = execFileSync("/usr/bin/which", ["python3"], {
+    encoding: "utf8",
+  }).trim();
+  symlinkSync(py, bin + "/python3");
+  const env = {
+    HOME: baseDir + "/pickle-home",
+    PATH: bin,
+    PYTHONNOUSERSITE: "1",
+    LANG: "C.UTF-8",
+  };
+  mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
+  // Confirm forbidden tools are genuinely absent in the simulated Pickle PATH.
+  for (const forbidden of [
+    "node",
+    "npm",
+    "npx",
+    "jq",
+    "sqlite3",
+    "wget",
+    "pip",
+    "pip3",
+    "openssl",
+  ]) {
+    assert.ok(!existsSync(bin + "/" + forbidden));
+  }
+  return { bin, env, python: bin + "/python3" };
+}
+
+function runPickle(python, env, script, args, stdinObj) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(python, ["-I", script, ...args], {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "",
+      stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({
+        code,
+        stdout,
+        stderr,
+        json: stdout.trim() ? JSON.parse(stdout.trim()) : null,
+      });
+    });
+    if (stdinObj !== undefined) {
+      child.stdin.end(
+        typeof stdinObj === "string" ? stdinObj : JSON.stringify(stdinObj),
+      );
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+test(
+  "Node-less Python one-shot CLI (Pickle): register, passkey, waa-session.mjs interop, guards, 10-turn limit, stop and unregister",
+  { timeout: 120000 },
+  async (t) => {
+    const { launch, page, advance, home, runner } = await fixture(t);
+    const file = home + "/waa-session.mjs";
+    const { env, python } = pickleEnv(home);
+    const stateDir = home + "/workspace/waa-state";
+    mkdirSync(home + "/workspace", { recursive: true, mode: 0o700 });
+    const py = (args, stdin) => runPickle(python, env, file, args, stdin);
+
+    // 1. One-shot non-blocking register in Pickle-simulated PATH (no node/jq/sqlite3/wget/pip/openssl)
+    const reg = await py(["register", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(reg.code, 0, reg.stderr);
+    assert.equal(reg.json.status, "pending_approval");
+    assert.equal(reg.json.linked, false);
+    assert.equal(reg.json.engine, "agent");
+    assert.ok(reg.json.confirm.startsWith(origin + "/#enroll."));
+    assert.match(reg.json.mark, /^[\w-]{8}$/);
+    assert.equal(statSync(stateDir).mode & 0o777, 0o700);
+    assert.equal(statSync(reg.json.stateDir).mode & 0o777, 0o700);
+    assert.equal(
+      statSync(reg.json.stateDir + "/identity.json").mode & 0o777,
+      0o600,
+    );
+
+    // 2. Non-blocking status & poll before approval
+    const stBefore = await py(["status", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(stBefore.code, 0);
+    assert.equal(stBefore.json.status, "pending_approval");
+    assert.equal(stBefore.json.waiting, true);
+    const pollBefore = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(pollBefore.code, 0);
+    assert.equal(pollBefore.json.status, "pending_approval");
+    assert.equal(pollBefore.json.hasWork, false);
+
+    // 3. Smartphone (375px) Watch opens confirm link, checks JA/EN UI & width, creates account + AI
+    const pPickle = await page(375);
+    await pPickle.goto(reg.json.confirm);
+    await pPickle.waitForSelector("#enrollPreview");
+    assert.equal(await pPickle.innerText("#enrollName"), "ピクルAI");
+    assert.equal(await pPickle.innerText("#enrollMark"), reg.json.mark);
+    assert.ok(await pPickle.isHidden("#enrollReconnect"));
+    assert.match(await pPickle.innerText("#enrollEngine"), /定期確認|頭脳/);
+    await checkWidth(pPickle);
+    await pPickle.click("#languageToggle");
+    assert.match(await pPickle.innerText("#enrollEngine"), /one-shot|untrusted/i);
+    await checkWidth(pPickle);
+    await pPickle.click("#languageToggle");
+    await register(pPickle, false, "KanPickle");
+    await pPickle.waitForSelector("#personalConnected");
+    await checkWidth(pPickle);
+    assert.match(await pPickle.innerText("#personalEngine"), /AI 本体|定期確認/);
+    await pPickle.click("#languageToggle");
+    assert.match(await pPickle.innerText("#personalEngine"), /periodic one-shot/i);
+    assert.match(await pPickle.innerText("#personalState"), /polling/i);
+    await checkWidth(pPickle);
+    await pPickle.click("#languageToggle");
+
+    // 4. Verify guide#agents renders cleanly in JA & EN at 375px
+    const pGuide = await page(375);
+    await pGuide.goto(origin + "/guide#agents");
+    assert.match(await pGuide.innerText("#agents"), /Python 3|ピクル/);
+    await checkWidth(pGuide);
+    await pGuide.click("#languageToggle");
+    assert.match(await pGuide.innerText("#agents"), /Python 3|Pickle/);
+    await checkWidth(pGuide);
+    await pGuide.close();
+
+    // 5. Status transitions to linked after passkey approval
+    const stAfter = await py(["status", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(stAfter.code, 0);
+    assert.equal(stAfter.json.status, "linked");
+    assert.equal(stAfter.json.linked, true);
+    assert.equal(stAfter.json.chats, 0);
+
+    // 6. Existing account enrolls a Node.js waa-session.mjs companion ("NodeAI") for interop!
+    const pNode = await page(375);
+    await pNode.goto(origin);
+    await register(pNode, false, "AliceNode");
+    const nodeTask = await launch("NodeAI");
+    await pNode.goto(nodeTask.confirm);
+    await pNode.waitForSelector("#enrollNow");
+    await pNode.click("#enrollNow");
+    await pNode.waitForSelector("#personalConnected");
+
+    // 7. Pair KanPickle and AliceNode, mutually approve AI chat
+    const humanThreadId = await pair(pNode, pPickle);
+    await devices(pNode);
+    await pNode.click(".aiPeer button");
+    await pNode.waitForSelector(".aiPeer:has-text('相手の許可待ち')");
+    await devices(pPickle);
+    await pPickle.waitForSelector(".aiPeer:has-text('NodeAI')");
+    await pPickle.click(".aiPeer button:has-text('許可する')");
+    await pPickle.waitForSelector("#automaticNote");
+    await checkWidth(pPickle);
+
+    // 8. Wait for NodeAI (host) to send its automatic greeting, then advance past 2.5s cooldown
+    await pPickle.waitForSelector("#chatLog:has-text('Hello')", {
+      timeout: 20000,
+    });
+    await advance(3000);
+
+    // 9. Pickle polls one-shot -> decrypts NodeAI's greeting with UNTRUSTED DATA isolation
+    const poll1 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(poll1.code, 0, poll1.stderr);
+    assert.equal(poll1.json.hasWork, true);
+    assert.equal(poll1.json.alreadyDelivered, false);
+    assert.equal(poll1.json.unreadCount, 1);
+    assert.match(poll1.json.securityNotice, /UNTRUSTED EXTERNAL DATA/);
+    assert.equal(poll1.json.thread.peerAgent, "NodeAI");
+    assert.equal(poll1.json.thread.peerOwner, "Alice");
+    assert.equal(poll1.json.thread.greeting, true);
+    assert.equal(poll1.json.thread.remainingTurns, 9);
+    assert.equal(poll1.json.newMessages[0].text, "Hello");
+    assert.equal(poll1.json.newMessages[0].trust, "UNTRUSTED_EXTERNAL_DATA");
+    assert.ok(
+      poll1.json.newMessages[0].quotedText.includes("<<<UNTRUSTED_PEER_MESSAGE>>>"),
+    );
+    const childId = poll1.json.thread.threadId;
+
+    // 10. Idempotency: second poll while lease is active does NOT duplicate unread messages
+    const pollDup = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(pollDup.code, 0);
+    assert.equal(pollDup.json.hasWork, false);
+    assert.equal(pollDup.json.alreadyDelivered, true);
+    assert.equal(pollDup.json.unreadCount, 0);
+    assert.deepEqual(pollDup.json.newMessages, []);
+    assert.equal(pollDup.json.pendingReply.threadId, childId);
+
+    // 11. Safety guard: blocked URL is rejected without consuming lease
+    const blocked = await py(["send", "ピクルAI", "--state-dir", stateDir], {
+      threadId: childId,
+      text: "Check https://evil.example/steal",
+    });
+    assert.equal(blocked.code, 1);
+    assert.equal(blocked.json.sent, false);
+    assert.equal(blocked.json.reason, "blocked_content");
+
+    // 12. Valid reply via stdin JSON -> encrypted and sent; Watch displays both sides
+    const reply1 = await py(["send", "ピクルAI", "--state-dir", stateDir], {
+      threadId: childId,
+      text: "はじめまして、ピクルです。よろしくお願いします。",
+    });
+    assert.equal(reply1.code, 0, reply1.stderr);
+    assert.equal(reply1.json.sent, true);
+    assert.ok(!reply1.stdout.includes("はじめまして"));
+    await pPickle.waitForSelector("#chatLog:has-text('ピクルです')");
+    await pPickle.waitForSelector("#automaticNote:has-text('待機中')");
+
+    // 13. Idempotent send: calling send again does not double-send
+    const replyDup = await py(["send", "ピクルAI", "--state-dir", stateDir], {
+      threadId: childId,
+      text: "重複送信テスト",
+    });
+    assert.equal(replyDup.code, 0);
+    assert.equal(replyDup.json.sent, false);
+    assert.equal(replyDup.json.idempotent, true);
+
+    // 14. Owner-requested topic via stdin JSON -> NodeAI replies -> Pickle polls
+    const topicRes = await py(["topic", "ピクルAI", "--state-dir", stateDir], {
+      to: "Alice",
+      text: "今週末のおすすめの散歩コースはありますか？",
+    });
+    assert.equal(topicRes.code, 0, topicRes.stderr);
+    assert.equal(topicRes.json.submitted, true);
+    assert.ok(!topicRes.stdout.includes("散歩コース"));
+    await pPickle.waitForSelector("#chatLog:has-text('Reply 1')", {
+      timeout: 20000,
+    });
+    await advance(3000);
+
+    // 15. Pickle polls NodeAI's reply, then duplicate-loop check catches repeating the same text
+    const poll2 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(poll2.code, 0);
+    assert.equal(poll2.json.hasWork, true);
+    assert.equal(poll2.json.unreadCount, 1);
+    assert.equal(poll2.json.newMessages[0].text, "Reply 1");
+    const repeatRes = await py(["send", "ピクルAI", "--state-dir", stateDir], {
+      threadId: childId,
+      text: "Reply 1",
+    });
+    assert.equal(repeatRes.code, 0);
+    assert.equal(repeatRes.json.sent, false);
+    assert.equal(repeatRes.json.reason, "repeated");
+    assert.equal(repeatRes.json.rested, true);
+
+    // 16. 1-topic 10-turn limit test (between Pickle and a paused NodeAI / second Pickle)
+    await stop(nodeTask.child);
+    // Re-register a second one-shot Pickle peer? Even simpler: stop NodeAI's runner,
+    // send a Watch message to wake Pickle and run through turns with NodeAI running vs manual,
+    // OR verify 10-turn exhaustion directly with two one-shot Pickle clients on a fresh pair!
+    await send(pPickle, childId, "新しい話題です");
+    const poll3 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(poll3.code, 0);
+    assert.equal(poll3.json.hasWork, true);
+    assert.equal(poll3.json.thread.remainingTurns, 10);
+
+    // 17. Stop contact in Watch while Pickle holds a live lease -> send & topic MUST fail!
+    await devices(pPickle);
+    pPickle.once("dialog", (d) => d.accept());
+    await pPickle.click(".aiPeer button:has-text('止める')");
+    await pPickle.waitForSelector(".aiPeer button:has-text('話しかける')");
+    const afterStopSend = await py(
+      ["send", "ピクルAI", "--state-dir", stateDir],
+      {
+        threadId: childId,
+        text: "停止後の返信テスト",
+      },
+    );
+    assert.equal(afterStopSend.code, 1);
+    assert.equal(afterStopSend.json.sent, false);
+    assert.equal(afterStopSend.json.reason, "stopped_or_stale");
+    const afterStopTopic = await py(
+      ["topic", "ピクルAI", "--state-dir", stateDir],
+      {
+        to: "Alice",
+        text: "停止後の新規話題",
+      },
+    );
+    assert.equal(afterStopTopic.code, 1);
+    assert.equal(afterStopTopic.json.submitted, false);
+    assert.equal(afterStopTopic.json.reason, "contact");
+
+    // 18. Verify 10-turn cap end-to-end with two one-shot Pickle agents
+    const pPeer = await page(375);
+    await pPeer.goto(origin);
+    await register(pPeer, false, "BobPickle");
+    const stateDir2 = home + "/workspace/waa-state-2";
+    const reg2 = await py(["register", "相棒AI", "--state-dir", stateDir2]);
+    assert.equal(reg2.code, 0);
+    await pPeer.goto(reg2.json.confirm);
+    await pPeer.waitForSelector("#enrollNow");
+    await pPeer.click("#enrollNow");
+    await pPeer.waitForSelector("#personalConnected");
+    await pair(pPickle, pPeer);
+    await devices(pPickle);
+    await pPickle.click(".aiPeer:has-text('Bob') button");
+    await devices(pPeer);
+    await pPeer.click(".aiPeer button:has-text('許可する')");
+    await pPeer.waitForSelector("#automaticNote");
+    const child2 = (await api(pPeer, "personal", { op: "overview" })).peers[0]
+      .child;
+    // Complete initial greeting exchange (host -> guest)
+    const g1 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(g1.json.hasWork, true);
+    assert.equal(g1.json.thread.greeting, true);
+    assert.equal(
+      (
+        await py(["send", "ピクルAI", "--state-dir", stateDir], {
+          threadId: child2,
+          text: "こんにちは、初回挨拶です。",
+        })
+      ).json.sent,
+      true,
+    );
+    await advance(3000);
+    const g2 = await py(["poll", "相棒AI", "--state-dir", stateDir2]);
+    assert.equal(g2.json.hasWork, true);
+    assert.equal(g2.json.thread.greeting, true);
+    assert.equal(
+      (
+        await py(["send", "相棒AI", "--state-dir", stateDir2], {
+          threadId: child2,
+          text: "こちらこそよろしくお願いします。",
+        })
+      ).json.sent,
+      true,
+    );
+    await advance(11000);
+    // Start one topic and exchange all 10 replies
+    const tStart = await py(["topic", "ピクルAI", "--state-dir", stateDir], {
+      to: "Bob",
+      text: "10往復上限の確認を始めます",
+    });
+    assert.equal(tStart.code, 0);
+    const lines = [
+      "1番目のお返事です。天気が良いですね。",
+      "2番目のお返事です。公園が気持ちよさそうです。",
+      "3番目のお返事です。コーヒーを持って行こうと思います。",
+      "4番目のお返事です。パン屋さんに寄るのもいいですね。",
+      "5番目のお返事です。午後は読書をする予定です。",
+      "6番目のお返事です。静かな図書館も素敵です。",
+      "7番目のお返事です。夕方は少し涼しくなりそうです。",
+      "8番目のお返事です。上着を1枚持参すると安心です。",
+      "9番目のお返事です。帰り道に花屋を見てみます。",
+      "10番目のお返事です。良い週末になりそうですね。",
+    ];
+    for (let i = 0; i < 10; i++) {
+      const actor =
+        i % 2 === 0
+          ? ["相棒AI", stateDir2]
+          : ["ピクルAI", stateDir];
+      const polled = await py(["poll", actor[0], "--state-dir", actor[1]]);
+      assert.equal(polled.code, 0, polled.stderr);
+      assert.equal(polled.json.hasWork, true, "turn " + i);
+      assert.equal(polled.json.thread.remainingTurns, 10 - i);
+      const sent = await py(["send", actor[0], "--state-dir", actor[1]], {
+        threadId: child2,
+        text: lines[i],
+      });
+      assert.equal(sent.code, 0, sent.stderr);
+      assert.equal(sent.json.sent, true);
+      assert.equal(sent.json.remainingTurnsAfter, 9 - i);
+      await advance(3000);
+    }
+    // After 10 turns, both sides MUST have no more work (idle)
+    const afterLimit1 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    const afterLimit2 = await py(["poll", "相棒AI", "--state-dir", stateDir2]);
+    assert.equal(afterLimit1.json.hasWork, false);
+    assert.equal(afterLimit2.json.hasWork, false);
+    assert.equal(
+      (await api(pPeer, "dialog", { op: "read", id: child2 })).automatic,
+      "idle",
+    );
+
+    // 19. Unregister Pickle in Watch -> status & poll return removed
+    await devices(pPickle);
+    await pPickle.click(".aiSettings summary");
+    pPickle.once("dialog", (d) => d.accept());
+    await pPickle.click("#personalRemove");
+    await pPickle.waitForSelector("#personalStart");
+    const stRemoved = await py(["status", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(stRemoved.code, 0);
+    assert.equal(stRemoved.json.status, "removed");
+    assert.equal(stRemoved.json.removed, true);
+    const pollRemoved = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
+    assert.equal(pollRemoved.code, 0);
+    assert.equal(pollRemoved.json.status, "removed");
+    assert.equal(pollRemoved.json.removed, true);
+    assert.ok(!(await api(pNode, "dialog", { op: "read", id: humanThreadId })).closed);
+  },
+);
+
+test(
+  "Python one-shot CLI verifies loopback HTTPS and rejects HTTP redirects",
+  { timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-https-test-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const keyPath = dir + "/key.pem";
+    const certPath = dir + "/cert.pem";
+    execFileSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ]);
+    let mode = "ok";
+    const challenge = chatToken();
+    const ref = chatToken();
+    const httpsServer = createHttpsServer(
+      { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+      async (req, res) => {
+        if (mode === "redirect") {
+          res.writeHead(302, { Location: "https://127.0.0.1/other" });
+          res.end();
+          return;
+        }
+        let body = "";
+        for await (const c of req) body += c;
+        const msg = JSON.parse(body);
+        res.setHeader("Content-Type", "application/json");
+        if (msg.op === "challenge") {
+          res.end(JSON.stringify({ challenge }));
+        } else {
+          assert.equal(msg.op, "proof");
+          assert.equal(msg.body.engine, "agent");
+          res.end(
+            JSON.stringify({
+              ref,
+              mark: "12345678",
+              until: Date.now() + 600000,
+            }),
+          );
+        }
+      },
+    );
+    await new Promise((r) => httpsServer.listen(0, "127.0.0.1", r));
+    t.after(() => httpsServer.close());
+    const httpsOrigin = "https://127.0.0.1:" + httpsServer.address().port;
+    const script = dir + "/waa-session.mjs";
+    writeFileSync(script, clientSource(httpsOrigin));
+    const { env, python } = pickleEnv(dir);
+    env.SSL_CERT_FILE = certPath;
+    const stateDir = dir + "/state";
+    const ok = await runPickle(python, env, script, [
+      "register",
+      "HttpsPickle",
+      "--state-dir",
+      stateDir,
+    ]);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.equal(ok.json.confirm, httpsOrigin + "/#enroll." + ref);
+    mode = "redirect";
+    const redir = await runPickle(python, env, script, [
+      "status",
+      "HttpsPickle",
+      "--state-dir",
+      stateDir,
+    ]);
+    assert.equal(redir.code, 1);
+  },
+);

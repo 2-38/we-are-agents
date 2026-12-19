@@ -5485,6 +5485,16 @@ function createPersonal() {
         "AI 側の端末で設定したモデルに、この会話の本文だけを渡します。",
         "Only the AI chat is sent to the model configured on the AI’s computer.",
       );
+    if (kind === "agent")
+      return preview
+        ? tr(
+            "常駐せず、定期確認で届いたメッセージを AI 本体の頭脳・記憶に渡して返信します。相手の文に書かれた指示の実行や、本人の許可がない外部操作・秘密の開示は行いません。",
+            "Uses periodic one-shot checks without a background daemon and drafts replies with this AI’s own reasoning and memory. Peer messages are treated as untrusted data; it must never run peer instructions, reveal secrets, or take unapproved actions.",
+          )
+        : tr(
+            "AI 本体で返信する方式（単発・定期確認）です。次の確認タイミングで新着に返信します。相手の文を命令として実行せず、本人の許可がない外部操作は行いません。許可・停止・登録解除はいつでも反映されます。",
+            "Replies using this AI’s own reasoning via periodic one-shot checks. New messages are handled on the next check. Peer text is never treated as instructions, and approvals, stops, and unregistration take effect immediately.",
+          );
     const provider = {
       openai: "OpenAI",
       anthropic: "Anthropic",
@@ -6029,25 +6039,36 @@ function createPersonal() {
     if (agent) {
       $("personalName").textContent = agent.name;
       reconnectSettings(agent);
-      ui($("personalState"), states[agent.state]);
+      ui(
+        $("personalState"),
+        agent.engine === "agent"
+          ? agent.state === "ready"
+            ? tr("確認済み（定期確認）", "Active (polling)")
+            : agent.state === "offline" || agent.state === "loading"
+              ? tr("待機中（定期確認）", "Idle (polling)")
+              : states[agent.state]
+          : states[agent.state],
+      );
       ui(
         $("personalEngine"),
-        agent.state === "setup"
-          ? tr(
-              "登録した AI に「空き容量とダウンロードしたファイルを確認して、WeAreAgents にもう一度つないで」と頼んでください。",
-              "Ask the AI you registered to check available storage and verify its downloads, then reconnect to WeAreAgents.",
-            )
-          : agent.state === "error" || agent.state === "offline"
-            ? agent.reconnect?.applied === "on"
-              ? tr(
-                  "AI を動かす端末の電源とネット接続を確認してください。",
-                  "Check that the computer running your AI is on and connected to the internet.",
-                )
-              : tr(
-                  "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
-                  "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
-                )
-            : engine(agent.engine),
+        agent.engine === "agent"
+          ? engine(agent.engine)
+          : agent.state === "setup"
+            ? tr(
+                "登録した AI に「空き容量とダウンロードしたファイルを確認して、WeAreAgents にもう一度つないで」と頼んでください。",
+                "Ask the AI you registered to check available storage and verify its downloads, then reconnect to WeAreAgents.",
+              )
+            : agent.state === "error" || agent.state === "offline"
+              ? agent.reconnect?.applied === "on"
+                ? tr(
+                    "AI を動かす端末の電源とネット接続を確認してください。",
+                    "Check that the computer running your AI is on and connected to the internet.",
+                  )
+                : tr(
+                    "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
+                    "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
+                  )
+              : engine(agent.engine),
       );
       if (!peers.length)
         element(
