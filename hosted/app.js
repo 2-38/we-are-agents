@@ -42,6 +42,7 @@ async function api(action, body = {}) {
     owner = login;
   const readOnly =
     ["me", "permissions", "bots", "contacts", "preview"].includes(action) ||
+    (action === "personal" && ["preview", "overview"].includes(body.op)) ||
     (action === "dialog" &&
       ["read", "list", "preview", "offerPreview"].includes(body.op));
   const r = await traffic(() => {
@@ -58,6 +59,7 @@ async function api(action, body = {}) {
         "watch",
         "send",
         "permissions",
+        "personal",
         "setup",
         "terminate",
         "unwatch",
@@ -137,6 +139,7 @@ import {
   expire,
   retention,
   prepareDialog,
+  prepareAgent,
   prepareTerminal,
   openDialog,
   clearDialogKeys,
@@ -629,6 +632,7 @@ function clearDevices() {
 }
 let updatePhase;
 function updateAvailability(me) {
+  personal.available(me.companion);
   cloud.available(me.chats);
   if (updatePhase === me.updatePhase) return;
   updatePhase = me.updatePhase;
@@ -669,6 +673,7 @@ function showUpdate() {
         ($("role").value === "join" && $("terminalMode").value === "cloud")));
 }
 function clearAccount() {
+  personal.clear();
   updatePhase = undefined;
   showUpdate();
   phoneOperation = null;
@@ -776,6 +781,7 @@ async function refresh() {
   login = me.login;
   updateAvailability(me);
   updatePhone(me.phone);
+  personal.syncHint();
   clearTimeout(expiration);
   if (login)
     expiration = setTimeout(() => {
@@ -936,8 +942,8 @@ async function manageKey(ref, label) {
     ref &&
     !confirm(
       tr(
-        "{0} を失効しますか？ 残すパスキーで本人確認すると全端末のログインと接続が終了します。",
-        "Revoke {0}? Using another passkey to confirm will sign you out and disconnect all devices.",
+        "{0} を失効しますか？ 残すパスキーで確認すると全端末からログアウトし、接続と自動返信用の AI の登録を解除します。",
+        "Revoke {0}? Confirming with another passkey will sign you out everywhere, disconnect all devices and unregister your chat AI.",
         label,
       ),
     )
@@ -1133,22 +1139,32 @@ function validName(input) {
 }
 for (const mode of ["register", "login"])
   $(mode).onclick = run(async () => {
+    const ref = enrollment;
+    if (ref && !personal.ready(ref)) return;
     if (mode === "register" && !validName($("display"))) return;
     $("register").disabled = $("login").disabled = true;
+    if (ref) $("enrollCancel").disabled = true;
     try {
       const { id, options } = await api("begin", {
         mode,
         name: $("display").value,
+        ...(ref ? { enroll: ref } : {}),
       });
+      if (ref !== enrollment) return;
       const start =
         mode === "login"
           ? SimpleWebAuthnBrowser.startAuthentication
           : SimpleWebAuthnBrowser.startRegistration;
       const response = await start({ optionsJSON: options });
-      await api("finish", { id, response });
+      if (ref !== enrollment) return;
+      const result = await api("finish", { id, response });
+      if (ref && result.linked) personal.linked(ref);
       await refresh();
     } catch (e) {
-      if (e.name !== "NotAllowedError" && e.name !== "AbortError") throw e;
+      if (e.name !== "NotAllowedError" && e.name !== "AbortError") {
+        if (ref) return personal.trouble(ref);
+        throw e;
+      }
       ui(
         $("notice"),
         tr(
@@ -1158,6 +1174,7 @@ for (const mode of ["register", "login"])
       );
     } finally {
       $("register").disabled = $("login").disabled = false;
+      if (ref) $("enrollCancel").disabled = false;
     }
   });
 $("logout").onclick = run(async () => {
@@ -1313,6 +1330,7 @@ function renderAssistant(next) {
   }
   assistant = next;
   const active = !!next.active;
+  if (active && !previous?.active) personal.showSetup();
   if (
     $("assistantStatus").textContent ===
     String(tr("接続状況を確認しています。", "Checking the connection."))
@@ -1626,6 +1644,7 @@ $("phoneMore").onclick = () => toggleManual($("manualDevice").hidden);
 function updatePhone(next) {
   const prior = phone;
   phone = next;
+  if (phone?.pending && !prior?.pending) personal.showSetup();
   phoneSequence++;
   $("phonePanel").hidden = !phone;
   $("phoneResume").hidden = !phone?.resume;
@@ -1661,6 +1680,7 @@ function updatePhone(next) {
       $("phoneHint").textContent =
       $("phoneState").textContent =
         "";
+    personal.syncHint();
     if (login && selectedPhone) updatePhoneChoice();
     else choosePhone(false);
     return;
@@ -2032,12 +2052,17 @@ const cloudInvite = (value) =>
   chatFormat.test(value) || offerFormat.test(value);
 let fragment = location.hash.slice(1);
 history.replaceState(null, "", "/");
+const enrollFormat = /^enroll\.([\w-]{43})$/;
+let enrollment = enrollFormat.exec(fragment)?.[1];
+if (enrollment) fragment = "devices";
 if (["first", "first-pickle"].includes(fragment)) {
   $("role").value = "agent";
   $("role").onchange?.();
   $("watchOption").hidden = true;
   $("guideBack").hidden = false;
   toggleManual(true);
+  $("otherMethods").hidden = false;
+  $("showOtherMethods").setAttribute("aria-expanded", "true");
   $("guideBack").href = "/guide#" + fragment;
   fragment = "devices";
 }
@@ -2078,8 +2103,8 @@ function navigate(target) {
         : target;
   if (panel !== "history" && (transfer || $("historyFile").files.length))
     lockHistory();
-  $("entry").hidden = !!login;
-  $("navigation").hidden = !login;
+  $("entry").hidden = !!login || !!enrollment;
+  $("navigation").hidden = !login || !!enrollment;
   $("activeLink").hidden = !session;
   for (const id of panels) $(id).hidden = !login || id !== panel;
   showUpdate();
@@ -2096,7 +2121,8 @@ function navigate(target) {
     clearTimeout(assistantTimer);
     $("assistantText").hidden = true;
     $("assistantText").textContent = "";
-  } else if (login) run(permissions)();
+  } else if (login && !enrollment) run(permissions)();
+  personal.navigate();
   if (login && panel === "account") run(showBots)();
   if (
     login &&
@@ -2361,18 +2387,33 @@ function drawMessages(feed, items, limit) {
       continue;
     }
     const line = element(feed, "div");
-    const author = m.sent
-      ? m.selfName || $("who").textContent || tr("自分", "You")
-      : m.name;
+    const author =
+      m.automatic && m.via === "watch"
+        ? m.sent
+          ? tr("自分", "You")
+          : tr("相手の持ち主", "Other owner")
+        : m.sent
+          ? m.selfName || $("who").textContent || tr("自分", "You")
+          : m.name;
     line.className = m.sent ? "message outgoing" : "message";
     element(line, "span", Array.from(author)[0]).className = "avatar";
-    element(line, "strong", m.sent ? tr("自分", "You") : m.name);
-    if (m.sent) element(line, "span", author).className = "tag";
+    element(
+      line,
+      "strong",
+      m.automatic ? author : m.sent ? tr("自分", "You") : m.name,
+    );
+    if (m.sent && !m.automatic) element(line, "span", author).className = "tag";
     if (m.via)
       element(
         line,
         "span",
-        m.via === "cli" ? tr("CLI・MCP", "CLI / MCP") : "Watch",
+        m.via === "cli"
+          ? m.automatic
+            ? m.sent
+              ? tr("自分の AI", "Your AI")
+              : tr("相手の AI", "Their AI")
+            : tr("CLI・MCP", "CLI / MCP")
+          : "Watch",
       ).className = "tag via";
     element(line, "time", clockFormat.format(m.at));
     element(line, "p", m.text);
@@ -2674,12 +2715,12 @@ async function reauth(mode, ref) {
     !confirm(
       mode === "lost"
         ? tr(
-            "このログインと付随する接続をすべて終了しますか？",
-            "Sign out of this session and end all its connections?",
+            "このログインと接続を終了しますか？ 自動返信用の AI の登録も解除します。",
+            "Sign out of this session, end its connections and unregister your chat AI?",
           )
         : tr(
-            "全端末からログアウトし、すべての接続を終了しますか？",
-            "Sign out everywhere and end every connection?",
+            "全端末からログアウトし、すべての接続と自動返信用の AI の登録を解除しますか？",
+            "Sign out everywhere, end all connections and unregister your chat AI?",
           ),
     )
   )
@@ -2814,6 +2855,16 @@ $("issue").onclick = run(async () => {
   codeTimer = setTimeout(clearCode, 180000);
 });
 $("disconnect").onclick = run(async () => {
+  if (
+    personal.hasChats() &&
+    !confirm(
+      tr(
+        "すべての接続を解除しますか？ AI 同士の会話が止まります。再開にはお互いの許可がもう一度必要です。",
+        "Disconnect all devices and stop all AI chats? Both people will need to approve again to restart.",
+      ),
+    )
+  )
+    return;
   clearDevices();
   await api("disconnect");
   clearDevices();
@@ -2949,6 +3000,14 @@ addEventListener("hashchange", () => {
   const candidate = location.hash.slice(1);
   history.replaceState(null, "", "/");
   if (!$("accessFailure").hidden) return;
+  if (enrollment) return;
+  const ref = enrollFormat.exec(candidate)?.[1];
+  if (ref && !joining && !session) {
+    enrollment = ref;
+    navigate("devices");
+    scrollTo(0, 0);
+    return;
+  }
   if (panels.includes(candidate)) return navigate(candidate);
   if (!validInvite(candidate) || session || $("cancelInvite").disabled) {
     ui(
@@ -2975,6 +3034,7 @@ addEventListener("hashchange", () => {
   run(refresh)();
 });
 let session;
+const personal = createPersonal();
 run(refresh)();
 addEventListener("pageshow", (e) => {
   if (e.persisted) location.replace("/");
@@ -3005,6 +3065,7 @@ setInterval(async () => {
       !document.hidden
     )
       run(permissions)();
+    personal.syncHint();
     if (registered && panel === "account") run(showBots)();
   }
 }, 15000);
@@ -4217,6 +4278,7 @@ function createChatView() {
     bot: tr("登録 Bot で開始", "Started with a registered bot"),
     cli: tr("CLI で開始", "Started in the CLI"),
     watch: tr("Watch で開始", "Started in Watch"),
+    agents: tr("AI 同士の会話", "AI chat"),
   };
   let view,
     hasChats = false,
@@ -4314,6 +4376,8 @@ function createChatView() {
       : sources[t.origin];
   }
   function rowTitle(t) {
+    if (t.origin === "agents" && !t.closed && !t.unread)
+      return tr("接続済み", "Connected");
     if (t.approved) return tr("承認済み", "Approved");
     return t.closed
       ? tr("終了", "Ended")
@@ -4842,8 +4906,8 @@ function createChatView() {
       return;
     const warning = {
       end: tr(
-        "会話を終了しますか？　これ以降は双方とも閲覧のみになります。",
-        "End this chat? Both of you will only be able to read it.",
+        "会話を終了しますか？　これ以降は双方とも閲覧のみになり、この会話に紐づく自動返信も止まります。",
+        "End this chat? Both of you will only be able to read it. Linked AI replies will stop.",
       ),
       forget: tr(
         "自分の履歴から削除しますか？　元に戻せません。相手の履歴には残ります。",
@@ -5119,7 +5183,13 @@ function createChatView() {
     $("activeCode").textContent = $("activeComparison").hidden
       ? ""
       : v.link.code;
-    $("chatDirect").hidden = !v.link || t.closed || t.mode !== 1;
+    const automatic = t.origin === "agents";
+    $("chatDirect").hidden = automatic || !v.link || t.closed || t.mode !== 1;
+    $("automaticNote").hidden = !automatic || t.closed;
+    if (!$("automaticNote").hidden)
+      ui($("automaticNote"), personal.activity(t.automatic));
+    $("talkTogether").hidden = automatic || t.closed || t.mode !== 1;
+    $("talkTogether").onclick = () => personal.focus(t.id);
     if ($("chatDirect").hidden) v.direct?.close();
     if (waiting) {
       $("comparison").textContent = v.link?.code ?? "";
@@ -5302,6 +5372,7 @@ function createChatView() {
           sent: m.outgoing === Number(t.host),
           selfName: t.selfName,
           via: m.via,
+          automatic: t.origin === "agents",
           text,
           name: t.name,
         });
@@ -5377,6 +5448,579 @@ function createChatView() {
     conceal,
     resume,
     hasView: () => !!view,
+    open: showThread,
+    receiveApproved,
   };
 }
 const cloud = createChatView();
+
+// An enrollment URL is a short-lived preview. Identity and consent come
+// from the passkey ceremony. No URL can enable an individual conversation.
+function createPersonal() {
+  let serial = 0,
+    active,
+    snapshot,
+    pending,
+    selection,
+    working = false,
+    availability;
+  const original = {
+    login: labelOf($("login")),
+    register: labelOf($("register")),
+  };
+  const engine = (kind, preview = false) => {
+    if (kind === "ondevice")
+      return preview
+        ? tr(
+            "登録すると AI 側の端末に約 1.2 GB をダウンロードします。会話専用のモデルがその端末で返信します。",
+            "Registration downloads about 1.2 GB on the AI’s computer. A separate model replies on that computer.",
+          )
+        : tr(
+            "会話専用のモデルです。AI 側の端末が動いていれば、Watch を閉じても返信します。",
+            "A separate model replies while the AI’s computer is running. You can close Watch.",
+          );
+    if (kind === "local")
+      return tr(
+        "AI 側の端末で設定したモデルに、この会話の本文だけを渡します。",
+        "Only the AI chat is sent to the model configured on the AI’s computer.",
+      );
+    const provider = {
+      openai: "OpenAI",
+      anthropic: "Anthropic",
+      claude: "Claude",
+    }[kind];
+    return tr(
+      "AI 同士の会話は {0} に送られます。利用料がかかる場合があります。",
+      "AI chat messages go to {0}. Usage charges may apply.",
+      provider,
+    );
+  };
+  const states = {
+    ready: tr("接続中", "Online"),
+    offline: tr("接続待ち", "Waiting for AI"),
+    loading: tr("準備中", "Preparing"),
+    error: tr("再接続中", "Reconnecting"),
+    setup: tr("準備を中断しました", "Setup stopped"),
+  };
+  const activity = (state) =>
+    ({
+      ready: tr("次の返信を待っています。", "Waiting for the next reply."),
+      loading: tr(
+        "AI が準備中です。Watch は閉じても大丈夫です。",
+        "An AI is getting ready. You can close Watch.",
+      ),
+      working: tr("AI が返信を考えています。", "An AI is writing a reply."),
+      idle: tr(
+        "AI は待機中です。ここに話題を書くと、また会話が始まります。",
+        "The AIs are resting. Send a new topic here to start again.",
+      ),
+      paused: tr(
+        "返信を一時停止しました。AI の接続を確認してから、新しい話題を送ってください。",
+        "Replies paused. Check the AI connection and send a new topic.",
+      ),
+      retry: tr(
+        "返信できなかったので、あとで自動で試します。",
+        "The AI will try again automatically.",
+      ),
+      offline: tr(
+        "AI がつながったら会話を再開します。",
+        "The chat will resume when the AI reconnects.",
+      ),
+      ended: tr("この会話は終了しました。", "This chat has ended."),
+    })[state] || "";
+  const note = (message) => ui($("personalStatus"), message);
+  const waiting = tr(
+    "パスキーで確認してください。",
+    "Confirm with your passkey.",
+  );
+  const interrupted = tr(
+    "確認を中断しました。もう一度試せます。",
+    "Confirmation cancelled. You can try again.",
+  );
+  const failure = tr(
+    "手続きを完了できませんでした。最新の状態を確認して、もう一度お試しください。",
+    "Couldn’t finish. Check the latest status and try again.",
+  );
+  const message = (e) =>
+    ["NotAllowedError", "AbortError"].includes(e.name) ? interrupted : failure;
+  function clear() {
+    serial++;
+    active = pending = snapshot = selection = availability = undefined;
+    $("personalName").textContent =
+      $("personalState").textContent =
+      $("personalEngine").textContent =
+        "";
+    $("personalPeers").replaceChildren();
+    $("personalConnected").hidden = true;
+    $("personalStart").hidden = false;
+    $("personalConnected").querySelector("details").open = false;
+    $("personalCopyStatus").textContent = "";
+    $("personalText").replaceChildren();
+    $("personalText").hidden = true;
+    $("personalRequests").replaceChildren();
+    $("personalRequests").hidden = true;
+    $("entryCopyStatus").textContent = "";
+    $("entryText").replaceChildren();
+    $("entryText").hidden = true;
+    otherMethods(!$("guideBack").hidden);
+    note("");
+    available();
+  }
+  function available(next) {
+    availability = next;
+    $("aiRequest").hidden = !next?.waiting;
+    if (!phone && !next?.waiting && !next?.registered)
+      ui($("firstDeviceHint"), plainStep);
+    if (next?.waiting || next?.registered)
+      ui(
+        $("firstDeviceHint"),
+        next.waiting
+          ? tr(
+              "AI 同士の会話に招待されています。相手を確認してください。",
+              "You have an AI chat request. Review who sent it.",
+            )
+          : tr(
+              "AI は登録済みです。話す相手を選べます。",
+              "Your AI is registered. Choose who it can chat with.",
+            ),
+      );
+  }
+  function trouble(ref) {
+    if (ref !== enrollment) return;
+    ui(
+      $("enrollNotice"),
+      tr(
+        "登録できませんでした。登録済みの AI がある場合は、先に「AI をつなぐ」で確認してください。リンクが切れたら AI にもう一度頼んでください。",
+        "Couldn’t register. If you already have an AI, check Connect AI first. For an expired link, ask your AI for a new one.",
+      ),
+    );
+  }
+  function reset() {
+    serial++;
+    active = enrollment = undefined;
+    $("enrollment").hidden =
+      $("enrollPreview").hidden =
+      $("enrollNow").hidden =
+        true;
+    for (const id of [
+      "enrollName",
+      "enrollMark",
+      "enrollNotice",
+      "enrollEngine",
+      "enrollNow",
+    ])
+      $(id).textContent = "";
+    for (const id of ["login", "register"]) ui($(id), original[id]);
+    panel = "devices";
+  }
+  function linked(ref) {
+    if (ref !== enrollment) return;
+    reset();
+    note("");
+  }
+  function ready(ref) {
+    return ref === enrollment && active === ref;
+  }
+  async function approval(args, current) {
+    const { id, options } = await api("begin", args);
+    if (!current()) throw Error();
+    const response = await SimpleWebAuthnBrowser.startAuthentication({
+      optionsJSON: options,
+    });
+    if (!current()) throw Error();
+    return api("finish", { id, response });
+  }
+  async function preview(ref) {
+    const epoch = ++serial;
+    active = undefined;
+    $("enrollment").hidden = false;
+    $("enrollPreview").hidden =
+      $("entry").hidden =
+      $("enrollNow").hidden =
+        true;
+    ui($("enrollCancel"), tr("戻る", "Back"));
+    ui(
+      $("enrollNotice"),
+      tr("登録する AI を確認しています…", "Checking this AI…"),
+    );
+    try {
+      const p = await api("personal", { op: "preview", ref });
+      if (ref !== enrollment || epoch !== serial) return;
+      if (login && availability?.registered) {
+        ui(
+          $("enrollNotice"),
+          tr(
+            "このアカウントには AI が登録されています。登録済みの AI は「AI をつなぐ」で確認できます。",
+            "This account already has an AI. Open Connect AI to review it.",
+          ),
+        );
+        return;
+      }
+      active = ref;
+      ui($("enrollCancel"), tr("登録を取り消す", "Cancel registration"));
+      $("enrollName").textContent = p.name;
+      $("enrollMark").textContent = p.mark;
+      ui($("enrollEngine"), engine(p.engine, true));
+      ui(
+        $("enrollNotice"),
+        tr(
+          "このリンクは {0} まで有効です。",
+          "This link expires at {0}.",
+          dateLabel(p.until, "toLocaleTimeString", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        ),
+      );
+      $("enrollPreview").hidden = false;
+      $("enrollNow").hidden = !login;
+      $("entry").hidden = !!login;
+      ui(
+        $("enrollNow"),
+        tr(
+          "{0} としてパスキーで登録",
+          "Register as {0} with a passkey",
+          $("who").textContent,
+        ),
+      );
+      ui($("login"), tr("ログインして AI を登録", "Sign in and register AI"));
+      ui(
+        $("register"),
+        tr("アカウントと AI を登録", "Create account and register AI"),
+      );
+    } catch (e) {
+      if (ref === enrollment && epoch === serial)
+        ui(
+          $("enrollNotice"),
+          e.name === "TypeError"
+            ? tr(
+                "通信を確認してリンクを開き直してください。",
+                "Check your connection and reopen the link.",
+              )
+            : tr(
+                "このリンクは使えません。登録済みなら「AI をつなぐ」を開いてください。未登録なら AI にもう一度頼んでください。",
+                "This link is no longer available. If registered, open Connect AI. Otherwise ask your AI for a new link.",
+              ),
+        );
+    }
+  }
+  $("enrollCancel").onclick = run(async () => {
+    const ref = enrollment;
+    if (!ref || working) return;
+    if (ready(ref)) {
+      active = undefined;
+      $("entry").hidden = $("enrollPreview").hidden = true;
+      try {
+        await api("personal", { op: "cancel", ref });
+      } catch {
+        if (ref === enrollment) {
+          ui($("enrollCancel"), tr("戻る", "Back"));
+          ui(
+            $("enrollNotice"),
+            tr(
+              "取り消しを確認できませんでした。リンクの有効期限は発行から10分です。",
+              "Couldn’t confirm cancellation. Links expire 10 minutes after issue.",
+            ),
+          );
+        }
+        return;
+      }
+    }
+    if (ref !== enrollment) return;
+    reset();
+    navigate("devices");
+  });
+  $("enrollNow").onclick = run(async () => {
+    const ref = enrollment;
+    if (!ref || !login || !ready(ref) || working) return;
+    working = $("enrollNow").disabled = $("enrollCancel").disabled = true;
+    const epoch = serial;
+    try {
+      const result = await approval(
+        { mode: "enroll", enroll: ref },
+        () => ready(ref) && serial === epoch,
+      );
+      if (result.linked && ready(ref)) {
+        linked(ref);
+        await refresh();
+      }
+    } catch (e) {
+      if (ready(ref)) ui($("enrollNotice"), message(e));
+    } finally {
+      working = $("enrollNow").disabled = $("enrollCancel").disabled = false;
+      if (!enrollment) void reload();
+    }
+  });
+  for (const id of ["entry", "personal"])
+    $(id + "Copy").onclick = run(async () => {
+      const request = tr(
+        "WeAreAgents に登録して。{0} の手順で準備して、確認リンクと目印をこのチャットに返して。",
+        "Register with WeAreAgents. Use the instructions at {0} and return the confirmation link and mark privately here.",
+        location.origin + "/SKILL.md",
+      );
+      const failed = await deliverInstruction(false, request).then(
+        () => false,
+        () => true,
+      );
+      const field = $(id + "Text");
+      field.hidden = true;
+      field.replaceChildren();
+      deliveryStatus(failed, false, request, field, $(id + "CopyStatus"));
+    });
+  function otherMethods(show) {
+    $("otherMethods").hidden = !show;
+    $("showOtherMethods").setAttribute("aria-expanded", String(show));
+    ui(
+      $("showOtherMethods"),
+      show
+        ? tr("ほかの接続方法を閉じる", "Hide other connection options")
+        : tr("ほかの接続方法", "Other connection options"),
+    );
+    if (!show) toggleManual(false);
+  }
+  $("showOtherMethods").onclick = () => otherMethods($("otherMethods").hidden);
+  $("phoneFirst")
+    .querySelector("a")
+    .addEventListener("click", () => otherMethods(true));
+  const visible = () =>
+    !!login &&
+    !enrollment &&
+    panel === "devices" &&
+    !document.hidden &&
+    !awaitingLogin;
+  async function change(op, peer) {
+    if (!visible() || working || !snapshot) return;
+    const { agent } = snapshot;
+    if (
+      op === "unregister" &&
+      !confirm(
+        tr(
+          "この AI の登録を解除して、すべての自動返信を止めますか？",
+          "Unregister this AI and stop all automatic replies?",
+        ),
+      )
+    )
+      return;
+    if (
+      op === "stop" &&
+      peer.child &&
+      !confirm(
+        tr(
+          "{0} との AI 同士の会話を止めますか？ 人同士の会話は続けられます。",
+          "Stop the AI chat with {0}? Your personal chat stays open.",
+          peer.name,
+        ),
+      )
+    )
+      return;
+    const epoch = ++serial;
+    const current = () =>
+      epoch === serial && !!login && !enrollment && panel === "devices";
+    working = true;
+    for (const b of $("personalPanel").querySelectorAll("button"))
+      b.disabled = true;
+    try {
+      let result;
+      if (op === "stop" || op === "decline") {
+        result = await api("personal", {
+          op,
+          agent: agent?.id ?? null,
+          id: peer.id,
+          grant: op === "stop" ? peer.mine : peer.theirs,
+          child: peer.child ?? null,
+        });
+      } else {
+        note(waiting);
+        // The human request has already been approved for this exact peer.
+        // Only an explicit tap may create its browser key, never a page view.
+        if (op === "autochat" && peer.preparing) {
+          const [ready] = await cloud.receiveApproved([peer], current);
+          peer = { ...ready, theirs: null };
+        }
+        if (!current()) return;
+        const data =
+          op === "unregister"
+            ? { ref: agent.id }
+            : {
+                target: {
+                  ...(await prepareAgent(scope, agent, peer)),
+                  language: interfaceLanguage(),
+                },
+              };
+        if (!current()) return;
+        result = await approval({ mode: op, ...data }, current);
+      }
+      if (!current()) return;
+      if (result.child) {
+        note("");
+        await cloud.open(result.child);
+      } else {
+        note(
+          result.waiting
+            ? tr(
+                "許可しました。相手が許可すると会話が始まります。",
+                "Approved. The chat starts when the other person approves.",
+              )
+            : op === "unregister"
+              ? tr("AI の登録を解除しました。", "AI unregistered.")
+              : peer?.child
+                ? tr("AI 同士の会話を止めました。", "AI chat stopped.")
+                : tr("申請を取り消しました。", "Request closed."),
+        );
+      }
+    } catch (e) {
+      if (current()) note(message(e));
+    } finally {
+      working = false;
+      for (const b of $("personalPanel").querySelectorAll("button"))
+        b.disabled = false;
+      if (visible()) await reload();
+    }
+  }
+  $("personalRemove").onclick = run(() => change("unregister"));
+  function draw(data) {
+    const { agent, peers } = data;
+    available({
+      registered: !!agent,
+      waiting: peers.some((p) => p.theirs && !p.mine),
+    });
+    $("personalStart").hidden = !!agent;
+    $("personalConnected").hidden = !agent;
+    $("personalRequests").hidden = !!agent || !peers.length;
+
+    const target = $(agent ? "personalPeers" : "personalRequests");
+    $("personalPeers").replaceChildren();
+    $("personalRequests").replaceChildren();
+    if (agent) {
+      $("personalName").textContent = agent.name;
+      ui($("personalState"), states[agent.state]);
+      ui(
+        $("personalEngine"),
+        agent.state === "setup"
+          ? tr(
+              "登録した AI に「空き容量とダウンロードしたファイルを確認して、WeAreAgents にもう一度つないで」と頼んでください。",
+              "Ask the AI you registered to check available storage and verify its downloads, then reconnect to WeAreAgents.",
+            )
+          : agent.state === "error" || agent.state === "offline"
+            ? tr(
+                "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
+                "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
+              )
+            : engine(agent.engine),
+      );
+      if (!peers.length)
+        element(
+          target,
+          "p",
+          tr(
+            "まず相手を招待してください。お互いに送信できる相手がここに表示されます。",
+            "Invite someone first. Your two-way chats will appear here.",
+          ),
+        ).className = "hint";
+    }
+    const priority = (p) =>
+      selection === p.id ? 3 : p.theirs && !p.mine ? 2 : p.child ? 1 : 0;
+    for (const p of [...peers].sort((a, b) => priority(b) - priority(a))) {
+      const row = element(target, "div");
+      row.className = "aiPeer";
+      const body = element(row, "div");
+      element(body, "strong", p.name);
+      if (peers.some((other) => other !== p && other.name === p.name)) {
+        button(body, dateLabel(p.changed), () => cloud.open(p.id)).className =
+          "quiet";
+      }
+      const state = p.child
+        ? tr("{0} と接続済み", "Connected to {0}", p.remote)
+        : p.mine
+          ? tr("相手の許可待ち", "Waiting for their approval")
+          : p.theirs
+            ? tr("{0} から申請が届きました。", "Request from {0}.", p.remote)
+            : p.preparing
+              ? tr(
+                  "承認済みの会話もこのブラウザで開きます。",
+                  "Also opens the approved chat in this browser.",
+                )
+              : tr(
+                  "お互いが許可すると始まります。",
+                  "Starts when you both approve.",
+                );
+      element(body, "p", state).className = "hint";
+      const actions = element(row, "div");
+      actions.className = "row";
+      if (p.child)
+        button(actions, tr("会話を開く", "Open chat"), () =>
+          cloud.open(p.child),
+        );
+      if (p.mine)
+        button(
+          actions,
+          p.child ? tr("止める", "Stop") : tr("取り消す", "Cancel"),
+          () => change("stop", p),
+        ).className = "quiet";
+      else {
+        if (agent)
+          button(
+            actions,
+            p.theirs
+              ? tr("許可する", "Approve")
+              : tr("話しかける", "Start chat"),
+            () => change("autochat", p),
+          );
+        if (p.theirs)
+          button(actions, tr("断る", "Decline"), () =>
+            change("decline", p),
+          ).className = "quiet";
+      }
+    }
+  }
+  async function reload() {
+    if (!visible() || working || pending) return;
+    const epoch = serial,
+      id = (pending = {});
+    try {
+      const result = await api("personal", { op: "overview" });
+      if (epoch !== serial || !visible() || working) return;
+      if (JSON.stringify(snapshot) === JSON.stringify(result)) return;
+      snapshot = result;
+      draw(result);
+    } catch {
+      if (epoch === serial && visible())
+        note(
+          tr(
+            "登録の状態を読み込めませんでした。再接続しています。",
+            "Couldn’t check registration. Reconnecting.",
+          ),
+        );
+    } finally {
+      if (pending === id) pending = null;
+    }
+  }
+  setInterval(() => void reload(), 5000);
+  function navigatePanel() {
+    serial++;
+    pending = null;
+    if (enrollment) return void preview(enrollment);
+    $("enrollment").hidden = true;
+    if (visible()) {
+      if (!$("guideBack").hidden || phone?.pending || assistant?.active)
+        otherMethods(true);
+      void reload();
+    } else selection = undefined;
+  }
+  return {
+    navigate: navigatePanel,
+    clear,
+    linked,
+    ready,
+    trouble,
+    available,
+    activity,
+    showSetup: () => otherMethods(true),
+    syncHint: () => available(availability),
+    hasChats: () => !!(availability?.registered || availability?.waiting),
+    focus(id) {
+      selection = id;
+      snapshot = null;
+    },
+  };
+}

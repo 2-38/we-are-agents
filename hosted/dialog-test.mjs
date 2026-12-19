@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { register } from "./account-test.mjs";
+import { otherMethods, register } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
 import {
   identity,
@@ -136,6 +136,7 @@ test(
       const role = codes.length ? "join" : "create";
       await p.bringToFront();
       await p.click('nav a[href="#devices"]');
+      await otherMethods(p);
       await p.click("#phoneMore");
       await p.selectOption("#role", role);
       assert.equal(await p.inputValue("#terminalMode"), "cloud");
@@ -1337,6 +1338,7 @@ test(
     await a.p.setViewportSize({ width: 320, height: 756 });
     await a.p.reload();
     await a.p.click('nav a[href="#devices"]');
+    await otherMethods(a.p);
     await a.p.click("#phoneMore");
     await a.p.waitForSelector("#updateStatus");
     assert.ok(await a.p.isDisabled("#issue"));
@@ -1405,6 +1407,7 @@ test(
     await a.p.waitForSelector("#watch");
     assert.ok(await a.p.isHidden("#updateStatus"));
     await a.p.click('nav a[href="#devices"]');
+    await otherMethods(a.p);
     await a.p.click("#phoneMore");
     await a.p.waitForSelector("#issue:enabled");
     assert.equal((await post(a.p, "dialog", reject)).status(), 200);

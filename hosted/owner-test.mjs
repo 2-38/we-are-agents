@@ -6,7 +6,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { register, issue, authenticator } from "./account-test.mjs";
+import {
+  otherMethods,
+  register,
+  issue,
+  authenticator,
+} from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
 import { identity, encode, watchCipher } from "./channel.js";
 const origin = "http://localhost:18476";
@@ -250,6 +255,7 @@ test(
       t.after(() => child.kill());
       for (const p of [a, b]) {
         await nav(p, "devices");
+        await otherMethods(p);
         if (await p.isHidden("#manualDevice")) await p.click("#phoneMore");
         await p.selectOption("#role", p === a ? "create" : "join");
         await p.selectOption("#terminalMode", "live");

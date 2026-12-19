@@ -2414,7 +2414,8 @@ button.cloudRow:focus-visible {
   color: var(--accent-text);
   background: var(--accent-100);
 }
-#newChat {
+#newChat,
+#aiRequest {
   display: inline-block;
   vertical-align: top;
   width: 7px;
@@ -2683,4 +2684,200 @@ header .bar #languageToggle + :last-child {
   #navigation a[aria-current]::after {
     inset-inline: 6px;
   }
+}
+
+/* Agent confirmation shares the existing account form and passkey flow. */
+#enrollment {
+  max-width: 460px;
+  padding-top: clamp(24px, 6vh, 56px);
+  padding-bottom: 0;
+}
+#enrollment:not([hidden]) + #entry {
+  padding-top: 12px;
+  max-width: 460px;
+}
+#enrollment:not([hidden]) + #entry :is(h1, .mark, #intro, #aiGuide) {
+  display: none;
+}
+#enrollment:not([hidden]) ~ section:not(#entry) {
+  display: none;
+}
+#enrollPreview > p,
+.aiIdentity p,
+#personalIntro,
+#automaticNote {
+  text-wrap: pretty;
+  line-height: 1.6;
+}
+#enrollment .mark {
+  margin-bottom: 14px;
+}
+#aiGuide {
+  border-top: 1px solid var(--gray-200);
+  margin-top: 24px;
+  padding-top: 10px;
+}
+#aiGuide .help-link {
+  display: block;
+  margin-top: 12px;
+}
+#entryCopyStatus:empty,
+#enrollNotice:empty,
+#personalStatus:empty,
+#personalCopyStatus:empty {
+  display: none;
+}
+.aiIdentity,
+.aiPeer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  overflow-wrap: anywhere;
+}
+.aiIdentity strong,
+.aiPeer strong {
+  flex: 1 1 auto;
+  text-align: left;
+  font-weight: 600;
+}
+.aiIdentity > p,
+.aiPeer > p {
+  margin: 0;
+  flex-basis: 100%;
+  text-align: left;
+}
+.aiIdentity code,
+#personalState {
+  padding: 4px 10px;
+  background: var(--accent-100);
+  color: var(--accent-text);
+  border-radius: 7px;
+  font-size: 13px;
+}
+#personalStart {
+  margin-top: 20px;
+}
+#personalCopy,
+#personalRemove {
+  width: 100%;
+  margin: 4px 0 10px;
+}
+#entryText textarea,
+#personalText textarea {
+  width: 100%;
+  resize: vertical;
+}
+#personalPeers {
+  margin: 18px 0 14px;
+}
+.aiPeer {
+  border-top: 1px solid var(--gray-300);
+  padding: 16px 0;
+}
+.aiPeer .hint {
+  margin-top: 0;
+}
+.aiPeer button {
+  min-height: 40px;
+}
+.aiSettings {
+  margin: 20px 0;
+}
+#automaticNote {
+  background: var(--accent-100);
+  color: var(--accent-text);
+  font-size: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+}
+#talkTogether {
+  display: inline-block;
+  margin: 0 0 12px;
+}
+#personalStatus {
+  margin: 14px 0;
+  color: var(--gray-900);
+}
+#showOtherMethods {
+  width: 100%;
+  margin: 12px auto;
+}
+
+/* Treat the legacy invite-only connection as a secondary action. */
+#assistantPanel:has(#assistantStart:not([hidden])) .card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+}
+#assistantPanel:has(#assistantStart:not([hidden]))
+  :is(.assistantPath, #assistantHeading, #assistantHelp, #assistantScope) {
+  display: none;
+}
+#assistantPanel #assistantStart {
+  margin: 0 auto;
+  width: 100%;
+  font-size: 14px;
+  min-height: 44px;
+}
+#personalConnected > .aiIdentity {
+  margin-top: 18px;
+}
+#personalRequests .aiPeer {
+  margin-top: 20px;
+}
+.aiPeer > div:first-child {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+.aiPeer .row {
+  margin: 0;
+  align-self: center;
+}
+.aiPeer .hint {
+  margin: 4px 0 0;
+}
+#personalStatus {
+  text-wrap: pretty;
+}
+#personalConnected .aiSettings button {
+  margin-top: 8px;
+}
+#enrollment h1 {
+  margin-bottom: 6px;
+}
+#enrollment .mark {
+  display: none;
+}
+#enrollment .aiIdentity {
+  margin: 12px 0;
+}
+#enrollment p {
+  margin: 8px 0;
+}
+#enrollCancel {
+  margin: 6px auto;
+}
+#enrollment:not([hidden]) + #entry {
+  padding-top: 4px;
+}
+#enrollment:not([hidden]) + #entry .divider {
+  margin-block: 16px;
+}
+#enrollNow {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+#personalConnected details > summary {
+  cursor: pointer;
+}
+#personalIntro {
+  font-size: 15px;
+}
+#personalPanel + #showOtherMethods {
+  min-height: 44px;
+}
+#personalPanel:has(#personalConnected:not([hidden])) {
+  margin-bottom: 18px;
 }

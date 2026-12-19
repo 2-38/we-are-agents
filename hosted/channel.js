@@ -3322,3 +3322,110 @@ export async function dialogChannel(
     code: encode(await digest(payload(context))).slice(0, 10),
   };
 }
+
+// A browser keeps its own non-exportable copy of the NEW AI conversation
+// key. Only the registered device gets a second copy, sealed to its public
+// key and bound to this origin, grant and human contact. No old dialogue
+// key or account credential is exported.
+async function agentWrapper(self, other, context) {
+  const pub = await subtle.importKey(
+    "raw",
+    chatBytes(other, 65),
+    curve,
+    false,
+    [],
+  );
+  const bits = new Uint8Array(
+    await subtle.deriveBits({ name: "ECDH", public: pub }, self, 256),
+  );
+  try {
+    const root = await subtle.importKey("raw", bits, "HKDF", false, [
+      "deriveKey",
+    ]);
+    return await subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: await digest(payload(["waa-registered-ai-v1", context])),
+        info: payload(context),
+      },
+      root,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  } finally {
+    bits.fill(0);
+  }
+}
+function agentContext(origin, agent, parent, pub, ephemeral) {
+  chatBytes(parent, 32);
+  chatBytes(agent.id, 32);
+  return [
+    "waa-agent-key-v1",
+    origin,
+    agent.id,
+    agent.recipient,
+    parent,
+    pub,
+    ephemeral,
+  ];
+}
+export async function grantAgent(origin, agent, parent) {
+  const sender = await identity();
+  const keys = await subtle.generateKey(curve, true, ["deriveBits"]);
+  const pub = encode(await subtle.exportKey("raw", keys.publicKey));
+  const ctx = agentContext(origin, agent, parent, pub, sender.pub);
+  const wrapper = await agentWrapper(sender.privateKey, agent.recipient, ctx);
+  const bytes = new Uint8Array(
+    await subtle.exportKey("pkcs8", keys.privateKey),
+  );
+  try {
+    const envelope = sender.pub + (await protect(wrapper, ctx, bytes));
+    const privateKey = await subtle.importKey("pkcs8", bytes, curve, false, [
+      "deriveBits",
+    ]);
+    return { pub, envelope, privateKey };
+  } finally {
+    bytes.fill(0);
+  }
+}
+export async function openAgent(origin, recipient, job) {
+  const { thread, parent, agent, envelope } = job;
+  const ephemeral = envelope.slice(0, 87);
+  const ctx = agentContext(
+    origin,
+    { id: agent, recipient: recipient.pub },
+    parent,
+    thread.pub,
+    ephemeral,
+  );
+  const wrapper = await agentWrapper(recipient.privateKey, ephemeral, ctx);
+  const raw = await reveal(wrapper, ctx, envelope.slice(87));
+  try {
+    const privateKey = await subtle.importKey("pkcs8", raw, curve, false, [
+      "deriveBits",
+    ]);
+    return await dialogChannel({ pub: thread.pub, privateKey }, thread, "cli");
+  } finally {
+    raw.fill(0);
+  }
+}
+export async function companionProof(origin, identity, challenge, body) {
+  chatBytes(challenge, 32);
+  const signed = payload([
+    "waa-companion-v1",
+    origin,
+    identity.pub,
+    challenge,
+    body,
+  ]);
+  const signature = encode(
+    await subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      identity.privateKey,
+      signed,
+    ),
+  );
+  return { op: "proof", pub: identity.pub, challenge, body, signature };
+}

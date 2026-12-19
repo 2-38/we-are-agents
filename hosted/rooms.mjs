@@ -32,6 +32,8 @@ export function rooms({
   )`);
   const saved = contacts(db, sql, check, token);
   const dialogs = dialogStore({
+    origin,
+    audit,
     hash,
     registered: (owner, bot) => phone.canOffer({ owner }, bot),
     decisionKey: (owner, bot) => phone.decisionKey({ owner }, bot),
@@ -913,6 +915,7 @@ export function rooms({
     if (action === "disconnect") {
       check(s);
       phone.disconnect(s);
+      if (b.login === s.id) dialogs.agents.stopAll(s.owner);
       for (const [id, d] of devices) if (d.owner === s.owner) dropDevice(id);
       invalidate();
       return {};
@@ -1677,7 +1680,7 @@ function directNegotiation({
   function exchange(s, b, ip) {
     check(!s.parent && token(b.client));
     const t = dialogs.pair(s, b.id);
-    check(!t.closed && t.grant_mode === 1);
+    check(!t.closed && t.grant_mode === 1 && t.origin !== "agents");
     const side = Number(t.owner === s.owner);
     let pair = live.get(b.id);
     if (pair && !pair.every((ep) => !ep || valid(ep))) {

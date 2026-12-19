@@ -339,6 +339,7 @@ import {
   deviceWrapper,
   unwrapIdentity,
   dialogChannel,
+  grantAgent,
 } from "./channel.js";
 async function keyStore(mode, fn) {
   const db = await new Promise((resolve, reject) => {
@@ -407,4 +408,21 @@ export async function clearDialogKeys(scope) {
   const prefix = index(scope, "keys")[0];
   const range = IDBKeyRange.bound([prefix], [prefix, []], false, true);
   await keyStore("readwrite", (s) => s.delete(range));
+}
+
+export async function prepareAgent(scope, agent, peer) {
+  const { pub, privateKey, envelope } = await grantAgent(
+    location.origin,
+    agent,
+    peer.id,
+  );
+  await remember(scope, pub, privateKey);
+  return {
+    id: peer.id,
+    peer: peer.peer,
+    agent: agent.id,
+    pub,
+    envelope,
+    incoming: peer.theirs,
+  };
 }

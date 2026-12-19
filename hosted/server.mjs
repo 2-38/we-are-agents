@@ -229,27 +229,51 @@ async function beginPasskey(b, s, sid, ip) {
       "lost",
       "phone",
       "unphone",
+      "enroll",
+      "autochat",
+      "unregister",
     ].includes(mode) && pending.size < 2000,
   );
   const phone = mode === "phone" || mode === "unphone";
-  const managing = mode === "backup" || mode === "remove" || phone;
+  const agents = dispatch.dialogs.agents;
+  const managing =
+    mode === "backup" ||
+    mode === "remove" ||
+    phone ||
+    ["enroll", "autochat", "unregister"].includes(mode);
+  const enrollment =
+    b.enroll !== undefined ? agents.enrollment(b.enroll) : null;
+  if (enrollment)
+    check(mode === "enroll" || (!s && ["login", "register"].includes(mode)));
+  if (mode === "enroll") check(enrollment && !agents.device(owner ?? ""));
   const keys = managing ? list(owner ?? "") : [];
   if (managing) {
     check(s && b.login === sid);
     if (mode === "backup") check(keys.length < 8);
-    else if (!phone) check(keys.length > 1 && keys.some((k) => k.id === b.ref));
+    else if (mode === "remove")
+      check(keys.length > 1 && keys.some((k) => k.id === b.ref));
+    if (mode === "unregister")
+      check(typeof b.ref === "string" && agents.device(owner)?.id === b.ref);
   }
   const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
-  const target = phone
-    ? dispatch.phone.prepare(s, mode, b.ref)
-    : mode === "remove"
-      ? b.ref
-      : mode === "lost"
-        ? [...sessions.values()].find(
-            (x) =>
-              x.ref === b.ref && x !== s && x.owner === owner && x.end > now(),
-          )
-        : null;
+  const target =
+    mode === "autochat"
+      ? agents.prepare(s, b.target)
+      : mode === "unregister"
+        ? b.ref
+        : phone
+          ? dispatch.phone.prepare(s, mode, b.ref)
+          : mode === "remove"
+            ? b.ref
+            : mode === "lost"
+              ? [...sessions.values()].find(
+                  (x) =>
+                    x.ref === b.ref &&
+                    x !== s &&
+                    x.owner === owner &&
+                    x.end > now(),
+                )
+              : null;
   if (mode === "lost") check(target);
   if (confirming) check(s);
   const user = confirming ? owner : token();
@@ -272,6 +296,7 @@ async function beginPasskey(b, s, sid, ip) {
     confirming,
     keySet: managing ? JSON.stringify(keys) : null,
     target,
+    enrollment,
     user,
     display,
     sid,
@@ -282,6 +307,18 @@ async function beginPasskey(b, s, sid, ip) {
 }
 
 async function confirmAccountChange(p, owner, checkKeys) {
+  const agents = dispatch.dialogs.agents;
+  if (p.mode === "enroll") {
+    accountTransaction(() => agents.bind(p.enrollment, owner));
+    return { retained: true, linked: true };
+  }
+  if (p.mode === "autochat")
+    return { retained: true, ...agents.grant(sessions.get(p.sid), p.target) };
+  if (p.mode === "unregister") {
+    check(agents.device(owner)?.id === p.target);
+    accountTransaction(() => agents.unlink(owner));
+    return { retained: true };
+  }
   if (p.mode === "backup") {
     const options = await registrationOptions(
       owner,
@@ -306,12 +343,14 @@ async function confirmAccountChange(p, owner, checkKeys) {
         sql("delete from keys where id=? and owner=?").run(p.target, owner)
           .changes === 1,
       );
+      agents.unlink(owner);
       audit("remove", owner);
     });
     logoutAll(owner);
     return {};
   }
   if (p.mode === "logoutall") {
+    accountTransaction(() => agents.unlink(owner));
     logoutAll(owner);
     audit(p.mode, owner);
     return {};
@@ -320,11 +359,13 @@ async function confirmAccountChange(p, owner, checkKeys) {
     check(
       p.target.owner === owner && p.target.end > now() && logout(p.target.id),
     );
+    accountTransaction(() => agents.unlink(owner));
     audit(p.mode, owner);
     return { retained: true };
   }
   check(p.mode === "delete");
   accountTransaction(() => {
+    agents.unlink(owner);
     sql("delete from bots where owner=?").run(owner);
     sql("delete from keys where owner=?").run(owner);
     check(sql("delete from users where id=?").run(owner).changes === 1);
@@ -351,6 +392,7 @@ function storeCredential(p, c, checkKeys) {
       now(),
     );
     if (p.mode === "add") audit("add", user);
+    if (p.enrollment) dispatch.dialogs.agents.bind(p.enrollment, user);
   });
 }
 
@@ -393,6 +435,7 @@ async function finishPasskey(b, s, sid, res) {
       credential: { id: k.id, publicKey: k.pub, counter: k.counter },
     });
     writable();
+    check(p.end > now());
     if (p.keySet) checkKeys();
     check(
       v.verified &&
@@ -403,6 +446,10 @@ async function finishPasskey(b, s, sid, res) {
         ).changes,
     );
     user = k.owner;
+    if (p.enrollment && p.mode === "login")
+      accountTransaction(() =>
+        dispatch.dialogs.agents.bind(p.enrollment, user),
+      );
     if (p.confirming) {
       check(
         s &&
@@ -424,14 +471,14 @@ async function finishPasskey(b, s, sid, res) {
   } else {
     const v = await verifyRegistrationResponse(args);
     writable();
-    check(v.verified);
+    check(v.verified && p.end > now());
     storeCredential(p, v.registrationInfo.credential, checkKeys);
   }
   if (p.mode === "add") return { retained: true };
   logout(sid);
   login(res, user, b.response.id);
   audit(p.mode, user);
-  return {};
+  return p.enrollment ? { linked: true } : {};
 }
 
 async function api(action, b, req, res, ip) {
@@ -451,6 +498,23 @@ async function api(action, b, req, res, ip) {
     return remote.browser(b, req, res, ip, s);
   }
   const owner = s?.owner;
+  const agents = dispatch.dialogs.agents;
+  if (action === "companion") {
+    check(!s && b.login === undefined);
+    return agents.request(b, ip);
+  }
+  if (action === "personal") {
+    if (b.op === "preview" || b.op === "cancel") {
+      limit("agent-preview:" + ip, 40);
+      return b.op === "preview"
+        ? agents.preview(b.ref)
+        : agents.cancelEnrollment(b.ref);
+    }
+    check(s && b.login === sid);
+    if (b.op === "overview") return agents.overview(s);
+    if (b.op === "stop" || b.op === "decline") return agents.stop(s, b);
+    throw Error("unexpected operation");
+  }
   if (action === "me")
     return s
       ? {
@@ -468,6 +532,7 @@ async function api(action, b, req, res, ip) {
             : {}),
           ...(dispatch.dialogs.has(owner) ? { chats: true } : {}),
           phone: dispatch.phone.view(s),
+          companion: agents.status(owner),
         }
       : {};
   if (action === "permissions") {

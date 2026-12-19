@@ -157,6 +157,18 @@ def expected_assets(release, origin):
                 },
             }, ensure_ascii=False, separators=(",", ":")).encode()
         extra["/.well-known/poppy.json"] = json.dumps(discovery, separators=(",", ":")).encode()
+    # Determine the complete public layout from the verified guide, including
+    # older rollbacks. Never derive a file name or a URL from a response.
+    registration = b'<template id="registrationSkill">'
+    index = b'<template id="agentIndex">'
+    if registration in guide or index in guide:
+        for marker, path in ((registration, "/SKILL.md"), (index, "/llms.txt")):
+            p.require(guide.count(marker) == 1)
+            text, end, _ = guide.split(marker, 1)[1].partition(b"</template>")
+            p.require(end and text.strip())
+            extra[path] = text.replace(b"@@ORIGIN@@", origin.encode()).replace(
+                b"@@DIGEST@@", p.digest(cli).encode()
+            )
     files = {
         "/": "index.html",
         "/app.js": "app.js",

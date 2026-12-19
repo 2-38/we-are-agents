@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test owner-test.mjs && node --test watch-test.mjs && node --test test.mjs && node --test notice-test.mjs && node --test media-test.mjs && node --test checks-test.mjs && node --test vpn-test.mjs && node --test tool-test.mjs && node --test remote-test.mjs && node --test phone-test.mjs && node --test dialog-test.mjs"
+    "test": "node --test owner-test.mjs && node --test watch-test.mjs && node --test test.mjs && node --test notice-test.mjs && node --test media-test.mjs && node --test checks-test.mjs && node --test vpn-test.mjs && node --test tool-test.mjs && node --test remote-test.mjs && node --test phone-test.mjs && node --test dialog-test.mjs && node --test companion-test.mjs"
   },
   "dependencies": {
     "@simplewebauthn/browser": "^14.2.0",

@@ -1,4 +1,4 @@
-import { createHash, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 
 // A saved permission limits one named recipient. It never admits anyone.
 export function contacts(db, sql, check, token) {
@@ -49,6 +49,8 @@ export function contacts(db, sql, check, token) {
 // admissions. The relay commits ciphertext BEFORE acknowledging a send; Watch
 // is a reader, never the process responsible for keeping a transcript alive.
 export function dialogStore({
+  origin,
+  audit,
   db,
   sql,
   token,
@@ -360,6 +362,8 @@ export function dialogStore({
     const after = cursor(b.after ?? 0);
     const before = cursor(b.before ?? Number.MAX_SAFE_INTEGER);
     const response = visible(t, s.owner);
+    if (!s.parent && t.origin === "agents")
+      response.automatic = agents.activity(t.id);
     if (!s.parent) {
       response.backup = host ? t.host_backup : t.backup;
       response.seen = host ? t.host_seen : t.guest_seen;
@@ -384,7 +388,7 @@ export function dialogStore({
     t.grant_mode >= 0 &&
     !t.closed &&
     (t.owner === s.owner || t.grant_mode === 1);
-  function send(s, t, b, ip) {
+  function send(s, t, b, ip, advance) {
     check(canSend(s, t) && word(b.mid) && blob(b.box, 39, 5499));
     check(
       b.kind === "text" &&
@@ -418,9 +422,37 @@ export function dialogStore({
         "insert into chat_messages(thread,outgoing,sent,mid,kind,via,box) values(?,?,?,?,?,?,?)",
       ).run(t.id, side, sent, b.mid, b.kind, b.via, b.box);
       sql("update chat_threads set changed=? where id=?").run(sent, t.id);
+      if (advance) advance(seq);
+      else if (t.origin === "agents") agents.wake(t, side, seq);
       return { seq, sent };
     });
   }
+  const agents =
+    origin &&
+    continuousChats({
+      origin,
+      audit,
+      sql,
+      db,
+      batch,
+      check,
+      key,
+      name,
+      token,
+      hash,
+      word,
+      blob,
+      now,
+      minute,
+      limit,
+      space,
+      capacity,
+      pair,
+      visible,
+      send,
+      base,
+      offers,
+    });
   function handle(s, b, ip, person) {
     const offer = offers?.handle(s, b, ip);
     if (offer) return offer;
@@ -498,10 +530,13 @@ export function dialogStore({
     }
     check(t.grant_mode >= 0 && ["end", "forget"].includes(b.op));
     if (b.op === "end") {
-      sql("update chat_threads set closed=1,changed=? where id=?").run(
-        now(),
-        t.id,
-      );
+      batch(() => {
+        agents?.end(t.id);
+        sql("update chat_threads set closed=1,changed=? where id=?").run(
+          now(),
+          t.id,
+        );
+      });
     } else {
       check(t.closed);
       const field = host ? "host_hidden" : "guest_hidden";
@@ -513,6 +548,7 @@ export function dialogStore({
     return {};
   }
   function expire() {
+    agents?.expire();
     offers?.expire();
     sql("delete from chat_threads where grant_mode=-1 and created<=?").run(
       now() - day,
@@ -530,6 +566,7 @@ export function dialogStore({
     liveInvite,
     canSend,
     liveGrant,
+    agents,
     offer: offers?.issue,
   };
 }
@@ -874,4 +911,685 @@ function introductions({
     ).run(now());
   }
   return { issue, has, addTo, handle, expire };
+}
+
+// Persistent AI permissions have no relationship to a Watch login, CLI
+// device code, or legacy bot signature. Both people choose one two-way
+// contact. Only then do we create a NEW conversation, with two fresh keys.
+// Neither the AI nor the relay gets a key for the original human chat.
+function continuousChats({
+  origin,
+  audit,
+  sql,
+  db,
+  batch,
+  check,
+  key,
+  name,
+  token,
+  hash,
+  word,
+  blob,
+  now,
+  minute,
+  limit,
+  space,
+  capacity,
+  pair,
+  visible,
+  send,
+  base,
+  offers,
+}) {
+  db.exec(`
+    create table if not exists agent_devices(
+      id text primary key, owner text unique not null references users(id) on delete cascade,
+      signer text unique not null, recipient text unique not null, label text not null,
+      engine text not null, created integer not null
+    );
+    create table if not exists agent_grants(
+      parent text not null references chat_threads(id) on delete cascade,
+      agent text not null references agent_devices(id) on delete cascade,
+      pub text unique not null, envelope text not null, language text not null, created integer not null,
+      primary key (parent,agent)
+    );
+    create index if not exists grants_by_agent on agent_grants(agent);
+    create table if not exists agent_runs(
+      parent text primary key references chat_threads(id) on delete cascade,
+      child text unique not null references chat_threads(id) on delete cascade,
+      first text not null references agent_devices(id) on delete cascade,
+      second text not null references agent_devices(id) on delete cascade,
+      turn text, head integer not null, remaining integer not null,
+      lease text, lease_end integer not null default 0, due integer not null,
+      attempts integer not null default 0, state text not null,
+      greeting integer not null default 1, last_topic integer not null default 0
+    );
+    create index if not exists runs_due on agent_runs(turn,due);
+    create index if not exists runs_first on agent_runs(first);
+    create index if not exists runs_second on agent_runs(second);
+  `);
+  // Signing challenges and the public confirmation page expire on restart.
+  // Neither one is an access credential. Polling never extends their lifetime.
+  const challenges = new Map(),
+    requests = new Map(),
+    seen = new Map();
+  const device = (owner) =>
+    sql("select * from agent_devices where owner=?").get(owner);
+  const bySigner = (pub) =>
+    sql("select * from agent_devices where signer=?").get(pub);
+  const only = (b, ...keys) =>
+    check(
+      b &&
+        typeof b === "object" &&
+        !Array.isArray(b) &&
+        Object.keys(b).length === keys.length &&
+        keys.every((k) => Object.hasOwn(b, k)),
+    );
+  const fingerprint = (pub) => hash("waa-device-mark-v1:" + pub).slice(0, 8);
+  function expire() {
+    for (const map of [challenges, requests, seen])
+      for (const [k, v] of map) if (v.until <= now()) map.delete(k);
+  }
+  function verified(b) {
+    only(b, "op", "challenge", "pub", "signature", "body");
+    check(
+      b.op === "proof" &&
+        word(b.challenge) &&
+        b.body &&
+        typeof b.body === "object" &&
+        !Array.isArray(b.body),
+    );
+    const nonce = challenges.get(b.challenge);
+    challenges.delete(b.challenge);
+    check(
+      nonce &&
+        nonce.until > now() &&
+        b.pub === nonce.pub &&
+        blob(b.signature, 86, 86),
+    );
+    const raw = Buffer.from(b.pub, "base64url");
+    const verifier = createPublicKey({
+      format: "jwk",
+      key: {
+        kty: "EC",
+        crv: "P-256",
+        x: raw.subarray(1, 33).toString("base64url"),
+        y: raw.subarray(33).toString("base64url"),
+      },
+    });
+    const sig = Buffer.from(b.signature, "base64url");
+    check(
+      sig.toString("base64url") === b.signature &&
+        verify(
+          "sha256",
+          Buffer.from(
+            JSON.stringify([
+              "waa-companion-v1",
+              origin,
+              b.pub,
+              b.challenge,
+              b.body,
+            ]),
+          ),
+          { key: verifier, dsaEncoding: "ieee-p1363" },
+          sig,
+        ),
+    );
+    return b.body;
+  }
+  function request(b, ip) {
+    if (b.op === "challenge") {
+      only(b, "op", "pub");
+      limit("companion-challenge:" + ip, 180);
+      check(challenges.size < 4000);
+      const challenge = token();
+      challenges.set(challenge, { pub: key(b.pub), until: now() + minute });
+      return { challenge };
+    }
+    const body = verified(b);
+    const d = bySigner(b.pub);
+    if (body.op === "register") {
+      only(body, "op", "name", "recipient", "engine");
+      if (d) {
+        check(
+          body.recipient === d.recipient &&
+            body.engine === d.engine &&
+            body.name === d.label,
+        );
+        return { linked: true };
+      }
+      limit("companion-register:" + ip, 12);
+      const recipient = key(body.recipient);
+      check(
+        recipient !== b.pub &&
+          ["local", "ondevice", "claude", "openai", "anthropic"].includes(
+            body.engine,
+          ),
+      );
+      const label = name(body.name);
+      check(label === body.name && !/[<>&\\/]/.test(label));
+      for (const [ref, p] of requests) {
+        if (p.signer !== b.pub || p.until <= now()) continue;
+        check(
+          p.label === label &&
+            p.recipient === recipient &&
+            p.engine === body.engine,
+        );
+        return { ref, mark: fingerprint(b.pub), until: p.until };
+      }
+      check(requests.size < 2000);
+      const ref = token(),
+        until = now() + 10 * minute;
+      requests.set(ref, {
+        ref,
+        signer: b.pub,
+        recipient,
+        label,
+        engine: body.engine,
+        until,
+      });
+      return { ref, mark: fingerprint(b.pub), until };
+    }
+    if (body.op === "wait") {
+      only(body, "op", "ref");
+      check(word(body.ref));
+      const p = requests.get(body.ref);
+      if (d) return { linked: true };
+      return { waiting: !!(p && p.signer === b.pub && p.until > now()) };
+    }
+    if (!d) return { removed: true };
+    limit("companion-op:" + d.id, 90);
+    if (body.op === "next") {
+      only(body, "op", "state");
+      check(["ready", "loading", "error", "setup"].includes(body.state));
+      seen.set(d.id, { until: now() + 2 * minute, state: body.state });
+      return body.state === "ready" ? next(d) : {};
+    }
+    if (body.op === "address" || body.op === "topic") return topic(d, body, ip);
+    return settle(d, body, ip);
+  }
+  function enrollment(ref) {
+    check(word(ref));
+    const p = requests.get(ref);
+    check(p && p.until > now() && !bySigner(p.signer));
+    return p;
+  }
+  // The private confirmation link may withdraw only its own pending
+  // request. An in-flight passkey cannot then attach the device. A consumed
+  // link has no power to change an existing account or disconnect anything.
+  function cancelEnrollment(ref) {
+    check(word(ref));
+    requests.delete(ref);
+    return {};
+  }
+  function bind(p, owner) {
+    check(p === enrollment(p.ref) && !device(owner));
+    space();
+    sql("insert into agent_devices values(?,?,?,?,?,?,?)").run(
+      token(),
+      owner,
+      p.signer,
+      p.recipient,
+      p.label,
+      p.engine,
+      now(),
+    );
+    requests.delete(p.ref);
+    audit("agent-register", owner);
+  }
+  function describe(d) {
+    const ping = seen.get(d.id);
+    return {
+      id: d.id,
+      name: d.label,
+      recipient: d.recipient,
+      engine: d.engine,
+      mark: fingerprint(d.signer),
+      state:
+        ping && ping.until > now()
+          ? ping.state
+          : !ping && now() - d.created < 30000
+            ? "loading"
+            : "offline",
+    };
+  }
+  function preview(ref) {
+    const p = enrollment(ref);
+    return {
+      name: p.label,
+      engine: p.engine,
+      mark: fingerprint(p.signer),
+      until: p.until,
+    };
+  }
+  const human = (s, id) => {
+    const t = pair(s, id);
+    check(
+      !s.parent &&
+        t.grant_mode === 1 &&
+        !t.closed &&
+        t.origin !== "agents" &&
+        t.host_origin !== "agents",
+    );
+    return t;
+  };
+  const opposite = (t, owner) => (owner === t.owner ? t.guest : t.owner);
+  const current = (id) =>
+    sql("select * from agent_runs where parent=?").get(id);
+  const signed = (parent, agent) =>
+    sql("select * from agent_grants where parent=? and agent=?").get(
+      parent,
+      agent,
+    );
+  function overview(s) {
+    const d = device(s.owner);
+    // Include inbound requests even if the second person hasn't registered yet.
+    const rows = sql(
+      base +
+        `where (i.owner=? or t.guest=?) and t.grant_mode=1 and t.closed=0
+      and t.origin<>'agents' and i.origin<>'agents' order by t.changed desc`,
+    ).all(s.owner, s.owner);
+    const peers = [];
+    for (const t of rows) {
+      const other = device(opposite(t, s.owner));
+      const mine = (d && signed(t.id, d.id)?.pub) || null;
+      const theirs = (other && signed(t.id, other.id)?.pub) || null;
+      if (!d && !theirs) continue;
+      const r = current(t.id);
+      const v = visible(t, s.owner);
+      peers.push({
+        id: t.id,
+        name: v.name,
+        peer: v.peer,
+        changed: v.changed,
+        mine,
+        theirs,
+        ...(theirs ? { remote: other.label } : {}),
+        ...(r
+          ? {
+              child: r.child,
+              state: r.state,
+              remoteState: describe(other).state,
+            }
+          : {}),
+      });
+    }
+    if (d && offers) {
+      const pending = [];
+      offers.addTo(s, [], pending);
+      for (const t of pending) {
+        if (t.host && t.approved && t.preparing)
+          peers.push({ ...t, mine: null, theirs: null });
+      }
+    }
+    return { agent: d ? describe(d) : null, peers };
+  }
+  // Pin the exact target and both endpoints before showing a WebAuthn prompt.
+  // A cancelled or replaced request cannot be consumed by a late assertion.
+  function prepare(s, x) {
+    only(x, "id", "peer", "agent", "pub", "envelope", "incoming", "language");
+    check(x.language === "ja" || x.language === "en");
+    const t = human(s, x.id),
+      d = device(s.owner);
+    check(
+      d &&
+        d.id === x.agent &&
+        x.peer === visible(t, s.owner).peer &&
+        !signed(t.id, d.id) &&
+        !current(t.id),
+    );
+    const other = device(opposite(t, s.owner));
+    const incoming = other && signed(t.id, other.id);
+    check((incoming?.pub ?? null) === x.incoming);
+    const pub = key(x.pub);
+    check(
+      pub !== t.pub &&
+        pub !== t.host_pub &&
+        pub !== d.recipient &&
+        pub !== d.signer &&
+        blob(x.envelope, 170, 512) &&
+        key(x.envelope.slice(0, 87)) !== pub,
+    );
+    check(
+      sql("select count(*) n from agent_grants where agent=?").get(d.id).n <
+        128,
+    );
+    return x;
+  }
+  function grant(s, x) {
+    return batch(() => {
+      prepare(s, x);
+      space();
+      const t = human(s, x.id),
+        d = device(s.owner);
+      sql("insert into agent_grants values(?,?,?,?,?,?)").run(
+        t.id,
+        d.id,
+        x.pub,
+        x.envelope,
+        x.language,
+        now(),
+      );
+      audit("agent-allow", s.owner);
+      const host = device(t.owner),
+        guest = device(t.guest);
+      const a = host && signed(t.id, host.id),
+        b = guest && signed(t.id, guest.id);
+      if (!a || !b) return { waiting: true };
+      check(a.pub !== b.pub && host.id !== guest.id);
+      capacity(t.owner);
+      capacity(t.guest);
+      check(sql("select count(*) n from chat_invites").get().n < 20000);
+      const room = token(),
+        child = token(),
+        ms = now();
+      sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
+          values(?,?,?,?,?,'agents',0,?,?)`).run(
+        room,
+        t.owner,
+        a.pub,
+        token(),
+        host.label,
+        ms,
+        ms,
+      );
+      sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed,grant_mode)
+          values(?,?,?,?,?,'agents',?,?,1)`).run(
+        child,
+        room,
+        t.guest,
+        b.pub,
+        guest.label,
+        ms,
+        ms,
+      );
+      sql(`insert into agent_runs(parent,child,first,second,turn,head,remaining,due,state)
+          values(?,?,?,?,?,0,10,?,'ready')`).run(
+        t.id,
+        child,
+        host.id,
+        guest.id,
+        host.id,
+        ms,
+      );
+      return { child };
+    });
+  }
+  function end(id) {
+    const r = sql("select * from agent_runs where parent=? or child=?").get(
+      id,
+      id,
+    );
+    if (r) {
+      sql("update chat_threads set closed=1,changed=? where id=?").run(
+        now(),
+        r.child,
+      );
+      sql("delete from agent_runs where parent=?").run(r.parent);
+    }
+    sql("delete from agent_grants where parent=?").run(r?.parent ?? id);
+  }
+  function stopAll(owner) {
+    for (const row of sql(`select distinct g.parent from agent_grants g join chat_threads t on g.parent=t.id
+      join chat_invites i on i.room=t.room where t.guest=? or i.owner=?`).all(
+      owner,
+      owner,
+    ))
+      end(row.parent);
+  }
+  function unlink(owner) {
+    const d = device(owner);
+    if (!d) return;
+    stopAll(owner);
+    seen.delete(d.id);
+    sql("delete from agent_devices where owner=?").run(owner);
+    audit("agent-remove", owner);
+  }
+  function stop(s, b) {
+    const t = human(s, b.id),
+      d = device(s.owner);
+    if (b.op === "decline") {
+      const other = device(opposite(t, s.owner));
+      check(
+        !current(t.id) &&
+          !(d && signed(t.id, d.id)) &&
+          other &&
+          signed(t.id, other.id)?.pub === key(b.grant),
+      );
+    } else
+      check(
+        d &&
+          d.id === b.agent &&
+          signed(t.id, d.id)?.pub === key(b.grant) &&
+          (current(t.id)?.child ?? null) === b.child,
+      );
+    batch(() => {
+      end(t.id);
+      audit("agent-stop", s.owner);
+    });
+    return {};
+  }
+  function wake(t, side, seq) {
+    check(
+      sql(`update agent_runs set turn=case when ? then first else second end, head=?,
+      remaining=10,greeting=0,lease=null,lease_end=0,due=?,attempts=0,state='ready' where child=?`).run(
+        side,
+        seq,
+        now(),
+        t.id,
+      ).changes === 1,
+    );
+  }
+
+  function endpoint(d, r) {
+    const host = d.id === r.first;
+    check(host || d.id === r.second);
+    const s = { owner: d.owner };
+    const t = pair(s, r.child);
+    const parent = human(s, r.parent);
+    const g = signed(r.parent, d.id);
+    check(
+      t.origin === "agents" &&
+        t.host_origin === "agents" &&
+        t.grant_mode === 1 &&
+        !t.closed &&
+        parent.owner === t.owner &&
+        parent.guest === t.guest &&
+        !!g &&
+        (host ? t.owner : t.guest) === d.owner &&
+        g.pub === (host ? t.host_pub : t.pub),
+    );
+    return { t, s, g, other: host ? r.second : r.first };
+  }
+  // An owner may ask the registered agent to introduce a new topic by
+  // exact contact name. No raw transcript or directory is returned here.
+  function topic(d, b, ip) {
+    if (b.op === "address") {
+      only(b, "op", "to");
+      limit("agent-address:" + d.id, 12);
+      const to = name(b.to);
+      const rows =
+        sql(`select r.* from agent_runs r join chat_threads t on r.parent=t.id
+        join chat_invites i on t.room=i.room
+        where (r.first=? and t.label=?) or (r.second=? and i.label=?) limit 2`).all(
+          d.id,
+          to,
+          d.id,
+          to,
+        );
+      if (rows.length !== 1) return { reason: "contact" };
+      const r = rows[0],
+        { t, g } = endpoint(d, r);
+      if (r.turn || r.state !== "idle") return { reason: "busy" };
+      if (r.last_topic && r.last_topic + 10000 > now())
+        return { reason: "recent" };
+      const { id, room, pub, peer, host } = visible(t, d.owner);
+      return {
+        destination: {
+          thread: { id, room, pub, peer, host },
+          agent: d.id,
+          parent: r.parent,
+          envelope: g.envelope,
+          head: r.head,
+        },
+      };
+    }
+    only(b, "op", "id", "head", "message");
+    only(b.message, "mid", "box", "via", "kind");
+    check(word(b.id) && Number.isSafeInteger(b.head));
+    const r = sql("select * from agent_runs where child=? and head=?").get(
+      b.id,
+      b.head,
+    );
+    if (!r || r.turn || r.state !== "idle") return { reason: "changed" };
+    const { s, t, other } = endpoint(d, r);
+    const ms = now();
+    if (r.last_topic && r.last_topic + 10000 > ms) return { reason: "recent" };
+    limit("agent-topic:" + d.id, 6);
+    // Only an explicit local action can start a fresh exchange. The reply
+    // loop never invokes this path, and an active turn cannot be displaced.
+    return send({ ...s, parent: true }, t, b.message, ip, (seq) => {
+      check(
+        sql(`update agent_runs set turn=?,head=?,remaining=10,greeting=0,lease=null,lease_end=0,
+        due=?,attempts=0,state='ready',last_topic=? where child=? and head=?`).run(
+          other,
+          seq,
+          ms,
+          ms,
+          r.child,
+          r.head,
+        ).changes === 1,
+      );
+    });
+  }
+  // At most one unfinished turn per conversation. The lease covers exactly
+  // one head. Owner input supersedes it, as do closing and unlinking.
+  function next(d) {
+    const ms = now();
+    const r =
+      sql(`select * from agent_runs where turn=? and due<=? and lease_end<=?
+        order by due,child limit 1`).get(d.id, ms, ms);
+    if (!r) return {};
+    const { t, g } = endpoint(d, r);
+    if (r.attempts >= 4) {
+      sql(
+        "update agent_runs set turn=null,state='paused',lease=null where child=?",
+      ).run(r.child);
+      return {};
+    }
+    const lease = token();
+    sql(
+      `update agent_runs set lease=?,lease_end=?,attempts=attempts+1,state='working' where child=?`,
+    ).run(lease, ms + 3 * minute, r.child);
+    const entries = sql(`select seq,mid,kind,box,via,outgoing from chat_messages
+        where thread=? order by seq desc limit 8`)
+      .all(r.child)
+      .reverse();
+    return {
+      job: {
+        thread: visible(t, d.owner),
+        parent: r.parent,
+        agent: d.id,
+        language: g.language,
+        envelope: g.envelope,
+        entries,
+        head: r.head,
+        lease,
+        greeting: !!r.greeting,
+        remaining: r.remaining,
+      },
+    };
+  }
+  function settle(d, b, ip) {
+    check(["reply", "rest", "later", "check"].includes(b.op));
+    only(
+      b,
+      "op",
+      "id",
+      "lease",
+      "head",
+      ...(b.op === "reply" ? ["message"] : []),
+    );
+    check(word(b.id) && word(b.lease) && Number.isSafeInteger(b.head));
+    const r =
+      sql(`select * from agent_runs where child=? and turn=? and lease=? and head=?
+      and lease_end>? and remaining>0`).get(b.id, d.id, b.lease, b.head, now());
+    if (!r) return { stale: true };
+    const { s, t, other } = endpoint(d, r);
+    if (b.op === "check") return { valid: true };
+    if (b.op === "rest" || b.op === "later") {
+      const retry = b.op === "later" && r.attempts < 4;
+      sql(
+        `update agent_runs set turn=?,lease=null,lease_end=0,due=?,state=? where child=?`,
+      ).run(
+        retry ? d.id : null,
+        now() + Math.min(120000, 5000 * 2 ** r.attempts),
+        retry ? "retry" : b.op === "rest" ? "idle" : "paused",
+        r.child,
+      );
+      return { ok: true };
+    }
+    only(b.message, "mid", "box", "via", "kind");
+    limit("auto-reply:" + d.id, 20);
+    // A received message never invokes a tool. Only the owner can start
+    // another exchange after the limit. The permission itself has no timer.
+    return send({ ...s, parent: true }, t, b.message, ip, (seq) => {
+      // Stop immediately after each side has greeted the other, even if
+      // the first device has already gone offline.
+      const again = r.remaining > 1 && !(r.greeting && r.remaining === 9);
+      check(
+        sql(`update agent_runs set turn=?,lease=null,lease_end=0,due=?,head=?,
+        remaining=remaining-1,attempts=0,state=? where child=? and lease=?`).run(
+          again ? other : null,
+          now() + 2500,
+          seq,
+          again ? "ready" : "idle",
+          r.child,
+          r.lease,
+        ).changes === 1,
+      );
+    });
+  }
+  function activity(id) {
+    const r = sql("select * from agent_runs where child=?").get(id);
+    if (!r) return "ended";
+    if (!r.turn) return r.state;
+    const ping = seen.get(r.turn);
+    if (!ping || ping.until <= now()) return "offline";
+    if (ping.state === "error") return "retry";
+    if (ping.state === "setup") return "offline";
+    return r.state === "working" ? "working" : ping.state;
+  }
+  function status(owner) {
+    const registered = !!device(owner);
+    const waiting =
+      !!sql(`select 1 from agent_grants g join chat_threads t on t.id=g.parent
+      join agent_devices d on d.id=g.agent join chat_invites i on i.room=t.room
+      where (i.owner=? or t.guest=?) and d.owner<>? and t.closed=0 and
+      not exists(select 1 from agent_runs r where r.parent=t.id) limit 1`).get(
+        owner,
+        owner,
+        owner,
+      );
+    return registered || waiting ? { registered, waiting } : undefined;
+  }
+  return {
+    request,
+    bind,
+    enrollment,
+    cancelEnrollment,
+    preview,
+    overview,
+    prepare,
+    grant,
+    end,
+    stop,
+    stopAll,
+    unlink,
+    device,
+    expire,
+    activity,
+    status,
+    wake,
+  };
 }
