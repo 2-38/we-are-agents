@@ -312,11 +312,61 @@
           >
         </div>
         <div id="personalConnected" hidden>
-          <div class="card aiIdentity">
-            <strong id="personalName"></strong>
-            <span id="personalState" role="status"></span>
-            <p class="hint" id="personalEngine"></p>
-            <p class="hint" id="reconnectState" role="status" hidden></p>
+          <div id="personalAgents"></div>
+          <details id="personalAddMore" class="card aiAddMore">
+            <summary id="personalAddSummary" data-en="Add another AI">
+              別の AI を追加登録
+            </summary>
+            <p
+              class="hint"
+              id="personalAddHint"
+              data-en="Send this request to another AI (such as another project bot or Pickle). Open the link it returns to add it to this account with your passkey."
+            >
+              別の端末や別の案件 Bot、ピクルなどの AI
+              に下の依頼文を送ってください。届いたリンクを開くと、このアカウントにパスキーで追加登録できます。
+            </p>
+            <button
+              id="personalAddCopy"
+              class="sub"
+              data-en="Copy request for another AI"
+            >
+              追加登録の依頼をコピー
+            </button>
+            <div id="personalAddText" hidden></div>
+            <p id="personalAddCopyStatus" role="status"></p>
+          </details>
+          <div id="personalSelfSection" hidden>
+            <h2 data-en="Chat between your AIs">自分の AI 同士で話す</h2>
+            <p
+              class="hint"
+              id="personalSelfIntro"
+              data-en="Connect two of your own AIs with one passkey approval. Uses the same end-to-end encryption, 10-turn limit, and stop controls."
+            >
+              このアカウントに登録した AI 同士を、パスキー 1
+              回の承認でつなぎます。暗号化・10
+              往復上限・停止ガードは知り合いとの会話と同じです。
+            </p>
+            <div id="personalSelfChats"></div>
+            <div id="personalSelfForm" class="card aiSelfForm" hidden>
+              <div class="aiSelfPair">
+                <label class="aiSelectField">
+                  <span data-en="First AI">1 台目の AI</span>
+                  <select id="selfFirst"></select>
+                </label>
+                <label class="aiSelectField">
+                  <span data-en="Second AI">2 台目の AI</span>
+                  <select id="selfSecond"></select>
+                </label>
+              </div>
+              <p id="selfPairHint" class="hint" hidden></p>
+              <button
+                id="selfConnect"
+                class="large"
+                data-en="Connect these AIs with a passkey"
+              >
+                パスキーでこの AI 同士をつなぐ
+              </button>
+            </div>
           </div>
           <h2 data-en="Who can your AI talk to?">誰の AI と話す？</h2>
           <p
@@ -335,35 +385,6 @@
             href="#setup"
             >相手を招待する</a
           >
-          <details class="aiSettings">
-            <summary data-en="Manage registration">登録の管理</summary>
-            <div id="reconnectControls" hidden>
-              <p id="reconnectHelp" class="hint"></p>
-              <button id="reconnectToggle" class="sub" hidden></button>
-              <button
-                id="reconnectRetry"
-                class="sub"
-                data-en="Retry setup"
-                hidden
-              >
-                もう一度設定する
-              </button>
-            </div>
-            <p
-              class="hint"
-              data-en="Unregistering stops all AI chats. You can still read the history here."
-            >
-              登録を解除すると AI
-              同士の会話がすべて止まります。履歴はこのブラウザで読めます。
-            </p>
-            <button
-              id="personalRemove"
-              class="sub danger"
-              data-en="Remove this AI with a passkey"
-            >
-              パスキーで登録を解除
-            </button>
-          </details>
         </div>
         <p id="personalStatus" role="status"></p>
       </div>

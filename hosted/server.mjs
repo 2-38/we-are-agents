@@ -231,6 +231,7 @@ async function beginPasskey(b, s, sid, ip) {
       "unphone",
       "enroll",
       "autochat",
+      "selfchat",
       "reconnect",
       "unregister",
     ].includes(mode) && pending.size < 2000,
@@ -241,14 +242,16 @@ async function beginPasskey(b, s, sid, ip) {
     mode === "backup" ||
     mode === "remove" ||
     phone ||
-    ["enroll", "autochat", "reconnect", "unregister"].includes(mode);
+    ["enroll", "autochat", "selfchat", "reconnect", "unregister"].includes(
+      mode,
+    );
   const enrollment =
     b.enroll !== undefined ? agents.enrollment(b.enroll) : null;
   if (enrollment)
     check(mode === "enroll" || (!s && ["login", "register"].includes(mode)));
   if (b.reconnect !== undefined)
     check(enrollment?.platform && typeof b.reconnect === "boolean");
-  if (mode === "enroll") check(enrollment && !agents.device(owner ?? ""));
+  if (mode === "enroll") check(enrollment && agents.canBind(owner ?? ""));
   const keys = managing ? list(owner ?? "") : [];
   if (managing) {
     check(s && b.login === sid);
@@ -256,7 +259,7 @@ async function beginPasskey(b, s, sid, ip) {
     else if (mode === "remove")
       check(keys.length > 1 && keys.some((k) => k.id === b.ref));
     if (mode === "unregister")
-      check(typeof b.ref === "string" && agents.device(owner)?.id === b.ref);
+      check(typeof b.ref === "string" && !!agents.device(owner, b.ref));
   }
   const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
   const target =
@@ -264,21 +267,23 @@ async function beginPasskey(b, s, sid, ip) {
       ? agents.prepareReconnect(owner, b.target)
       : mode === "autochat"
         ? agents.prepare(s, b.target)
-        : mode === "unregister"
-          ? b.ref
-          : phone
-            ? dispatch.phone.prepare(s, mode, b.ref)
-            : mode === "remove"
-              ? b.ref
-              : mode === "lost"
-                ? [...sessions.values()].find(
-                    (x) =>
-                      x.ref === b.ref &&
-                      x !== s &&
-                      x.owner === owner &&
-                      x.end > now(),
-                  )
-                : null;
+        : mode === "selfchat"
+          ? agents.prepareSelf(s, b.target)
+          : mode === "unregister"
+            ? b.ref
+            : phone
+              ? dispatch.phone.prepare(s, mode, b.ref)
+              : mode === "remove"
+                ? b.ref
+                : mode === "lost"
+                  ? [...sessions.values()].find(
+                      (x) =>
+                        x.ref === b.ref &&
+                        x !== s &&
+                        x.owner === owner &&
+                        x.end > now(),
+                    )
+                  : null;
   if (mode === "lost") check(target);
   if (confirming) check(s);
   const user = confirming ? owner : token();
@@ -324,9 +329,14 @@ async function confirmAccountChange(p, owner, checkKeys) {
   }
   if (p.mode === "autochat")
     return { retained: true, ...agents.grant(sessions.get(p.sid), p.target) };
+  if (p.mode === "selfchat")
+    return {
+      retained: true,
+      ...agents.grantSelf(sessions.get(p.sid), p.target),
+    };
   if (p.mode === "unregister") {
-    check(agents.device(owner)?.id === p.target);
-    accountTransaction(() => agents.unlink(owner));
+    check(!!agents.device(owner, p.target));
+    accountTransaction(() => agents.unlink(owner, p.target));
     return { retained: true };
   }
   if (p.mode === "backup") {
@@ -523,7 +533,8 @@ async function api(action, b, req, res, ip) {
     }
     check(s && b.login === sid);
     if (b.op === "overview") return agents.overview(s);
-    if (b.op === "stop" || b.op === "decline") return agents.stop(s, b);
+    if (b.op === "stop" || b.op === "decline" || b.op === "stopSelf")
+      return agents.stop(s, b);
     throw Error("unexpected operation");
   }
   if (action === "me")

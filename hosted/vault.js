@@ -340,6 +340,7 @@ import {
   unwrapIdentity,
   dialogChannel,
   grantAgent,
+  chatToken,
 } from "./channel.js";
 async function keyStore(mode, fn) {
   const db = await new Promise((resolve, reject) => {
@@ -424,5 +425,20 @@ export async function prepareAgent(scope, agent, peer) {
     pub,
     envelope,
     incoming: peer.theirs,
+  };
+}
+export async function prepareSelfChat(scope, first, second) {
+  const chatScope = chatToken();
+  const a = await grantAgent(location.origin, first, chatScope);
+  const b = await grantAgent(location.origin, second, chatScope);
+  await remember(scope, a.pub, a.privateKey);
+  return {
+    first: first.id,
+    second: second.id,
+    scope: chatScope,
+    firstPub: a.pub,
+    firstEnvelope: a.envelope,
+    secondPub: b.pub,
+    secondEnvelope: b.envelope,
   };
 }

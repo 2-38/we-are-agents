@@ -2724,7 +2724,8 @@ header .bar #languageToggle + :last-child {
 #entryCopyStatus:empty,
 #enrollNotice:empty,
 #personalStatus:empty,
-#personalCopyStatus:empty {
+#personalCopyStatus:empty,
+#personalAddCopyStatus:empty {
   display: none;
 }
 .aiIdentity,
@@ -2748,7 +2749,8 @@ header .bar #languageToggle + :last-child {
   text-align: left;
 }
 .aiIdentity code,
-#personalState {
+#personalState,
+.aiAgentState {
   padding: 4px 10px;
   background: var(--accent-100);
   color: var(--accent-text);
@@ -2759,12 +2761,16 @@ header .bar #languageToggle + :last-child {
   margin-top: 20px;
 }
 #personalCopy,
-#personalRemove {
+#personalAddCopy,
+#personalRemove,
+.aiRemove,
+#selfConnect {
   width: 100%;
   margin: 4px 0 10px;
 }
 #entryText textarea,
-#personalText textarea {
+#personalText textarea,
+#personalAddText textarea {
   width: 100%;
   resize: vertical;
 }
@@ -2898,4 +2904,93 @@ header .bar #languageToggle + :last-child {
 }
 #personalPanel:has(#personalConnected:not([hidden])) {
   margin-bottom: 18px;
+}
+#personalAgents {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 18px;
+}
+.aiCard {
+  margin: 0;
+}
+.aiCard > .aiSettings {
+  flex-basis: 100%;
+  margin: 8px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--gray-300);
+}
+.aiCard > .aiSettings > div:not([hidden]) {
+  border-bottom: 1px solid var(--gray-300);
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+}
+.aiCard .aiReconnectState {
+  margin-top: 6px;
+}
+.aiCard .aiMark {
+  font-size: 12px;
+  opacity: 0.85;
+}
+.aiAddMore {
+  margin: 14px 0 20px;
+  text-align: left;
+}
+.aiAddMore summary {
+  font-weight: 600;
+}
+.aiAddMore > p {
+  margin: 10px 0;
+}
+#personalSelfSection {
+  margin: 20px 0 24px;
+}
+#personalSelfChats {
+  margin: 10px 0 14px;
+}
+.aiSelfForm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.aiSelfPair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.aiSelectField {
+  flex: 1 1 140px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  font-size: 13px;
+}
+.aiSelectField select,
+.aiPicker {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--gray-400);
+  border-radius: 8px;
+  background: var(--bg, #fff);
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+.aiPeerPick {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 13px;
+  max-width: 100%;
+}
+.aiPeerPick span {
+  color: var(--gray-700, inherit);
+  font-size: 12px;
 }

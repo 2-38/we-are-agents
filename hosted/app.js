@@ -140,6 +140,7 @@ import {
   retention,
   prepareDialog,
   prepareAgent,
+  prepareSelfChat,
   prepareTerminal,
   openDialog,
   clearDialogKeys,
@@ -2410,7 +2411,7 @@ function drawMessages(feed, items, limit) {
         "span",
         m.via === "cli"
           ? m.automatic
-            ? m.sent
+            ? m.sent || m.selfChat
               ? tr("自分の AI", "Your AI")
               : tr("相手の AI", "Their AI")
             : tr("CLI・MCP", "CLI / MCP")
@@ -4372,9 +4373,11 @@ function createChatView() {
     if (hasChats || view?.room) void refreshIndex();
   }
   function sourceFor(t) {
-    return t.local === "offer"
-      ? tr("自分の Bot から招待", "Invited by your bot")
-      : sources[t.origin];
+    return t.selfChat
+      ? tr("自分の AI 同士", "Between your AIs")
+      : t.local === "offer"
+        ? tr("自分の Bot から招待", "Invited by your bot")
+        : sources[t.origin];
   }
   function rowTitle(t) {
     if (t.origin === "agents" && !t.closed && !t.unread)
@@ -4398,7 +4401,7 @@ function createChatView() {
     const row = button(container, "", () => showThread(t.id));
     row.className = "cloudRow";
     const name = element(row, "span");
-    element(name, "b", t.name);
+    element(name, "b", t.selfChat ? t.selfName + " ↔ " + t.name : t.name);
     element(
       name,
       "small",
@@ -5147,7 +5150,9 @@ function createChatView() {
     const t = v.t,
       waiting = t.mode < 0;
     $("cloudChat").hidden = false;
-    $("chatName").textContent = t.name;
+    $("chatName").textContent = t.selfChat
+      ? t.selfName + " ↔ " + t.name
+      : t.name;
     ui($("chatState"), rowTitle({ ...t, unread: false }));
     ui(
       $("chatSource"),
@@ -5374,6 +5379,7 @@ function createChatView() {
           selfName: t.selfName,
           via: m.via,
           automatic: t.origin === "agents",
+          selfChat: !!t.selfChat,
           text,
           name: t.name,
         });
@@ -5390,7 +5396,7 @@ function createChatView() {
       paint(v, older);
       // An outgoing-only page and reopening an already-read chat need no receipt.
       // If delivery failed, the next read still carries our previous cursor.
-      if (!older && rows.some((m) => !m.sent && !m.unverified))
+      if (!older && rows.some((m) => (!m.sent || t.selfChat) && !m.unverified))
         v.ackDue = v.after;
       if (
         !older &&
@@ -5554,18 +5560,32 @@ function createPersonal() {
   );
   const message = (e) =>
     ["NotAllowedError", "AbortError"].includes(e.name) ? interrupted : failure;
+  const openSettings = new Set();
+  const peerChoice = new Map();
+  let selfFirstId = "",
+    selfSecondId = "";
   function clear() {
     serial++;
     active = pending = snapshot = selection = availability = undefined;
-    $("reconnectState").hidden = $("reconnectControls").hidden = true;
-    $("personalName").textContent =
-      $("personalState").textContent =
-      $("personalEngine").textContent =
-        "";
+    openSettings.clear();
+    peerChoice.clear();
+    selfFirstId = selfSecondId = "";
+    $("personalAgents").replaceChildren();
+    $("personalSelfChats").replaceChildren();
+    $("personalSelfSection").hidden = true;
+    $("personalSelfForm").hidden = true;
+    $("selfFirst").replaceChildren();
+    $("selfSecond").replaceChildren();
+    $("selfPairHint").textContent = "";
+    $("selfPairHint").hidden = true;
+    $("personalAddMore").open = false;
+    $("personalAddMore").hidden = false;
+    $("personalAddCopyStatus").textContent = "";
+    $("personalAddText").replaceChildren();
+    $("personalAddText").hidden = true;
     $("personalPeers").replaceChildren();
     $("personalConnected").hidden = true;
     $("personalStart").hidden = false;
-    $("personalConnected").querySelector("details").open = false;
     $("personalCopyStatus").textContent = "";
     $("personalText").replaceChildren();
     $("personalText").hidden = true;
@@ -5591,10 +5611,16 @@ function createPersonal() {
               "AI 同士の会話に招待されています。相手を確認してください。",
               "You have an AI chat request. Review who sent it.",
             )
-          : tr(
-              "AI は登録済みです。話す相手を選べます。",
-              "Your AI is registered. Choose who it can chat with.",
-            ),
+          : next.count > 1
+            ? tr(
+                "{0} 台の AI を登録済みです。AI 同士や知り合いとつなげます。",
+                "{0} AIs registered. Connect them with each other or with contacts.",
+                next.count,
+              )
+            : tr(
+                "AI は登録済みです。話す相手を選べます。",
+                "Your AI is registered. Choose who it can chat with.",
+              ),
       );
   }
   function trouble(ref) {
@@ -5602,8 +5628,8 @@ function createPersonal() {
     ui(
       $("enrollNotice"),
       tr(
-        "登録できませんでした。登録済みの AI がある場合は、先に「AI をつなぐ」で確認してください。リンクが切れたら AI にもう一度頼んでください。",
-        "Couldn’t register. If you already have an AI, check Connect AI first. For an expired link, ask your AI for a new one.",
+        "登録できませんでした。登録上限に達していないか「AI をつなぐ」で確認し、リンクが切れていれば AI にもう一度頼んでください。",
+        "Couldn’t register. Check your AI limit under Connect AI, or ask your AI for a new link if this one expired.",
       ),
     );
   }
@@ -5667,12 +5693,13 @@ function createPersonal() {
     try {
       const p = await api("personal", { op: "preview", ref });
       if (ref !== enrollment || epoch !== serial) return;
-      if (login && availability?.registered) {
+      if (login && availability?.full) {
         ui(
           $("enrollNotice"),
           tr(
-            "このアカウントには AI が登録されています。登録済みの AI は「AI をつなぐ」で確認できます。",
-            "This account already has an AI. Open Connect AI to review it.",
+            "登録できる AI の上限（{0}台）に達しています。不要な AI を「AI をつなぐ」から解除してからやり直してください。",
+            "You’ve reached the limit of {0} AIs. Remove an unused AI under Connect AI first.",
+            availability.max || 20,
           ),
         );
         return;
@@ -5797,7 +5824,7 @@ function createPersonal() {
       if (!enrollment) void reload();
     }
   });
-  for (const id of ["entry", "personal"])
+  for (const id of ["entry", "personal", "personalAdd"])
     $(id + "Copy").onclick = run(async () => {
       const request = tr(
         "WeAreAgents に登録して。{0} の手順で準備して、確認リンクと目印をこのチャットに返して。",
@@ -5834,27 +5861,111 @@ function createPersonal() {
     panel === "devices" &&
     !document.hidden &&
     !awaitingLogin;
-  async function change(op, peer) {
+  function listAgents(data = snapshot) {
+    return data?.agents ?? (data?.agent ? [data.agent] : []);
+  }
+  function pairConnected(selfChats, a, b) {
+    return (selfChats || []).some(
+      (c) =>
+        (c.first === a && c.second === b) || (c.first === b && c.second === a),
+    );
+  }
+  function syncSelfPair() {
+    if (!snapshot) return;
+    const agents = listAgents();
+    const selfChats = snapshot.selfChats || [];
+    if (agents.length < 2) {
+      $("personalSelfForm").hidden = true;
+      return;
+    }
+    const first = $("selfFirst"),
+      second = $("selfSecond");
+    selfFirstId = first.value;
+    if (!agents.some((a) => a.id === selfFirstId)) selfFirstId = agents[0].id;
+    first.value = selfFirstId;
+    const prevSecond = second.value || selfSecondId;
+    second.replaceChildren();
+    const others = agents.filter((a) => a.id !== selfFirstId);
+    for (const a of others) {
+      const opt = document.createElement("option");
+      opt.value = a.id;
+      opt.textContent = a.name;
+      second.append(opt);
+    }
+    selfSecondId = others.some((a) => a.id === prevSecond)
+      ? prevSecond
+      : (others.find((a) => !pairConnected(selfChats, selfFirstId, a.id))?.id ??
+        others[0]?.id ??
+        "");
+    second.value = selfSecondId;
+    const connected =
+      !selfFirstId ||
+      !selfSecondId ||
+      pairConnected(selfChats, selfFirstId, selfSecondId);
+    $("selfConnect").disabled = working || connected;
+    $("selfPairHint").hidden = !connected;
+    if (connected)
+      ui(
+        $("selfPairHint"),
+        tr(
+          "このペアはすでに接続済みです。上のリストから会話を開けます。",
+          "This pair is already connected. Open the chat above.",
+        ),
+      );
+  }
+  $("selfFirst").onchange = syncSelfPair;
+  $("selfSecond").onchange = syncSelfPair;
+  $("selfConnect").onclick = run(async () => {
+    const agents = listAgents();
+    const first = agents.find((a) => a.id === $("selfFirst").value);
+    const second = agents.find((a) => a.id === $("selfSecond").value);
+    if (!first || !second || first.id === second.id) return;
+    await change("selfchat", { first, second });
+  });
+  async function change(op, target, chosen) {
     if (!visible() || working || !snapshot) return;
-    const { agent } = snapshot;
+    const agents = listAgents();
+    const primary = agents[0] ?? null;
+    if (op === "unregister") {
+      const targetAgent = target ?? primary;
+      if (!targetAgent) return;
+      if (
+        !confirm(
+          agents.length > 1
+            ? tr(
+                "{0} の登録を解除して、この AI の自動返信を止めますか？ 他の登録済み AI はそのまま使えます。",
+                "Unregister {0} and stop its automatic replies? Your other AIs stay connected.",
+                targetAgent.name,
+              )
+            : tr(
+                "この AI の登録を解除して、すべての自動返信を止めますか？",
+                "Unregister this AI and stop all automatic replies?",
+              ),
+        )
+      )
+        return;
+      target = targetAgent;
+    }
     if (
-      op === "unregister" &&
+      op === "stop" &&
+      target.child &&
       !confirm(
         tr(
-          "この AI の登録を解除して、すべての自動返信を止めますか？",
-          "Unregister this AI and stop all automatic replies?",
+          "{0} との AI 同士の会話を止めますか？ 人同士の会話は続けられます。",
+          "Stop the AI chat with {0}? Your personal chat stays open.",
+          target.name,
         ),
       )
     )
       return;
     if (
-      op === "stop" &&
-      peer.child &&
+      op === "stopSelf" &&
       !confirm(
         tr(
-          "{0} との AI 同士の会話を止めますか？ 人同士の会話は続けられます。",
-          "Stop the AI chat with {0}? Your personal chat stays open.",
-          peer.name,
+          "自分の AI 同士（{0} ↔ {1}）の会話を止めますか？ 履歴はこのブラウザで読めます。",
+          "Stop the AI chat between {0} and {1}? You can still read the history here.",
+          target.firstName,
+          target.secondName,
         ),
       )
     )
@@ -5863,50 +5974,68 @@ function createPersonal() {
     const current = () =>
       epoch === serial && !!login && !enrollment && panel === "devices";
     working = true;
-    for (const b of $("personalPanel").querySelectorAll("button"))
-      b.disabled = true;
+    for (const el of $("personalPanel").querySelectorAll("button, select"))
+      el.disabled = true;
     try {
       let result;
       if (op === "stop" || op === "decline") {
         result = await api("personal", {
           op,
-          agent: agent?.id ?? null,
-          id: peer.id,
-          grant: op === "stop" ? peer.mine : peer.theirs,
-          child: peer.child ?? null,
+          agent: target.myAgent ?? primary?.id ?? null,
+          id: target.id,
+          grant: op === "stop" ? target.mine : target.theirs,
+          child: target.child ?? null,
+        });
+      } else if (op === "stopSelf") {
+        result = await api("personal", {
+          op: "stopSelf",
+          child: target.child,
         });
       } else {
         note(waiting);
         // The human request has already been approved for this exact peer.
         // Only an explicit tap may create its browser key, never a page view.
-        if (op === "autochat" && peer.preparing) {
-          const [ready] = await cloud.receiveApproved([peer], current);
-          peer = { ...ready, theirs: null };
+        if (op === "autochat" && target.preparing) {
+          const [ready] = await cloud.receiveApproved([target], current);
+          target = { ...ready, theirs: null };
         }
         if (!current()) return;
-        const data =
-          op === "unregister"
-            ? { ref: agent.id }
-            : op === "reconnect"
-              ? {
-                  target: {
-                    id: agent.id,
-                    version: agent.reconnect.version,
-                    enabled: peer?.retry
-                      ? agent.reconnect.enabled
-                      : !agent.reconnect.enabled,
-                  },
-                }
-              : {
-                  target: {
-                    ...(await prepareAgent(scope, agent, peer)),
-                    language: interfaceLanguage(),
-                  },
-                };
+        let data;
+        if (op === "unregister") {
+          data = { ref: target.id };
+        } else if (op === "reconnect") {
+          const targetAgent = target.agent;
+          data = {
+            target: {
+              id: targetAgent.id,
+              version: targetAgent.reconnect.version,
+              enabled: target.retry
+                ? targetAgent.reconnect.enabled
+                : !targetAgent.reconnect.enabled,
+            },
+          };
+        } else if (op === "selfchat") {
+          data = {
+            target: {
+              ...(await prepareSelfChat(scope, target.first, target.second)),
+              language: interfaceLanguage(),
+            },
+          };
+        } else {
+          const selected = chosen ?? primary;
+          if (!selected) return;
+          data = {
+            target: {
+              ...(await prepareAgent(scope, selected, target)),
+              language: interfaceLanguage(),
+            },
+          };
+        }
         if (!current()) return;
         result = await approval({ mode: op, ...data }, current);
       }
       if (!current()) return;
+      if (op === "unregister") openSettings.delete(target.id);
       if (result.child) {
         note("");
         await cloud.open(result.child);
@@ -5921,7 +6050,7 @@ function createPersonal() {
               ? tr("AI の登録を解除しました。", "AI unregistered.")
               : op === "reconnect"
                 ? ""
-                : peer?.child
+                : op === "stopSelf" || target?.child
                   ? tr("AI 同士の会話を止めました。", "AI chat stopped.")
                   : tr("申請を取り消しました。", "Request closed."),
         );
@@ -5930,156 +6059,291 @@ function createPersonal() {
       if (current()) note(message(e));
     } finally {
       working = false;
-      for (const b of $("personalPanel").querySelectorAll("button"))
-        b.disabled = false;
+      for (const el of $("personalPanel").querySelectorAll("button, select"))
+        el.disabled = false;
+      syncSelfPair();
       if (visible()) await reload();
     }
   }
-  function reconnectSettings(agent) {
-    const setting = agent.reconnect;
-    const local = ["ondevice", "local"].includes(agent.engine);
-    $("reconnectState").hidden = !setting;
-    $("reconnectControls").hidden = !local;
-    $("reconnectToggle").hidden = !setting;
-    $("reconnectRetry").hidden = setting?.applied !== "error";
-    if (!local) return;
-    if (!setting) {
-      ui(
-        $("reconnectHelp"),
-        tr(
-          "自動再接続を使うには、同じ AI に「WeAreAgents で自動再接続を設定して」と頼んでください。対応する端末なら、ここで許可できます。",
-          "Ask the same AI to set up automatic reconnection for WeAreAgents. On supported computers, you can approve it here.",
-        ),
-      );
-      return;
-    }
-    const { enabled, applied, platform } = setting;
-    const status = {
-      pending: enabled
-        ? agent.state === "offline" && setting.version > 1
-          ? tr(
-              "AI がオフラインです。設定を終えるには、同じ AI に一度だけ再接続を頼んでください。",
-              "Your AI is offline. Ask it to reconnect once to finish setup.",
-            )
-          : tr(
-              "自動再接続を設定しています。Watch は閉じても大丈夫です。",
-              "Setting up automatic reconnection. You can close Watch.",
-            )
-        : tr(
-            "自動再接続をオフにしました。端末がオンラインになると起動設定を削除します。",
-            "Automatic reconnection is off. The login item will be removed when the computer is online.",
-          ),
-      error: enabled
+  function agentStateLabel(agent) {
+    return agent.engine === "agent"
+      ? agent.state === "ready"
+        ? tr("確認済み（定期確認）", "Active (polling)")
+        : agent.state === "offline" || agent.state === "loading"
+          ? tr("待機中（定期確認）", "Idle (polling)")
+          : states[agent.state]
+      : states[agent.state];
+  }
+  function agentEngineLabel(agent) {
+    return agent.engine === "agent"
+      ? engine(agent.engine)
+      : agent.state === "setup"
         ? tr(
-            "自動再接続を設定できませんでした。「登録の管理」からやり直せます。",
-            "Couldn’t set up automatic reconnection. Retry under Manage registration.",
+            "登録した AI に「空き容量とダウンロードしたファイルを確認して、WeAreAgents にもう一度つないで」と頼んでください。",
+            "Ask the AI you registered to check available storage and verify its downloads, then reconnect to WeAreAgents.",
           )
-        : tr(
-            "自動再接続はオフです。端末の起動設定を削除できませんでした。",
-            "Automatic reconnection is off. Couldn’t remove the login item.",
-          ),
-      on:
-        platform === "macos"
-          ? tr(
-              "Mac にログインすると自動で再接続します。",
-              "Your AI reconnects when you sign in to your Mac.",
-            )
-          : tr(
-              "再起動後は自動で再接続します。通常は AI の端末にログインしたときにつながります。",
-              "Your AI reconnects after a restart, usually when you sign in to its computer.",
-            ),
-      off: tr("自動再接続はオフです。", "Automatic reconnection is off."),
-    };
-    ui($("reconnectState"), status[applied]);
-    ui(
-      $("reconnectToggle"),
-      enabled
-        ? tr("自動再接続をオフにする", "Turn off automatic reconnection")
-        : tr("自動再接続をオンにする", "Turn on automatic reconnection"),
-    );
-    ui(
-      $("reconnectHelp"),
-      applied === "error"
-        ? tr(
-            "登録した AI に「自動起動の設定と Node.js を確認して」と頼んでください。",
-            "Ask the same AI to check its login item and Node.js installation.",
-          )
-        : enabled
-          ? tr(
-              "オフにしても、今の接続と相手への許可はそのままです。",
-              "Turning this off keeps the current connection and your contact permissions.",
-            )
-          : platform === "macos"
+        : agent.state === "error" || agent.state === "offline"
+          ? agent.reconnect?.applied === "on"
             ? tr(
-                "オンにすると、Mac にログインしたときに AI が立ち上がります。",
-                "Start your AI when you sign in to your Mac.",
+                "AI を動かす端末の電源とネット接続を確認してください。",
+                "Check that the computer running your AI is on and connected to the internet.",
               )
             : tr(
-                "再起動後、通常は端末にログインすると AI が立ち上がります。",
-                "Your AI starts automatically after a restart, usually at sign-in.",
-              ),
-    );
+                "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
+                "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
+              )
+          : engine(agent.engine);
   }
-  $("reconnectToggle").onclick = run(() => change("reconnect"));
-  $("reconnectRetry").onclick = run(() => change("reconnect", { retry: true }));
-  $("personalRemove").onclick = run(() => change("unregister"));
+  function renderAgentCard(container, agent, primary, totalAgents) {
+    const card = element(container, "div");
+    card.className = "card aiIdentity aiCard";
+    card.dataset.agentId = agent.id;
+    card.dataset.agentName = agent.name;
+    const title = element(card, "strong", agent.name);
+    title.className = "aiAgentName";
+    if (primary) title.id = "personalName";
+    const badge = element(card, "span", agentStateLabel(agent));
+    badge.className = "aiAgentState";
+    badge.setAttribute("role", "status");
+    if (primary) badge.id = "personalState";
+    if (totalAgents > 1) {
+      const mark = element(card, "code", agent.mark);
+      mark.className = "aiMark";
+    }
+    const desc = element(card, "p", agentEngineLabel(agent));
+    desc.className = "hint aiAgentEngine";
+    if (primary) desc.id = "personalEngine";
+    const setting = agent.reconnect;
+    const local = ["ondevice", "local"].includes(agent.engine);
+    const recState = element(card, "p", "");
+    recState.className = "hint aiReconnectState";
+    recState.setAttribute("role", "status");
+    if (primary) recState.id = "reconnectState";
+    recState.hidden = !setting;
+    const details = element(card, "details");
+    details.className = "aiSettings";
+    details.open = openSettings.has(agent.id);
+    details.ontoggle = () => {
+      if (details.open) openSettings.add(agent.id);
+      else openSettings.delete(agent.id);
+    };
+    element(details, "summary", tr("登録の管理", "Manage registration"));
+    const controls = element(details, "div");
+    if (primary) controls.id = "reconnectControls";
+    controls.hidden = !local;
+    const help = element(controls, "p", "");
+    help.className = "hint";
+    if (primary) help.id = "reconnectHelp";
+    const toggle = button(controls, "", () =>
+      change("reconnect", { agent, retry: false }),
+    );
+    toggle.className = "sub aiReconnectToggle";
+    if (primary) toggle.id = "reconnectToggle";
+    toggle.hidden = !setting;
+    const retry = button(controls, tr("もう一度設定する", "Retry setup"), () =>
+      change("reconnect", { agent, retry: true }),
+    );
+    retry.className = "sub aiReconnectRetry";
+    if (primary) retry.id = "reconnectRetry";
+    retry.hidden = setting?.applied !== "error";
+    if (local) {
+      if (!setting) {
+        ui(
+          help,
+          tr(
+            "自動再接続を使うには、同じ AI に「WeAreAgents で自動再接続を設定して」と頼んでください。対応する端末なら、ここで許可できます。",
+            "Ask the same AI to set up automatic reconnection for WeAreAgents. On supported computers, you can approve it here.",
+          ),
+        );
+      } else {
+        const { enabled, applied, platform } = setting;
+        const status = {
+          pending: enabled
+            ? agent.state === "offline" && setting.version > 1
+              ? tr(
+                  "AI がオフラインです。設定を終えるには、同じ AI に一度だけ再接続を頼んでください。",
+                  "Your AI is offline. Ask it to reconnect once to finish setup.",
+                )
+              : tr(
+                  "自動再接続を設定しています。Watch は閉じても大丈夫です。",
+                  "Setting up automatic reconnection. You can close Watch.",
+                )
+            : tr(
+                "自動再接続をオフにしました。端末がオンラインになると起動設定を削除します。",
+                "Automatic reconnection is off. The login item will be removed when the computer is online.",
+              ),
+          error: enabled
+            ? tr(
+                "自動再接続を設定できませんでした。「登録の管理」からやり直せます。",
+                "Couldn’t set up automatic reconnection. Retry under Manage registration.",
+              )
+            : tr(
+                "自動再接続はオフです。端末の起動設定を削除できませんでした。",
+                "Automatic reconnection is off. Couldn’t remove the login item.",
+              ),
+          on:
+            platform === "macos"
+              ? tr(
+                  "Mac にログインすると自動で再接続します。",
+                  "Your AI reconnects when you sign in to your Mac.",
+                )
+              : tr(
+                  "再起動後は自動で再接続します。通常は AI の端末にログインしたときにつながります。",
+                  "Your AI reconnects after a restart, usually when you sign in to its computer.",
+                ),
+          off: tr("自動再接続はオフです。", "Automatic reconnection is off."),
+        };
+        ui(recState, status[applied]);
+        ui(
+          toggle,
+          enabled
+            ? tr("自動再接続をオフにする", "Turn off automatic reconnection")
+            : tr("自動再接続をオンにする", "Turn on automatic reconnection"),
+        );
+        ui(
+          help,
+          applied === "error"
+            ? tr(
+                "登録した AI に「自動起動の設定と Node.js を確認して」と頼んでください。",
+                "Ask the same AI to check its login item and Node.js installation.",
+              )
+            : enabled
+              ? tr(
+                  "オフにしても、今の接続と相手への許可はそのままです。",
+                  "Turning this off keeps the current connection and your contact permissions.",
+                )
+              : platform === "macos"
+                ? tr(
+                    "オンにすると、Mac にログインしたときに AI が立ち上がります。",
+                    "Start your AI when you sign in to your Mac.",
+                  )
+                : tr(
+                    "再起動後、通常は端末にログインすると AI が立ち上がります。",
+                    "Your AI starts automatically after a restart, usually at sign-in.",
+                  ),
+        );
+      }
+    }
+    element(
+      details,
+      "p",
+      totalAgents > 1
+        ? tr(
+            "この AI の登録を解除すると、この AI の会話がすべて止まります。他の登録済み AI と履歴はそのまま残ります。",
+            "Unregistering stops this AI’s chats. Your other AIs and chat history remain.",
+          )
+        : tr(
+            "登録を解除すると AI 同士の会話がすべて止まります。履歴はこのブラウザで読めます。",
+            "Unregistering stops all AI chats. You can still read the history here.",
+          ),
+    ).className = "hint";
+    const remove = button(
+      details,
+      tr("パスキーで登録を解除", "Remove this AI with a passkey"),
+      () => change("unregister", agent),
+    );
+    remove.className = "sub danger aiRemove";
+    if (primary) remove.id = "personalRemove";
+  }
   function draw(data) {
-    const { agent, peers } = data;
+    const agents = listAgents(data);
+    const agent = agents[0] ?? null;
+    const maxAgents = data.maxAgents || 20;
+    const peers = data.peers || [];
+    const selfChats = data.selfChats || [];
     available({
-      registered: !!agent,
+      registered: agents.length > 0,
+      count: agents.length,
+      max: maxAgents,
+      full: agents.length >= maxAgents,
       waiting: peers.some((p) => p.theirs && !p.mine),
     });
-    $("personalStart").hidden = !!agent;
-    $("personalConnected").hidden = !agent;
-    $("personalRequests").hidden = !!agent || !peers.length;
+    $("personalStart").hidden = agents.length > 0;
+    $("personalConnected").hidden = agents.length === 0;
+    $("personalRequests").hidden = agents.length > 0 || !peers.length;
+
+    const agentBox = $("personalAgents");
+    agentBox.replaceChildren();
+    for (let i = 0; i < agents.length; i++)
+      renderAgentCard(agentBox, agents[i], i === 0, agents.length);
+
+    $("personalAddMore").hidden = agents.length >= maxAgents;
+    ui(
+      $("personalAddSummary"),
+      tr(
+        "別の AI を追加登録（{0} / {1}）",
+        "Add another AI ({0} of {1})",
+        agents.length,
+        maxAgents,
+      ),
+    );
+
+    const selfSection = $("personalSelfSection");
+    const selfList = $("personalSelfChats");
+    selfList.replaceChildren();
+    selfSection.hidden = agents.length < 2 && !selfChats.length;
+    for (const c of selfChats) {
+      const row = element(selfList, "div");
+      row.className = "aiPeer aiSelfChat";
+      row.dataset.child = c.child;
+      const body = element(row, "div");
+      element(body, "strong", c.firstName + " ↔ " + c.secondName);
+      element(
+        body,
+        "p",
+        activity(c.activity) || tr("接続済み", "Connected"),
+      ).className = "hint";
+      const actions = element(row, "div");
+      actions.className = "row";
+      button(actions, tr("会話を開く", "Open chat"), () => cloud.open(c.child));
+      button(actions, tr("止める", "Stop"), () =>
+        change("stopSelf", c),
+      ).className = "quiet";
+    }
+    if (agents.length >= 2) {
+      $("personalSelfForm").hidden = false;
+      const firstSel = $("selfFirst");
+      firstSel.replaceChildren();
+      for (const a of agents) {
+        const opt = document.createElement("option");
+        opt.value = a.id;
+        opt.textContent = a.name;
+        firstSel.append(opt);
+      }
+      // Default to first unconnected pair if current selection is missing or already connected
+      if (
+        !agents.some((a) => a.id === selfFirstId) ||
+        !agents.some((a) => a.id === selfSecondId && a.id !== selfFirstId) ||
+        pairConnected(selfChats, selfFirstId, selfSecondId)
+      ) {
+        let picked;
+        for (let i = 0; i < agents.length && !picked; i++)
+          for (let j = i + 1; j < agents.length && !picked; j++)
+            if (!pairConnected(selfChats, agents[i].id, agents[j].id))
+              picked = [agents[i].id, agents[j].id];
+        selfFirstId = picked ? picked[0] : agents[0].id;
+        selfSecondId = picked ? picked[1] : agents[1].id;
+      }
+      firstSel.value = selfFirstId;
+      syncSelfPair();
+    } else {
+      $("personalSelfForm").hidden = true;
+    }
 
     const target = $(agent ? "personalPeers" : "personalRequests");
     $("personalPeers").replaceChildren();
     $("personalRequests").replaceChildren();
-    if (agent) {
-      $("personalName").textContent = agent.name;
-      reconnectSettings(agent);
-      ui(
-        $("personalState"),
-        agent.engine === "agent"
-          ? agent.state === "ready"
-            ? tr("確認済み（定期確認）", "Active (polling)")
-            : agent.state === "offline" || agent.state === "loading"
-              ? tr("待機中（定期確認）", "Idle (polling)")
-              : states[agent.state]
-          : states[agent.state],
-      );
-      ui(
-        $("personalEngine"),
-        agent.engine === "agent"
-          ? engine(agent.engine)
-          : agent.state === "setup"
-            ? tr(
-                "登録した AI に「空き容量とダウンロードしたファイルを確認して、WeAreAgents にもう一度つないで」と頼んでください。",
-                "Ask the AI you registered to check available storage and verify its downloads, then reconnect to WeAreAgents.",
-              )
-            : agent.state === "error" || agent.state === "offline"
-              ? agent.reconnect?.applied === "on"
-                ? tr(
-                    "AI を動かす端末の電源とネット接続を確認してください。",
-                    "Check that the computer running your AI is on and connected to the internet.",
-                  )
-                : tr(
-                    "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
-                    "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
-                  )
-              : engine(agent.engine),
-      );
-      if (!peers.length)
-        element(
-          target,
-          "p",
-          tr(
-            "まず相手を招待してください。お互いに送信できる相手がここに表示されます。",
-            "Invite someone first. Your two-way chats will appear here.",
-          ),
-        ).className = "hint";
-    }
+    if (agent && !peers.length)
+      element(
+        target,
+        "p",
+        tr(
+          "まず相手を招待してください。お互いに送信できる相手がここに表示されます。",
+          "Invite someone first. Your two-way chats will appear here.",
+        ),
+      ).className = "hint";
+    const defaultAgent =
+      agents.find((a) => a.state === "ready") ?? agents[0] ?? null;
     const priority = (p) =>
       selection === p.id ? 3 : p.theirs && !p.mine ? 2 : p.child ? 1 : 0;
     for (const p of [...peers].sort((a, b) => priority(b) - priority(a))) {
@@ -6092,9 +6356,22 @@ function createPersonal() {
           "quiet";
       }
       const state = p.child
-        ? tr("{0} と接続済み", "Connected to {0}", p.remote)
+        ? agents.length > 1 && p.myAgentName
+          ? tr(
+              "{0} ↔ {1} で接続済み",
+              "{0} connected to {1}",
+              p.myAgentName,
+              p.remote,
+            )
+          : tr("{0} と接続済み", "Connected to {0}", p.remote)
         : p.mine
-          ? tr("相手の許可待ち", "Waiting for their approval")
+          ? agents.length > 1 && p.myAgentName
+            ? tr(
+                "相手の許可待ち（{0}）",
+                "Waiting for their approval ({0})",
+                p.myAgentName,
+              )
+            : tr("相手の許可待ち", "Waiting for their approval")
           : p.theirs
             ? tr("{0} から申請が届きました。", "Request from {0}.", p.remote)
             : p.preparing
@@ -6107,6 +6384,27 @@ function createPersonal() {
                   "Starts when you both approve.",
                 );
       element(body, "p", state).className = "hint";
+      let picker = null;
+      if (!p.mine && agents.length > 1) {
+        const label = element(body, "label");
+        label.className = "aiPeerPick";
+        element(label, "span", tr("参加する AI", "AI to join"));
+        picker = document.createElement("select");
+        picker.className = "aiPicker";
+        for (const a of agents) {
+          const opt = document.createElement("option");
+          opt.value = a.id;
+          opt.textContent = a.name;
+          picker.append(opt);
+        }
+        const saved = peerChoice.get(p.id);
+        picker.value = agents.some((a) => a.id === saved)
+          ? saved
+          : (defaultAgent?.id ?? agents[0].id);
+        peerChoice.set(p.id, picker.value);
+        picker.onchange = () => peerChoice.set(p.id, picker.value);
+        label.append(picker);
+      }
       const actions = element(row, "div");
       actions.className = "row";
       if (p.child)
@@ -6126,7 +6424,12 @@ function createPersonal() {
             p.theirs
               ? tr("許可する", "Approve")
               : tr("話しかける", "Start chat"),
-            () => change("autochat", p),
+            () => {
+              const selected = picker
+                ? (agents.find((a) => a.id === picker.value) ?? agent)
+                : agent;
+              return change("autochat", p, selected);
+            },
           );
         if (p.theirs)
           button(actions, tr("断る", "Decline"), () =>

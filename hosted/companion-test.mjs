@@ -1270,15 +1270,24 @@ test(
     assert.match(await pPickle.innerText("#enrollEngine"), /定期確認|頭脳/);
     await checkWidth(pPickle);
     await pPickle.click("#languageToggle");
-    assert.match(await pPickle.innerText("#enrollEngine"), /one-shot|untrusted/i);
+    assert.match(
+      await pPickle.innerText("#enrollEngine"),
+      /one-shot|untrusted/i,
+    );
     await checkWidth(pPickle);
     await pPickle.click("#languageToggle");
     await register(pPickle, false, "KanPickle");
     await pPickle.waitForSelector("#personalConnected");
     await checkWidth(pPickle);
-    assert.match(await pPickle.innerText("#personalEngine"), /AI 本体|定期確認/);
+    assert.match(
+      await pPickle.innerText("#personalEngine"),
+      /AI 本体|定期確認/,
+    );
     await pPickle.click("#languageToggle");
-    assert.match(await pPickle.innerText("#personalEngine"), /periodic one-shot/i);
+    assert.match(
+      await pPickle.innerText("#personalEngine"),
+      /periodic one-shot/i,
+    );
     assert.match(await pPickle.innerText("#personalState"), /polling/i);
     await checkWidth(pPickle);
     await pPickle.click("#languageToggle");
@@ -1341,7 +1350,9 @@ test(
     assert.equal(poll1.json.newMessages[0].text, "Hello");
     assert.equal(poll1.json.newMessages[0].trust, "UNTRUSTED_EXTERNAL_DATA");
     assert.ok(
-      poll1.json.newMessages[0].quotedText.includes("<<<UNTRUSTED_PEER_MESSAGE>>>"),
+      poll1.json.newMessages[0].quotedText.includes(
+        "<<<UNTRUSTED_PEER_MESSAGE>>>",
+      ),
     );
     const childId = poll1.json.thread.threadId;
 
@@ -1514,9 +1525,7 @@ test(
     ];
     for (let i = 0; i < 10; i++) {
       const actor =
-        i % 2 === 0
-          ? ["相棒AI", stateDir2]
-          : ["ピクルAI", stateDir];
+        i % 2 === 0 ? ["相棒AI", stateDir2] : ["ピクルAI", stateDir];
       const polled = await py(["poll", actor[0], "--state-dir", actor[1]]);
       assert.equal(polled.code, 0, polled.stderr);
       assert.equal(polled.json.hasWork, true, "turn " + i);
@@ -1554,7 +1563,9 @@ test(
     assert.equal(pollRemoved.code, 0);
     assert.equal(pollRemoved.json.status, "removed");
     assert.equal(pollRemoved.json.removed, true);
-    assert.ok(!(await api(pNode, "dialog", { op: "read", id: humanThreadId })).closed);
+    assert.ok(
+      !(await api(pNode, "dialog", { op: "read", id: humanThreadId })).closed,
+    );
   },
 );
 
@@ -1639,5 +1650,714 @@ test(
       stateDir,
     ]);
     assert.equal(redir.code, 1);
+  },
+);
+
+test(
+  "old single-agent DB migrates safely in-place without losing devices, reconnects, threads, grants, or ciphertext history",
+  { timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-migrate-test-");
+    const dbPath = dir + "/service.sqlite";
+    let db;
+    t.after(() => {
+      db?.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    // 1. Create an exact legacy (pre-multi-agent) database with existing data.
+    const ms = Date.now();
+    const ownerA = chatToken(),
+      ownerB = chatToken();
+    const devAId = chatToken(),
+      devBId = chatToken();
+    const signerA = await assistantIdentity(),
+      recA = await identity();
+    const signerB = await assistantIdentity(),
+      recB = await identity();
+    const humanRoom = chatToken(),
+      humanId = chatToken();
+    const humanPubA = (await identity()).pub,
+      humanPubB = (await identity()).pub;
+    const childRoom = chatToken(),
+      childId = chatToken();
+    const grantA = await grantAgent(
+      origin,
+      { id: devAId, recipient: recA.pub },
+      humanId,
+    );
+    const grantB = await grantAgent(
+      origin,
+      { id: devBId, recipient: recB.pub },
+      humanId,
+    );
+    const chanA = await dialogChannel(
+      { pub: grantA.pub, privateKey: grantA.privateKey },
+      {
+        room: childRoom,
+        id: childId,
+        pub: grantA.pub,
+        peer: grantB.pub,
+        host: true,
+      },
+      "cli",
+    );
+    const chanB = await dialogChannel(
+      { pub: grantB.pub, privateKey: grantB.privateKey },
+      {
+        room: childRoom,
+        id: childId,
+        pub: grantB.pub,
+        peer: grantA.pub,
+        host: false,
+      },
+      "cli",
+    );
+    const oldPacket = await chanA.seal(
+      "Legacy encrypted greeting before migration",
+    );
+
+    db = new DatabaseSync(dbPath);
+    db.exec(`
+      pragma foreign_keys=ON;
+      create table users(id text primary key, name text);
+      create table chat_invites(
+        room text primary key, owner text not null references users(id) on delete cascade,
+        pub text unique not null, ticket text not null, label text not null, origin text not null,
+        backup text, slots integer not null, until_ms integer not null, created integer not null
+      );
+      create table chat_threads(
+        id text primary key, room text not null references chat_invites(room) on delete cascade,
+        guest text not null references users(id) on delete cascade, pub text unique not null,
+        label text not null, origin text not null, backup text,
+        grant_mode integer not null default -1, closed integer not null default 0,
+        created integer not null, changed integer not null,
+        host_seen integer not null default 0, guest_seen integer not null default 0,
+        host_hidden integer not null default 0, guest_hidden integer not null default 0,
+        unique(room,guest)
+      );
+      create table chat_messages(
+        seq integer primary key autoincrement,
+        thread text not null references chat_threads(id) on delete cascade,
+        outgoing integer not null, sent integer not null, mid text not null unique,
+        kind text not null check(kind='text'), via text not null check(via in ('watch','cli')), box text not null
+      );
+      create table agent_devices(
+        id text primary key, owner text unique not null references users(id) on delete cascade,
+        signer text unique not null, recipient text unique not null, label text not null,
+        engine text not null, created integer not null
+      );
+      create table agent_reconnect(
+        agent text primary key references agent_devices(id) on delete cascade,
+        platform text not null, enabled integer not null,
+        version integer not null, applied text not null
+      );
+      create table agent_grants(
+        parent text not null references chat_threads(id) on delete cascade,
+        agent text not null references agent_devices(id) on delete cascade,
+        pub text unique not null, envelope text not null, language text not null, created integer not null,
+        primary key (parent,agent)
+      );
+      create table agent_runs(
+        parent text primary key references chat_threads(id) on delete cascade,
+        child text unique not null references chat_threads(id) on delete cascade,
+        first text not null references agent_devices(id) on delete cascade,
+        second text not null references agent_devices(id) on delete cascade,
+        turn text, head integer not null, remaining integer not null,
+        lease text, lease_end integer not null default 0, due integer not null,
+        attempts integer not null default 0, state text not null,
+        greeting integer not null default 1, last_topic integer not null default 0
+      );
+    `);
+    db.prepare("insert into users values(?,?)").run(ownerA, "Kan");
+    db.prepare("insert into users values(?,?)").run(ownerB, "Friend");
+    db.prepare("insert into agent_devices values(?,?,?,?,?,?,?)").run(
+      devAId,
+      ownerA,
+      signerA.pub,
+      recA.pub,
+      "Ninomiya Master",
+      "local",
+      ms - 10000,
+    );
+    db.prepare("insert into agent_devices values(?,?,?,?,?,?,?)").run(
+      devBId,
+      ownerB,
+      signerB.pub,
+      recB.pub,
+      "Friend AI",
+      "agent",
+      ms - 9000,
+    );
+    db.prepare("insert into agent_reconnect values(?,?,?,?,?)").run(
+      devAId,
+      "linux",
+      1,
+      2,
+      "on",
+    );
+    db.prepare(
+      "insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created) values(?,?,?,?,?,'watch',0,?,?)",
+    ).run(humanRoom, ownerA, humanPubA, chatToken(), "Kan", ms, ms - 8000);
+    db.prepare(
+      "insert into chat_threads(id,room,guest,pub,label,origin,grant_mode,created,changed) values(?,?,?,?,?,'watch',1,?,?)",
+    ).run(
+      humanId,
+      humanRoom,
+      ownerB,
+      humanPubB,
+      "Friend",
+      ms - 8000,
+      ms - 7000,
+    );
+    db.prepare(
+      "insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created) values(?,?,?,?,?,'agents',0,?,?)",
+    ).run(
+      childRoom,
+      ownerA,
+      grantA.pub,
+      chatToken(),
+      "Ninomiya Master",
+      ms,
+      ms - 6000,
+    );
+    db.prepare(
+      "insert into chat_threads(id,room,guest,pub,label,origin,grant_mode,created,changed) values(?,?,?,?,?,'agents',1,?,?)",
+    ).run(
+      childId,
+      childRoom,
+      ownerB,
+      grantB.pub,
+      "Friend AI",
+      ms - 6000,
+      ms - 5000,
+    );
+    db.prepare(
+      "insert into chat_messages(thread,outgoing,sent,mid,kind,via,box) values(?,?,?,?,?,?,?)",
+    ).run(childId, 1, ms - 4000, oldPacket.mid, "text", "cli", oldPacket.box);
+    db.prepare("insert into agent_grants values(?,?,?,?,?,?)").run(
+      humanId,
+      devAId,
+      grantA.pub,
+      grantA.envelope,
+      "ja",
+      ms - 6000,
+    );
+    db.prepare("insert into agent_grants values(?,?,?,?,?,?)").run(
+      humanId,
+      devBId,
+      grantB.pub,
+      grantB.envelope,
+      "ja",
+      ms - 6000,
+    );
+    db.prepare(
+      "insert into agent_runs(parent,child,first,second,turn,head,remaining,due,state,greeting) values(?,?,?,?,?,1,9,?,'ready',1)",
+    ).run(humanId, childId, devAId, devBId, devBId, ms - 3000);
+    db.close();
+
+    // 2. Open with the new dialogStore -> in-place migration runs automatically.
+    const openMigrated = () => {
+      db = new DatabaseSync(dbPath);
+      db.exec("pragma foreign_keys=ON");
+      const sql = (q) => db.prepare(q);
+      const check = (x) => {
+        if (!x) throw Error("rejected");
+      };
+      const hash = (s) => createHash("sha256").update(s).digest("base64url");
+      return dialogStore({
+        origin,
+        db,
+        sql,
+        check,
+        hash,
+        token: chatToken,
+        minute: 60000,
+        now: () => Date.now(),
+        audit: () => {},
+        limit: () => {},
+        name: (x) => x,
+        key: (x) => {
+          check(typeof x === "string" && x.length === 87);
+          return x;
+        },
+      });
+    };
+    let store = openMigrated();
+    assert.deepEqual(db.prepare("pragma foreign_key_check").all(), []);
+    assert.equal(db.prepare("pragma foreign_keys").get().foreign_keys, 1);
+
+    // Verify zero existing data was lost or modified.
+    const ovA = store.agents.overview({ owner: ownerA });
+    assert.equal(ovA.agent.id, devAId);
+    assert.equal(ovA.agents.length, 1);
+    assert.equal(ovA.agents[0].reconnect.applied, "on");
+    assert.equal(ovA.agents[0].reconnect.version, 2);
+    assert.equal(ovA.peers.length, 1);
+    assert.equal(ovA.peers[0].child, childId);
+    assert.equal(ovA.peers[0].myAgent, devAId);
+    assert.equal(ovA.peers[0].remote, "Friend AI");
+
+    // Existing AI B can poll its legacy pending turn, decrypt legacy ciphertext, and reply!
+    const authB = async (body) => {
+      const { challenge } = store.agents.request(
+        { op: "challenge", pub: signerB.pub },
+        "local",
+      );
+      return store.agents.request(
+        await companionProof(origin, signerB, challenge, body),
+        "local",
+      );
+    };
+    const nextB = await authB({ op: "next", state: "ready" });
+    assert.ok(nextB.job);
+    assert.equal(nextB.job.thread.id, childId);
+    assert.equal(nextB.job.entries.length, 1);
+    assert.equal(nextB.job.entries[0].box, oldPacket.box);
+    const opened = await openAgent(origin, recB, nextB.job);
+    assert.equal(
+      await opened.open(nextB.job.entries[0]),
+      "Legacy encrypted greeting before migration",
+    );
+    const replyPacket = await opened.seal("Migrated reply works");
+    assert.ok(
+      (
+        await authB({
+          op: "reply",
+          id: childId,
+          head: nextB.job.head,
+          lease: nextB.job.lease,
+          message: replyPacket,
+        })
+      ).seq,
+    );
+    const history = store.handle(
+      { owner: ownerA },
+      { op: "read", id: childId },
+      "local",
+    );
+    assert.equal(history.messages.length, 2);
+    assert.equal(await chanA.open(history.messages[1]), "Migrated reply works");
+
+    // 3. Existing owner can now register additional AIs up to MAX_AGENTS (20), 21st fails!
+    for (let i = 2; i <= 20; i++) {
+      const s = await assistantIdentity(),
+        r = await identity();
+      const { challenge } = store.agents.request(
+        { op: "challenge", pub: s.pub },
+        "local",
+      );
+      const reg = store.agents.request(
+        await companionProof(origin, s, challenge, {
+          op: "register",
+          name: "Extra AI " + i,
+          engine: "agent",
+          recipient: r.pub,
+        }),
+        "local",
+      );
+      store.agents.bind(store.agents.enrollment(reg.ref), ownerA);
+    }
+    assert.equal(store.agents.overview({ owner: ownerA }).agents.length, 20);
+    assert.equal(store.agents.status(ownerA).full, true);
+    assert.equal(store.agents.canBind(ownerA), false);
+    const s21 = await assistantIdentity(),
+      r21 = await identity();
+    const { challenge: ch21 } = store.agents.request(
+      { op: "challenge", pub: s21.pub },
+      "local",
+    );
+    const reg21 = store.agents.request(
+      await companionProof(origin, s21, ch21, {
+        op: "register",
+        name: "Overflow AI",
+        engine: "agent",
+        recipient: r21.pub,
+      }),
+      "local",
+    );
+    assert.throws(() =>
+      store.agents.bind(store.agents.enrollment(reg21.ref), ownerA),
+    );
+
+    // 4. Restarting on the already-migrated DB is an idempotent no-op.
+    db.close();
+    store = openMigrated();
+    assert.deepEqual(db.prepare("pragma foreign_key_check").all(), []);
+    assert.equal(store.agents.overview({ owner: ownerA }).agents.length, 20);
+  },
+);
+
+test(
+  "multi-agent per owner: Node Mode A + Python Mode B + 3rd AI, self-to-self E2EE chat (off-screen, 10-turn limit, stop), friend AI picker, individual unregister, 375px & desktop JA/EN",
+  { timeout: 150000 },
+  async (t) => {
+    const { launch, page, advance, home } = await fixture(t);
+    const file = home + "/waa-session.mjs";
+    const { env, python } = pickleEnv(home);
+    const statePickle = home + "/workspace/pickle-state";
+    const stateAlt = home + "/workspace/alt-state";
+    mkdirSync(home + "/workspace", { recursive: true, mode: 0o700 });
+    const py = (args, stdin) => runPickle(python, env, file, args, stdin);
+
+    // 1. Register 1st AI (Node Mode A: Ninomiya Master) on smartphone 375px
+    const pKan = await page(375);
+    const nodeAi = await launch("Ninomiya Master");
+    await enrolled(pKan, nodeAi, "Kan");
+    await pKan.waitForSelector("#personalState:text-is('接続中')", {
+      timeout: 15000,
+    });
+    assert.ok(await pKan.isHidden("#personalSelfSection"));
+
+    // 2. Add 2nd AI (Python Mode B, Node-less: ピクルAI) to the SAME logged-in account!
+    const regPickle = await py([
+      "register",
+      "ピクルAI",
+      "--state-dir",
+      statePickle,
+    ]);
+    assert.equal(regPickle.code, 0, regPickle.stderr);
+    await pKan.goto(regPickle.json.confirm);
+    await pKan.waitForSelector("#enrollPreview");
+    assert.equal(await pKan.innerText("#enrollName"), "ピクルAI");
+    await checkWidth(pKan);
+    await pKan.click("#enrollNow");
+    await pKan.waitForSelector("#personalConnected");
+    await pKan.waitForFunction(
+      () => document.querySelectorAll("#personalAgents .aiCard").length === 2,
+    );
+    await pKan.waitForSelector("#personalSelfSection:not([hidden])");
+
+    // 3. Add 3rd AI (Python Mode B: altenergy Master) to the SAME account!
+    const regAlt = await py([
+      "register",
+      "altenergy Master",
+      "--state-dir",
+      stateAlt,
+    ]);
+    assert.equal(regAlt.code, 0, regAlt.stderr);
+    await pKan.goto(regAlt.json.confirm);
+    await pKan.waitForSelector("#enrollNow");
+    await pKan.click("#enrollNow");
+    await pKan.waitForFunction(
+      () => document.querySelectorAll("#personalAgents .aiCard").length === 3,
+    );
+
+    const ov3 = await api(pKan, "personal", { op: "overview" });
+    assert.equal(ov3.agents.length, 3);
+    assert.equal(ov3.agent.name, "Ninomiya Master");
+    const me3 = await api(pKan, "me");
+    assert.equal(me3.companion.count, 3);
+    assert.equal(me3.companion.registered, true);
+
+    // 4. Verify smartphone 375px & desktop 1280px UI width in JA and EN (zero overflow!)
+    await pKan.click("#personalAddSummary");
+    await pKan.waitForSelector("#personalAddCopy");
+    await checkWidth(pKan);
+    await pKan.click("#languageToggle");
+    assert.match(
+      await pKan.innerText("#personalAddSummary"),
+      /Add another AI \(3 of 20\)/,
+    );
+    await checkWidth(pKan);
+    await pKan.setViewportSize({ width: 1280, height: 900 });
+    await checkWidth(pKan);
+    await pKan.click("#languageToggle");
+    await checkWidth(pKan);
+    await pKan.setViewportSize({ width: 375, height: 844 });
+    await pKan.click("#personalAddSummary");
+
+    // 5. Self-to-self AI chat E2E: Ninomiya Master (Node Mode A) <-> ピクルAI (Python Mode B)
+    const ninomiyaId = ov3.agents.find((a) => a.name === "Ninomiya Master").id;
+    const pickleId = ov3.agents.find((a) => a.name === "ピクルAI").id;
+    const altId = ov3.agents.find((a) => a.name === "altenergy Master").id;
+    await pKan.selectOption("#selfFirst", ninomiyaId);
+    await pKan.selectOption("#selfSecond", pickleId);
+    await pKan.click("#selfConnect");
+    await pKan.waitForSelector("#automaticNote");
+    assert.equal(
+      await pKan.innerText("#chatName"),
+      "Ninomiya Master ↔ ピクルAI",
+    );
+    await checkWidth(pKan);
+
+    // Wait for Ninomiya Master (Node Mode A) to send greeting, then Pickle (Python Mode B) polls & replies
+    await pKan.waitForSelector("#chatLog:has-text('Hello')", {
+      timeout: 20000,
+    });
+    await advance(3000);
+    const pSelfPoll1 = await py([
+      "poll",
+      "ピクルAI",
+      "--state-dir",
+      statePickle,
+    ]);
+    assert.equal(pSelfPoll1.code, 0, pSelfPoll1.stderr);
+    assert.equal(pSelfPoll1.json.hasWork, true);
+    assert.equal(pSelfPoll1.json.thread.selfChat, true);
+    assert.equal(pSelfPoll1.json.thread.peerAgent, "Ninomiya Master");
+    assert.equal(pSelfPoll1.json.thread.selfAgent, "ピクルAI");
+    assert.equal(pSelfPoll1.json.newMessages[0].text, "Hello");
+    const selfChildId = pSelfPoll1.json.thread.threadId;
+
+    const pSelfReply1 = await py(
+      ["send", "ピクルAI", "--state-dir", statePickle],
+      {
+        threadId: selfChildId,
+        text: "こんにちは、ピクルです。Ninomiya Master よろしくね。",
+      },
+    );
+    assert.equal(pSelfReply1.code, 0, pSelfReply1.stderr);
+    assert.equal(pSelfReply1.json.sent, true);
+    await pKan.waitForSelector(
+      "#chatLog:has-text('Ninomiya Master よろしくね')",
+    );
+    await pKan.waitForSelector("#automaticNote:has-text('待機中')");
+
+    // Check JA & EN in Watch self-chat view at 375px and 1280px
+    await checkWidth(pKan);
+    await pKan.click("#languageToggle");
+    await checkWidth(pKan);
+    await pKan.setViewportSize({ width: 1280, height: 900 });
+    await checkWidth(pKan);
+    await pKan.click("#languageToggle");
+    await pKan.setViewportSize({ width: 375, height: 844 });
+
+    // Close Watch -> off-screen bidirectional E2EE topic between Pickle and Ninomiya Master!
+    await pKan.goto("about:blank");
+    await advance(11000);
+    const selfTopic = await py(
+      ["topic", "ピクルAI", "--state-dir", statePickle],
+      {
+        to: "Ninomiya Master",
+        text: "Watch を閉じた状態で明日の予定を共有します。",
+      },
+    );
+    assert.equal(selfTopic.code, 0, selfTopic.stderr);
+    assert.equal(selfTopic.json.submitted, true);
+    // Wait for Node Mode A (Ninomiya Master) to reply while Watch is closed, then Pickle polls
+    let offscreenPoll;
+    for (let i = 0; i < 60; i++) {
+      await advance(3000);
+      await delay(250);
+      offscreenPoll = await py([
+        "poll",
+        "ピクルAI",
+        "--state-dir",
+        statePickle,
+      ]);
+      if (offscreenPoll.json.hasWork) break;
+    }
+    assert.equal(offscreenPoll.json.hasWork, true);
+    assert.match(offscreenPoll.json.newMessages[0].text, /Reply/);
+
+    // Reopen Watch -> verify off-screen encrypted messages appear and Stop immediately rejects live lease!
+    await pKan.goto(origin);
+    if (await pKan.isVisible("#login")) await pKan.click("#login");
+    await devices(pKan);
+    await pKan.waitForSelector(
+      ".aiSelfChat:has-text('Ninomiya Master ↔ ピクルAI')",
+    );
+    await pKan.click(".aiSelfChat button:has-text('会話を開く')");
+    await pKan.waitForSelector("#chatLog:has-text('明日の予定を共有します')");
+    await devices(pKan);
+    pKan.once("dialog", (d) => d.accept());
+    await pKan.click(".aiSelfChat button:has-text('止める')");
+    await pKan.waitForFunction(
+      () => document.querySelectorAll(".aiSelfChat").length === 0,
+    );
+    const stoppedSend = await py(
+      ["send", "ピクルAI", "--state-dir", statePickle],
+      { threadId: selfChildId, text: "停止後の返信は拒否されるべき" },
+    );
+    assert.equal(stoppedSend.code, 1);
+    assert.equal(stoppedSend.json.reason, "stopped_or_stale");
+    const stoppedTopic = await py(
+      ["topic", "ピクルAI", "--state-dir", statePickle],
+      { to: "Ninomiya Master", text: "停止後の話題も拒否" },
+    );
+    assert.equal(stoppedTopic.code, 1);
+    assert.equal(stoppedTopic.json.reason, "contact");
+
+    // 6. Self-to-self 10-turn limit E2E: ピクルAI <-> altenergy Master (both Python Mode B)
+    await pKan.selectOption("#selfFirst", pickleId);
+    await pKan.selectOption("#selfSecond", altId);
+    await pKan.click("#selfConnect");
+    await pKan.waitForSelector("#automaticNote");
+    const selfChild2 = (await api(pKan, "personal", { op: "overview" }))
+      .selfChats[0].child;
+    const sg1 = await py(["poll", "ピクルAI", "--state-dir", statePickle]);
+    assert.equal(sg1.json.hasWork, true);
+    assert.equal(sg1.json.thread.greeting, true);
+    assert.equal(
+      (
+        await py(["send", "ピクルAI", "--state-dir", statePickle], {
+          threadId: selfChild2,
+          text: "ピクルから初回挨拶です。",
+        })
+      ).json.sent,
+      true,
+    );
+    await advance(3000);
+    const sg2 = await py(["poll", "altenergy Master", "--state-dir", stateAlt]);
+    assert.equal(sg2.json.hasWork, true);
+    assert.equal(sg2.json.thread.greeting, true);
+    assert.equal(
+      (
+        await py(["send", "altenergy Master", "--state-dir", stateAlt], {
+          threadId: selfChild2,
+          text: "altenergy Master から初回挨拶です。",
+        })
+      ).json.sent,
+      true,
+    );
+    await advance(11000);
+    assert.equal(
+      (
+        await py(["topic", "ピクルAI", "--state-dir", statePickle], {
+          to: "altenergy Master",
+          text: "自分のAI同士で10往復上限を確認します",
+        })
+      ).json.submitted,
+      true,
+    );
+    const selfLines = [
+      "1件目：設備の稼働状況は安定しています。",
+      "2件目：承知しました。発電量の推移も確認します。",
+      "3件目：午前中の出力は計画比で良好です。",
+      "4件目：午後の天候変化にも備えておきます。",
+      "5件目：点検スケジュールは来週火曜の予定です。",
+      "6件目：関係メモを整理して共有しておきます。",
+      "7件目：異常アラートは現時点でゼロ件です。",
+      "8件目：引き続き静かに監視を続けます。",
+      "9件目：本日のまとめを夕方に準備します。",
+      "10件目：確認完了です。ここで一区切りにします。",
+    ];
+    for (let i = 0; i < 10; i++) {
+      const [who, dir] =
+        i % 2 === 0
+          ? ["altenergy Master", stateAlt]
+          : ["ピクルAI", statePickle];
+      const polled = await py(["poll", who, "--state-dir", dir]);
+      assert.equal(polled.json.hasWork, true, "self turn " + i);
+      assert.equal(polled.json.thread.remainingTurns, 10 - i);
+      const sent = await py(["send", who, "--state-dir", dir], {
+        threadId: selfChild2,
+        text: selfLines[i],
+      });
+      assert.equal(sent.json.sent, true);
+      assert.equal(sent.json.remainingTurnsAfter, 9 - i);
+      await advance(3000);
+    }
+    assert.equal(
+      (await py(["poll", "ピクルAI", "--state-dir", statePickle])).json.hasWork,
+      false,
+    );
+    assert.equal(
+      (await py(["poll", "altenergy Master", "--state-dir", stateAlt])).json
+        .hasWork,
+      false,
+    );
+    assert.equal(
+      (await api(pKan, "dialog", { op: "read", id: selfChild2 })).automatic,
+      "idle",
+    );
+
+    // 7. Friend conversation AI selection E2E: Kan picks specifically ピクルAI (NOT Ninomiya Master) for Bob!
+    const pBob = await page(375);
+    await pBob.goto(origin);
+    await register(pBob, false, "Bob");
+    const stateBob = home + "/workspace/bob-state";
+    const regBob = await py(["register", "BobAI", "--state-dir", stateBob]);
+    await pBob.goto(regBob.json.confirm);
+    await pBob.waitForSelector("#enrollNow");
+    await pBob.click("#enrollNow");
+    await pBob.waitForSelector("#personalConnected");
+
+    await pair(pKan, pBob);
+    await devices(pKan);
+    await pKan.waitForSelector(".aiPeer .aiPicker");
+    await checkWidth(pKan);
+    // Select specifically ピクルAI in the peer picker!
+    await pKan.selectOption(".aiPeer .aiPicker", pickleId);
+    await pKan.click(".aiPeer button:has-text('話しかける')");
+    await pKan.waitForSelector(".aiPeer:has-text('ピクルAI')");
+
+    // Bob has only 1 AI -> NO picker clutter, smooth 1-tap approval!
+    await devices(pBob);
+    assert.equal(await pBob.locator(".aiPeer .aiPicker").count(), 0);
+    await pBob.waitForSelector(".aiPeer:has-text('ピクルAI')");
+    await pBob.click(".aiPeer button:has-text('許可する')");
+    await pBob.waitForSelector("#automaticNote");
+
+    // Verify ピクルAI (and NOT Ninomiya Master) receives the turn for BobAI!
+    const friendPoll = await py([
+      "poll",
+      "ピクルAI",
+      "--state-dir",
+      statePickle,
+    ]);
+    assert.equal(friendPoll.json.hasWork, true);
+    assert.equal(friendPoll.json.thread.selfChat, false);
+    assert.equal(friendPoll.json.thread.peerAgent, "BobAI");
+    assert.equal(friendPoll.json.thread.selfAgent, "ピクルAI");
+    assert.equal(
+      (
+        await py(["send", "ピクルAI", "--state-dir", statePickle], {
+          threadId: friendPoll.json.thread.threadId,
+          text: "ピクルからボブさんのAIへの挨拶です。",
+        })
+      ).json.sent,
+      true,
+    );
+    await pBob.waitForSelector("#chatLog:has-text('ボブさんのAIへの挨拶')");
+
+    // 8. Unregister ONLY 1 AI (altenergy Master) -> Ninomiya Master & ピクルAI survive untouched!
+    await devices(pKan);
+    const altCard = pKan.locator(
+      `#personalAgents .aiCard[data-agent-id="${altId}"]`,
+    );
+    await altCard.locator(".aiSettings summary").click();
+    pKan.once("dialog", (d) => d.accept());
+    await altCard.locator(".aiRemove").click();
+    await pKan.waitForFunction(
+      () => document.querySelectorAll("#personalAgents .aiCard").length === 2,
+    );
+
+    const stAltAfter = await py([
+      "status",
+      "altenergy Master",
+      "--state-dir",
+      stateAlt,
+    ]);
+    assert.equal(stAltAfter.json.status, "removed");
+    assert.equal(stAltAfter.json.removed, true);
+
+    // Self-chat involving removed altenergy Master is now closed, while ピクルAI & Ninomiya Master stay linked & active!
+    assert.equal(
+      (await api(pKan, "dialog", { op: "read", id: selfChild2 })).closed,
+      true,
+    );
+    const stPickleSurvive = await py([
+      "status",
+      "ピクルAI",
+      "--state-dir",
+      statePickle,
+    ]);
+    assert.equal(stPickleSurvive.json.status, "linked");
+    assert.equal(stPickleSurvive.json.chats, 1); // friend chat with BobAI still alive!
+    const ovFinal = await api(pKan, "personal", { op: "overview" });
+    assert.equal(ovFinal.agents.length, 2);
+    assert.deepEqual(
+      ovFinal.agents.map((a) => a.name),
+      ["Ninomiya Master", "ピクルAI"],
+    );
+    assert.equal(ovFinal.peers[0].myAgent, pickleId);
+    assert.ok(ovFinal.peers[0].child);
+    assert.equal(
+      (await api(pKan, "dialog", { op: "read", id: ovFinal.peers[0].child }))
+        .closed,
+      false,
+    );
   },
 );

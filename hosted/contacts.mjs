@@ -152,8 +152,9 @@ export function dialogStore({
     check(t.grant_mode >= 0 || t.created + day > now());
     return t;
   }
-  function visible(t, owner) {
-    const host = t.owner === owner;
+  function visible(t, owner, forceHost) {
+    const host = forceHost ?? t.owner === owner;
+    const selfChat = t.owner === t.guest;
     return {
       id: t.id,
       room: t.room,
@@ -167,6 +168,7 @@ export function dialogStore({
       mode: t.grant_mode,
       closed: !!t.closed,
       changed: t.changed,
+      ...(selfChat ? { selfChat: true } : {}),
       ...(t.grant_mode < 0 ? { until: t.created + day } : {}),
     };
   }
@@ -339,7 +341,8 @@ export function dialogStore({
     const threads =
       sql(`select t.id,t.room,t.guest,t.pub,t.label,t.origin,t.grant_mode,t.closed,
       t.created,t.changed,i.owner,i.pub as host_pub,i.label as host_label,i.origin as host_origin,
-      exists(select 1 from chat_messages m where m.thread=t.id and m.outgoing=(t.guest=?)
+      exists(select 1 from chat_messages m where m.thread=t.id
+          and case when i.owner=t.guest then m.via='cli' else m.outgoing=(t.guest=?) end
           and m.seq>case when i.owner=? then t.host_seen else t.guest_seen end) as unread
       from chat_threads t join chat_invites i on i.room=t.room
       where t.id in (
@@ -388,7 +391,7 @@ export function dialogStore({
     t.grant_mode >= 0 &&
     !t.closed &&
     (t.owner === s.owner || t.grant_mode === 1);
-  function send(s, t, b, ip, advance) {
+  function send(s, t, b, ip, advance, forceSide) {
     check(canSend(s, t) && word(b.mid) && blob(b.box, 39, 5499));
     check(
       b.kind === "text" &&
@@ -399,7 +402,7 @@ export function dialogStore({
           ),
         ),
     );
-    const side = Number(s.owner === t.owner);
+    const side = forceSide ?? Number(s.owner === t.owner);
     const old = sql(
       "select thread,outgoing,box,kind,via,seq,sent from chat_messages where mid=?",
     ).get(b.mid);
@@ -539,8 +542,14 @@ export function dialogStore({
       });
     } else {
       check(t.closed);
-      const field = host ? "host_hidden" : "guest_hidden";
-      sql("update chat_threads set " + field + "=1 where id=?").run(t.id);
+      if (t.owner === t.guest) {
+        sql(
+          "update chat_threads set host_hidden=1, guest_hidden=1 where id=?",
+        ).run(t.id);
+      } else {
+        const field = host ? "host_hidden" : "guest_hidden";
+        sql("update chat_threads set " + field + "=1 where id=?").run(t.id);
+      }
       sql(
         "delete from chat_threads where id=? and host_hidden and guest_hidden",
       ).run(t.id);
@@ -941,9 +950,10 @@ function continuousChats({
   base,
   offers,
 }) {
+  const MAX_AGENTS = 20;
   db.exec(`
     create table if not exists agent_devices(
-      id text primary key, owner text unique not null references users(id) on delete cascade,
+      id text primary key, owner text not null references users(id) on delete cascade,
       signer text unique not null, recipient text unique not null, label text not null,
       engine text not null, created integer not null
     );
@@ -958,10 +968,16 @@ function continuousChats({
       pub text unique not null, envelope text not null, language text not null, created integer not null,
       primary key (parent,agent)
     );
-    create index if not exists grants_by_agent on agent_grants(agent);
+    create table if not exists agent_self_grants(
+      child text not null references chat_threads(id) on delete cascade,
+      agent text not null references agent_devices(id) on delete cascade,
+      scope text not null,
+      pub text unique not null, envelope text not null, language text not null, created integer not null,
+      primary key (child,agent)
+    );
     create table if not exists agent_runs(
-      parent text primary key references chat_threads(id) on delete cascade,
-      child text unique not null references chat_threads(id) on delete cascade,
+      child text primary key references chat_threads(id) on delete cascade,
+      parent text unique references chat_threads(id) on delete cascade,
       first text not null references agent_devices(id) on delete cascade,
       second text not null references agent_devices(id) on delete cascade,
       turn text, head integer not null, remaining integer not null,
@@ -969,6 +985,69 @@ function continuousChats({
       attempts integer not null default 0, state text not null,
       greeting integer not null default 1, last_topic integer not null default 0
     );
+  `);
+  // Safe, idempotent migration from single-agent-per-owner & parent-PK agent_runs.
+  // Disabling foreign_keys outside the transaction prevents ON DELETE CASCADE from
+  // removing existing agent_reconnect, agent_grants, or agent_runs rows during rebuild.
+  function hasSingleColumnUnique(table, col) {
+    for (const idx of sql(`pragma index_list("${table}")`).all()) {
+      if (!idx.unique) continue;
+      const cols = sql(`pragma index_info("${idx.name}")`).all();
+      if (cols.length === 1 && cols[0].name === col) return true;
+    }
+    return false;
+  }
+  const migrateDevices = hasSingleColumnUnique("agent_devices", "owner");
+  const migrateRuns =
+    sql('pragma table_info("agent_runs")')
+      .all()
+      .find((c) => c.name === "parent")?.pk === 1;
+  if (migrateDevices || migrateRuns) {
+    db.exec("pragma foreign_keys=OFF");
+    try {
+      batch(() => {
+        if (migrateDevices) {
+          db.exec(`
+            create table agent_devices_next(
+              id text primary key, owner text not null references users(id) on delete cascade,
+              signer text unique not null, recipient text unique not null, label text not null,
+              engine text not null, created integer not null
+            );
+            insert into agent_devices_next(id,owner,signer,recipient,label,engine,created)
+              select id,owner,signer,recipient,label,engine,created from agent_devices;
+            drop table agent_devices;
+            alter table agent_devices_next rename to agent_devices;
+          `);
+        }
+        if (migrateRuns) {
+          db.exec(`
+            create table agent_runs_next(
+              child text primary key references chat_threads(id) on delete cascade,
+              parent text unique references chat_threads(id) on delete cascade,
+              first text not null references agent_devices(id) on delete cascade,
+              second text not null references agent_devices(id) on delete cascade,
+              turn text, head integer not null, remaining integer not null,
+              lease text, lease_end integer not null default 0, due integer not null,
+              attempts integer not null default 0, state text not null,
+              greeting integer not null default 1, last_topic integer not null default 0
+            );
+            insert into agent_runs_next(child,parent,first,second,turn,head,remaining,lease,lease_end,due,attempts,state,greeting,last_topic)
+              select child,parent,first,second,turn,head,remaining,lease,lease_end,due,attempts,state,greeting,last_topic from agent_runs;
+            drop table agent_runs;
+            alter table agent_runs_next rename to agent_runs;
+          `);
+        }
+        check(sql("pragma foreign_key_check").all().length === 0);
+      });
+    } finally {
+      db.exec("pragma foreign_keys=ON");
+    }
+  }
+  db.exec(`
+    create index if not exists agent_devices_owner on agent_devices(owner,created,id);
+    create index if not exists grants_by_agent on agent_grants(agent);
+    create index if not exists self_grants_by_agent on agent_self_grants(agent);
+    create index if not exists self_grants_scope on agent_self_grants(scope);
     create index if not exists runs_due on agent_runs(turn,due);
     create index if not exists runs_first on agent_runs(first);
     create index if not exists runs_second on agent_runs(second);
@@ -978,8 +1057,18 @@ function continuousChats({
   const challenges = new Map(),
     requests = new Map(),
     seen = new Map();
-  const device = (owner) =>
-    sql("select * from agent_devices where owner=?").get(owner);
+  const devices = (owner) =>
+    sql(
+      "select * from agent_devices where owner=? order by created asc, id asc",
+    ).all(owner);
+  const deviceById = (owner, id) =>
+    sql("select * from agent_devices where owner=? and id=?").get(owner, id);
+  const byId = (id) => sql("select * from agent_devices where id=?").get(id);
+  const device = (owner, id) =>
+    id !== undefined ? deviceById(owner, id) : devices(owner)[0];
+  const countDevices = (owner) =>
+    sql("select count(*) n from agent_devices where owner=?").get(owner).n;
+  const canBind = (owner) => countDevices(owner) < MAX_AGENTS;
   const bySigner = (pub) =>
     sql("select * from agent_devices where signer=?").get(pub);
   const only = (b, ...keys) =>
@@ -1007,8 +1096,9 @@ function continuousChats({
   }
   function prepareReconnect(owner, data) {
     only(data, "id", "version", "enabled");
-    const d = device(owner);
-    check(d && data.id === d.id && typeof data.enabled === "boolean");
+    check(typeof data.id === "string" && typeof data.enabled === "boolean");
+    const d = deviceById(owner, data.id);
+    check(d);
     const current = reconnect(d);
     check(
       current &&
@@ -1243,11 +1333,12 @@ function continuousChats({
     return {};
   }
   function bind(p, owner, enabled = false) {
-    check(p === enrollment(p.ref) && !device(owner));
+    check(p === enrollment(p.ref) && canBind(owner));
     check(typeof enabled === "boolean" && (!enabled || p.platform));
     space();
+    const id = token();
     sql("insert into agent_devices values(?,?,?,?,?,?,?)").run(
-      token(),
+      id,
       owner,
       p.signer,
       p.recipient,
@@ -1255,7 +1346,7 @@ function continuousChats({
       p.engine,
       now(),
     );
-    if (p.platform) offerReconnect(device(owner), p.platform, enabled);
+    if (p.platform) offerReconnect(deviceById(owner, id), p.platform, enabled);
     requests.delete(p.ref);
     audit("agent-register", owner);
   }
@@ -1290,6 +1381,7 @@ function continuousChats({
     const t = pair(s, id);
     check(
       !s.parent &&
+        t.owner !== t.guest &&
         t.grant_mode === 1 &&
         !t.closed &&
         t.origin !== "agents" &&
@@ -1305,22 +1397,36 @@ function continuousChats({
       parent,
       agent,
     );
+  const grantForOwner = (parent, owner) =>
+    sql(`select g.*, d.label as agent_label, d.owner as agent_owner
+         from agent_grants g join agent_devices d on d.id=g.agent
+         where g.parent=? and d.owner=?`).get(parent, owner);
+  const ownerName = (owner) => {
+    try {
+      return sql("select name from users where id=?").get(owner)?.name ?? "";
+    } catch {
+      return "";
+    }
+  };
   function overview(s) {
-    const d = device(s.owner);
+    const own = devices(s.owner).map(describe);
+    const first = own[0] ?? null;
     // Include inbound requests even if the second person hasn't registered yet.
     const rows = sql(
       base +
-        `where (i.owner=? or t.guest=?) and t.grant_mode=1 and t.closed=0
+        `where (i.owner=? or t.guest=?) and i.owner<>t.guest and t.grant_mode=1 and t.closed=0
       and t.origin<>'agents' and i.origin<>'agents' order by t.changed desc`,
     ).all(s.owner, s.owner);
     const peers = [];
     for (const t of rows) {
-      const other = device(opposite(t, s.owner));
-      const mine = (d && signed(t.id, d.id)?.pub) || null;
-      const theirs = (other && signed(t.id, other.id)?.pub) || null;
-      if (!d && !theirs) continue;
+      const mineGrant = grantForOwner(t.id, s.owner);
+      const theirGrant = grantForOwner(t.id, opposite(t, s.owner));
+      const mine = mineGrant?.pub || null;
+      const theirs = theirGrant?.pub || null;
+      if (!own.length && !theirs) continue;
       const r = current(t.id);
       const v = visible(t, s.owner);
+      const otherDevice = theirGrant ? byId(theirGrant.agent) : null;
       peers.push({
         id: t.id,
         name: v.name,
@@ -1328,17 +1434,22 @@ function continuousChats({
         changed: v.changed,
         mine,
         theirs,
-        ...(theirs ? { remote: other.label } : {}),
+        ...(mineGrant
+          ? { myAgent: mineGrant.agent, myAgentName: mineGrant.agent_label }
+          : {}),
+        ...(theirGrant ? { remote: theirGrant.agent_label } : {}),
         ...(r
           ? {
               child: r.child,
               state: r.state,
-              remoteState: describe(other).state,
+              ...(otherDevice
+                ? { remoteState: describe(otherDevice).state }
+                : {}),
             }
           : {}),
       });
     }
-    if (d && offers) {
+    if (own.length && offers) {
       const pending = [];
       offers.addTo(s, [], pending);
       for (const t of pending) {
@@ -1346,24 +1457,54 @@ function continuousChats({
           peers.push({ ...t, mine: null, theirs: null });
       }
     }
-    return { agent: d ? describe(d) : null, peers };
+    const selfRuns = sql(
+      `select r.*, t.changed from agent_runs r
+       join chat_threads t on t.id=r.child
+       join agent_devices a on a.id=r.first
+       join agent_devices b on b.id=r.second
+       where r.parent is null and a.owner=? and b.owner=? and t.closed=0
+       order by t.changed desc, r.child`,
+    ).all(s.owner, s.owner);
+    const byIdMap = new Map(own.map((d) => [d.id, d]));
+    const selfChats = selfRuns.map((r) => {
+      const a = byIdMap.get(r.first),
+        b = byIdMap.get(r.second);
+      return {
+        child: r.child,
+        first: r.first,
+        firstName: a?.name ?? "",
+        firstState: a?.state ?? "offline",
+        second: r.second,
+        secondName: b?.name ?? "",
+        secondState: b?.state ?? "offline",
+        state: r.state,
+        activity: activity(r.child),
+        changed: r.changed,
+      };
+    });
+    return {
+      agent: first,
+      agents: own,
+      maxAgents: MAX_AGENTS,
+      peers,
+      selfChats,
+    };
   }
   // Pin the exact target and both endpoints before showing a WebAuthn prompt.
   // A cancelled or replaced request cannot be consumed by a late assertion.
   function prepare(s, x) {
     only(x, "id", "peer", "agent", "pub", "envelope", "incoming", "language");
     check(x.language === "ja" || x.language === "en");
-    const t = human(s, x.id),
-      d = device(s.owner);
+    const t = human(s, x.id);
+    check(typeof x.agent === "string");
+    const d = deviceById(s.owner, x.agent);
     check(
       d &&
-        d.id === x.agent &&
         x.peer === visible(t, s.owner).peer &&
-        !signed(t.id, d.id) &&
+        !grantForOwner(t.id, s.owner) &&
         !current(t.id),
     );
-    const other = device(opposite(t, s.owner));
-    const incoming = other && signed(t.id, other.id);
+    const incoming = grantForOwner(t.id, opposite(t, s.owner));
     check((incoming?.pub ?? null) === x.incoming);
     const pub = key(x.pub);
     check(
@@ -1374,10 +1515,10 @@ function continuousChats({
         blob(x.envelope, 170, 512) &&
         key(x.envelope.slice(0, 87)) !== pub,
     );
-    check(
-      sql("select count(*) n from agent_grants where agent=?").get(d.id).n <
-        128,
-    );
+    const grantCount =
+      sql("select count(*) n from agent_grants where agent=?").get(d.id).n +
+      sql("select count(*) n from agent_self_grants where agent=?").get(d.id).n;
+    check(grantCount < 128);
     return x;
   }
   function grant(s, x) {
@@ -1385,7 +1526,7 @@ function continuousChats({
       prepare(s, x);
       space();
       const t = human(s, x.id),
-        d = device(s.owner);
+        d = deviceById(s.owner, x.agent);
       sql("insert into agent_grants values(?,?,?,?,?,?)").run(
         t.id,
         d.id,
@@ -1395,12 +1536,12 @@ function continuousChats({
         now(),
       );
       audit("agent-allow", s.owner);
-      const host = device(t.owner),
-        guest = device(t.guest);
-      const a = host && signed(t.id, host.id),
-        b = guest && signed(t.id, guest.id);
+      const a = grantForOwner(t.id, t.owner),
+        b = grantForOwner(t.id, t.guest);
       if (!a || !b) return { waiting: true };
-      check(a.pub !== b.pub && host.id !== guest.id);
+      const host = byId(a.agent),
+        guest = byId(b.agent);
+      check(host && guest && a.pub !== b.pub && host.id !== guest.id);
       capacity(t.owner);
       capacity(t.guest);
       check(sql("select count(*) n from chat_invites").get().n < 20000);
@@ -1427,10 +1568,10 @@ function continuousChats({
         ms,
         ms,
       );
-      sql(`insert into agent_runs(parent,child,first,second,turn,head,remaining,due,state)
+      sql(`insert into agent_runs(child,parent,first,second,turn,head,remaining,due,state)
           values(?,?,?,?,?,0,10,?,'ready')`).run(
-        t.id,
         child,
+        t.id,
         host.id,
         guest.id,
         host.id,
@@ -1439,21 +1580,153 @@ function continuousChats({
       return { child };
     });
   }
+  function prepareSelf(s, x) {
+    only(
+      x,
+      "first",
+      "second",
+      "scope",
+      "firstPub",
+      "firstEnvelope",
+      "secondPub",
+      "secondEnvelope",
+      "language",
+    );
+    check(x.language === "ja" || x.language === "en");
+    check(
+      !s.parent &&
+        word(x.scope) &&
+        typeof x.first === "string" &&
+        typeof x.second === "string" &&
+        x.first !== x.second,
+    );
+    const a = deviceById(s.owner, x.first),
+      b = deviceById(s.owner, x.second);
+    check(a && b);
+    check(
+      !sql(
+        `select 1 from agent_runs where parent is null
+         and ((first=? and second=?) or (first=? and second=?))`,
+      ).get(a.id, b.id, b.id, a.id),
+    );
+    check(!sql("select 1 from agent_self_grants where scope=?").get(x.scope));
+    const firstPub = key(x.firstPub),
+      secondPub = key(x.secondPub);
+    check(firstPub !== secondPub);
+    for (const [d, pub, env] of [
+      [a, firstPub, x.firstEnvelope],
+      [b, secondPub, x.secondEnvelope],
+    ]) {
+      check(
+        pub !== d.recipient &&
+          pub !== d.signer &&
+          blob(env, 170, 512) &&
+          key(env.slice(0, 87)) !== pub,
+      );
+      const n =
+        sql("select count(*) n from agent_grants where agent=?").get(d.id).n +
+        sql("select count(*) n from agent_self_grants where agent=?").get(d.id)
+          .n;
+      check(n < 128);
+    }
+    return x;
+  }
+  function grantSelf(s, x) {
+    return batch(() => {
+      prepareSelf(s, x);
+      space();
+      capacity(s.owner);
+      check(sql("select count(*) n from chat_invites").get().n < 20000);
+      const a = deviceById(s.owner, x.first),
+        b = deviceById(s.owner, x.second);
+      const room = token(),
+        child = token(),
+        ms = now();
+      sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
+          values(?,?,?,?,?,'agents',0,?,?)`).run(
+        room,
+        s.owner,
+        x.firstPub,
+        token(),
+        a.label,
+        ms,
+        ms,
+      );
+      sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed,grant_mode)
+          values(?,?,?,?,?,'agents',?,?,1)`).run(
+        child,
+        room,
+        s.owner,
+        x.secondPub,
+        b.label,
+        ms,
+        ms,
+      );
+      sql("insert into agent_self_grants values(?,?,?,?,?,?,?)").run(
+        child,
+        a.id,
+        x.scope,
+        x.firstPub,
+        x.firstEnvelope,
+        x.language,
+        ms,
+      );
+      sql("insert into agent_self_grants values(?,?,?,?,?,?,?)").run(
+        child,
+        b.id,
+        x.scope,
+        x.secondPub,
+        x.secondEnvelope,
+        x.language,
+        ms,
+      );
+      sql(`insert into agent_runs(child,parent,first,second,turn,head,remaining,due,state)
+          values(?,null,?,?,?,0,10,?,'ready')`).run(
+        child,
+        a.id,
+        b.id,
+        a.id,
+        ms,
+      );
+      audit("agent-self-allow", s.owner);
+      return { child };
+    });
+  }
+  function endRun(childId) {
+    const r = sql("select * from agent_runs where child=?").get(childId);
+    if (r) {
+      sql("update chat_threads set closed=1,changed=? where id=?").run(
+        now(),
+        r.child,
+      );
+      sql("delete from agent_runs where child=?").run(r.child);
+      sql("delete from agent_self_grants where child=?").run(r.child);
+      if (r.parent)
+        sql("delete from agent_grants where parent=?").run(r.parent);
+    }
+  }
   function end(id) {
     const r = sql("select * from agent_runs where parent=? or child=?").get(
       id,
       id,
     );
     if (r) {
-      sql("update chat_threads set closed=1,changed=? where id=?").run(
-        now(),
-        r.child,
-      );
-      sql("delete from agent_runs where parent=?").run(r.parent);
+      endRun(r.child);
+    } else {
+      sql("delete from agent_self_grants where child=?").run(id);
+      sql("delete from agent_grants where parent=?").run(id);
     }
-    sql("delete from agent_grants where parent=?").run(r?.parent ?? id);
+  }
+  function stopDevice(agentId) {
+    for (const row of sql(
+      "select child from agent_runs where first=? or second=?",
+    ).all(agentId, agentId))
+      endRun(row.child);
+    sql("delete from agent_grants where agent=?").run(agentId);
+    sql("delete from agent_self_grants where agent=?").run(agentId);
   }
   function stopAll(owner) {
+    for (const d of devices(owner)) stopDevice(d.id);
     for (const row of sql(`select distinct g.parent from agent_grants g join chat_threads t on g.parent=t.id
       join chat_invites i on i.room=t.room where t.guest=? or i.owner=?`).all(
       owner,
@@ -1461,32 +1734,56 @@ function continuousChats({
     ))
       end(row.parent);
   }
-  function unlink(owner) {
-    const d = device(owner);
-    if (!d) return;
+  function unlink(owner, agentId) {
+    if (agentId !== undefined) {
+      const d = deviceById(owner, agentId);
+      if (!d) return;
+      stopDevice(d.id);
+      seen.delete(d.id);
+      sql("delete from agent_devices where id=? and owner=?").run(d.id, owner);
+      audit("agent-remove", owner);
+      return;
+    }
+    const list = devices(owner);
+    if (!list.length) return;
     stopAll(owner);
-    seen.delete(d.id);
+    for (const d of list) seen.delete(d.id);
     sql("delete from agent_devices where owner=?").run(owner);
     audit("agent-remove", owner);
   }
+  function stopSelf(s, b) {
+    check(!s.parent && word(b.child));
+    const r = sql(
+      "select * from agent_runs where child=? and parent is null",
+    ).get(b.child);
+    check(r);
+    check(deviceById(s.owner, r.first) && deviceById(s.owner, r.second));
+    batch(() => {
+      endRun(r.child);
+      audit("agent-stop", s.owner);
+    });
+    return {};
+  }
   function stop(s, b) {
-    const t = human(s, b.id),
-      d = device(s.owner);
+    if (b.op === "stopSelf") return stopSelf(s, b);
+    const t = human(s, b.id);
+    const myGrant = grantForOwner(t.id, s.owner);
     if (b.op === "decline") {
-      const other = device(opposite(t, s.owner));
+      const otherGrant = grantForOwner(t.id, opposite(t, s.owner));
       check(
         !current(t.id) &&
-          !(d && signed(t.id, d.id)) &&
-          other &&
-          signed(t.id, other.id)?.pub === key(b.grant),
+          !myGrant &&
+          otherGrant &&
+          otherGrant.pub === key(b.grant),
       );
-    } else
+    } else {
       check(
-        d &&
-          d.id === b.agent &&
-          signed(t.id, d.id)?.pub === key(b.grant) &&
+        myGrant &&
+          myGrant.agent === b.agent &&
+          myGrant.pub === key(b.grant) &&
           (current(t.id)?.child ?? null) === b.child,
       );
+    }
     batch(() => {
       end(t.id);
       audit("agent-stop", s.owner);
@@ -1510,49 +1807,84 @@ function continuousChats({
     check(host || d.id === r.second);
     const s = { owner: d.owner };
     const t = pair(s, r.child);
-    const parent = human(s, r.parent);
-    const g = signed(r.parent, d.id);
+    const selfChat = r.parent === null;
+    let parent = null,
+      g;
+    if (selfChat) {
+      g = sql("select * from agent_self_grants where child=? and agent=?").get(
+        r.child,
+        d.id,
+      );
+      check(t.owner === d.owner && t.guest === d.owner && !!g);
+    } else {
+      parent = human(s, r.parent);
+      g = signed(r.parent, d.id);
+      check(
+        parent.owner === t.owner &&
+          parent.guest === t.guest &&
+          !!g &&
+          (host ? t.owner : t.guest) === d.owner,
+      );
+    }
     check(
       t.origin === "agents" &&
         t.host_origin === "agents" &&
         t.grant_mode === 1 &&
         !t.closed &&
-        parent.owner === t.owner &&
-        parent.guest === t.guest &&
-        !!g &&
-        (host ? t.owner : t.guest) === d.owner &&
         g.pub === (host ? t.host_pub : t.pub),
     );
-    return { t, s, g, parent, other: host ? r.second : r.first };
+    return {
+      t,
+      s,
+      g,
+      parent,
+      selfChat,
+      scope: selfChat ? g.scope : r.parent,
+      host,
+      other: host ? r.second : r.first,
+    };
   }
   // An owner may ask the registered agent to introduce a new topic by
-  // exact contact name. No raw transcript or directory is returned here.
+  // exact contact name (or peer AI name for a chat between the owner's own AIs).
+  // No raw transcript or directory is returned here.
   function topic(d, b, ip) {
     if (b.op === "address") {
       only(b, "op", "to");
       limit("agent-address:" + d.id, 12);
       const to = name(b.to);
-      const rows =
+      const peerRows =
         sql(`select r.* from agent_runs r join chat_threads t on r.parent=t.id
         join chat_invites i on t.room=i.room
-        where (r.first=? and t.label=?) or (r.second=? and i.label=?) limit 2`).all(
+        where r.parent is not null
+          and ((r.first=? and t.label=?) or (r.second=? and i.label=?)) limit 2`).all(
           d.id,
           to,
           d.id,
           to,
         );
+      const selfRows =
+        sql(`select r.* from agent_runs r join chat_threads t on r.child=t.id
+        join chat_invites i on t.room=i.room
+        where r.parent is null
+          and ((r.first=? and t.label=?) or (r.second=? and i.label=?)) limit 2`).all(
+          d.id,
+          to,
+          d.id,
+          to,
+        );
+      const rows = [...peerRows, ...selfRows];
       if (rows.length !== 1) return { reason: "contact" };
       const r = rows[0],
-        { t, g } = endpoint(d, r);
+        { t, g, scope, host } = endpoint(d, r);
       if (r.turn || r.state !== "idle") return { reason: "busy" };
       if (r.last_topic && r.last_topic + 10000 > now())
         return { reason: "recent" };
-      const { id, room, pub, peer, host } = visible(t, d.owner);
+      const { id, room, pub, peer } = visible(t, d.owner, host);
       return {
         destination: {
           thread: { id, room, pub, peer, host },
           agent: d.id,
-          parent: r.parent,
+          parent: scope,
           envelope: g.envelope,
           head: r.head,
         },
@@ -1566,25 +1898,32 @@ function continuousChats({
       b.head,
     );
     if (!r || r.turn || r.state !== "idle") return { reason: "changed" };
-    const { s, t, other } = endpoint(d, r);
+    const { s, t, host, other } = endpoint(d, r);
     const ms = now();
     if (r.last_topic && r.last_topic + 10000 > ms) return { reason: "recent" };
     limit("agent-topic:" + d.id, 6);
     // Only an explicit local action can start a fresh exchange. The reply
     // loop never invokes this path, and an active turn cannot be displaced.
-    return send({ ...s, parent: true }, t, b.message, ip, (seq) => {
-      check(
-        sql(`update agent_runs set turn=?,head=?,remaining=10,greeting=0,lease=null,lease_end=0,
-        due=?,attempts=0,state='ready',last_topic=? where child=? and head=?`).run(
-          other,
-          seq,
-          ms,
-          ms,
-          r.child,
-          r.head,
-        ).changes === 1,
-      );
-    });
+    return send(
+      { ...s, parent: true },
+      t,
+      b.message,
+      ip,
+      (seq) => {
+        check(
+          sql(`update agent_runs set turn=?,head=?,remaining=10,greeting=0,lease=null,lease_end=0,
+          due=?,attempts=0,state='ready',last_topic=? where child=? and head=?`).run(
+            other,
+            seq,
+            ms,
+            ms,
+            r.child,
+            r.head,
+          ).changes === 1,
+        );
+      },
+      Number(host),
+    );
   }
   // At most one unfinished turn per conversation. The lease covers exactly
   // one head. Owner input supersedes it, as do closing and unlinking.
@@ -1594,7 +1933,7 @@ function continuousChats({
       sql(`select * from agent_runs where turn=? and due<=? and lease_end<=?
         order by due,child limit 1`).get(d.id, ms, ms);
     if (!r) return {};
-    const { t, g, parent } = endpoint(d, r);
+    const { t, g, parent, selfChat, scope, host } = endpoint(d, r);
     if (r.attempts >= 4) {
       sql(
         "update agent_runs set turn=null,state='paused',lease=null where child=?",
@@ -1611,8 +1950,8 @@ function continuousChats({
       .reverse();
     return {
       job: {
-        thread: visible(t, d.owner),
-        parent: r.parent,
+        thread: visible(t, d.owner, host),
+        parent: scope,
         agent: d.id,
         language: g.language,
         envelope: g.envelope,
@@ -1622,7 +1961,11 @@ function continuousChats({
         greeting: !!r.greeting,
         remaining: r.remaining,
         ...(d.engine === "agent"
-          ? { contact: visible(parent, d.owner).name }
+          ? {
+              contact: selfChat
+                ? ownerName(d.owner)
+                : visible(parent, d.owner).name,
+            }
           : {}),
       },
     };
@@ -1642,7 +1985,7 @@ function continuousChats({
       sql(`select * from agent_runs where child=? and turn=? and lease=? and head=?
       and lease_end>? and remaining>0`).get(b.id, d.id, b.lease, b.head, now());
     if (!r) return { stale: true };
-    const { s, t, other } = endpoint(d, r);
+    const { s, t, host, other } = endpoint(d, r);
     if (b.op === "check") return { valid: true };
     if (b.op === "rest" || b.op === "later") {
       const retry = b.op === "later" && r.attempts < 4;
@@ -1660,22 +2003,29 @@ function continuousChats({
     limit("auto-reply:" + d.id, 20);
     // A received message never invokes a tool. Only the owner can start
     // another exchange after the limit. The permission itself has no timer.
-    return send({ ...s, parent: true }, t, b.message, ip, (seq) => {
-      // Stop immediately after each side has greeted the other, even if
-      // the first device has already gone offline.
-      const again = r.remaining > 1 && !(r.greeting && r.remaining === 9);
-      check(
-        sql(`update agent_runs set turn=?,lease=null,lease_end=0,due=?,head=?,
-        remaining=remaining-1,attempts=0,state=? where child=? and lease=?`).run(
-          again ? other : null,
-          now() + 2500,
-          seq,
-          again ? "ready" : "idle",
-          r.child,
-          r.lease,
-        ).changes === 1,
-      );
-    });
+    return send(
+      { ...s, parent: true },
+      t,
+      b.message,
+      ip,
+      (seq) => {
+        // Stop immediately after each side has greeted the other, even if
+        // the first device has already gone offline.
+        const again = r.remaining > 1 && !(r.greeting && r.remaining === 9);
+        check(
+          sql(`update agent_runs set turn=?,lease=null,lease_end=0,due=?,head=?,
+          remaining=remaining-1,attempts=0,state=? where child=? and lease=?`).run(
+            again ? other : null,
+            now() + 2500,
+            seq,
+            again ? "ready" : "idle",
+            r.child,
+            r.lease,
+          ).changes === 1,
+        );
+      },
+      Number(host),
+    );
   }
   function activity(id) {
     const r = sql("select * from agent_runs where child=?").get(id);
@@ -1688,7 +2038,8 @@ function continuousChats({
     return r.state === "working" ? "working" : ping.state;
   }
   function status(owner) {
-    const registered = !!device(owner);
+    const count = countDevices(owner);
+    const registered = count > 0;
     const waiting =
       !!sql(`select 1 from agent_grants g join chat_threads t on t.id=g.parent
       join agent_devices d on d.id=g.agent join chat_invites i on i.room=t.room
@@ -1698,24 +2049,36 @@ function continuousChats({
         owner,
         owner,
       );
-    return registered || waiting ? { registered, waiting } : undefined;
+    return registered || waiting
+      ? {
+          registered,
+          count,
+          max: MAX_AGENTS,
+          full: count >= MAX_AGENTS,
+          waiting,
+        }
+      : undefined;
   }
   return {
     request,
     bind,
+    canBind,
     enrollment,
     cancelEnrollment,
     preview,
     overview,
     prepare,
+    prepareSelf,
     prepareReconnect,
     setReconnect,
     grant,
+    grantSelf,
     end,
     stop,
     stopAll,
     unlink,
     device,
+    devices,
     expire,
     activity,
     status,

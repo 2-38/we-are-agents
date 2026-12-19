@@ -4149,6 +4149,7 @@ def _format_poll_work(pending_entry, already_delivered):
             "peerAgent": thread["name"],
             "peerOwner": pending_entry.get("contact") or "",
             "selfAgent": thread["selfName"],
+            "selfChat": bool(thread.get("selfChat")),
             "language": pending_entry["language"],
             "head": pending_entry["head"],
             "greeting": pending_entry["greeting"],
