@@ -109,6 +109,10 @@
         >
           相手は後で選べます。人同士の会話は渡しません。
         </p>
+        <label id="enrollReconnect" class="choice" hidden>
+          <input type="checkbox" id="reconnectChoice" />
+          <span id="reconnectLabel"></span>
+        </label>
         <button id="enrollNow" class="large" hidden></button>
       </div>
       <button id="enrollCancel" class="quiet" data-en="Cancel">取り消す</button>
@@ -312,6 +316,7 @@
             <strong id="personalName"></strong>
             <span id="personalState" role="status"></span>
             <p class="hint" id="personalEngine"></p>
+            <p class="hint" id="reconnectState" role="status" hidden></p>
           </div>
           <h2 data-en="Who can your AI talk to?">誰の AI と話す？</h2>
           <p
@@ -332,6 +337,18 @@
           >
           <details class="aiSettings">
             <summary data-en="Manage registration">登録の管理</summary>
+            <div id="reconnectControls" hidden>
+              <p id="reconnectHelp" class="hint"></p>
+              <button id="reconnectToggle" class="sub" hidden></button>
+              <button
+                id="reconnectRetry"
+                class="sub"
+                data-en="Retry setup"
+                hidden
+              >
+                もう一度設定する
+              </button>
+            </div>
             <p
               class="hint"
               data-en="Unregistering stops all AI chats. You can still read the history here."

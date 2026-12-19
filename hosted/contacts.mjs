@@ -947,6 +947,11 @@ function continuousChats({
       signer text unique not null, recipient text unique not null, label text not null,
       engine text not null, created integer not null
     );
+    create table if not exists agent_reconnect(
+      agent text primary key references agent_devices(id) on delete cascade,
+      platform text not null, enabled integer not null,
+      version integer not null, applied text not null
+    );
     create table if not exists agent_grants(
       parent text not null references chat_threads(id) on delete cascade,
       agent text not null references agent_devices(id) on delete cascade,
@@ -985,6 +990,72 @@ function continuousChats({
         Object.keys(b).length === keys.length &&
         keys.every((k) => Object.hasOwn(b, k)),
     );
+  // Only a signed registration from a supported client offers this option.
+  // The owner sets it during WebAuthn. A heartbeat is never an approval.
+  function reconnect(d) {
+    const row = sql(
+      "select platform,enabled,version,applied from agent_reconnect where agent=?",
+    ).get(d.id);
+    return row && { ...row, enabled: row.enabled === 1 };
+  }
+  function offerReconnect(d, platform, enabled) {
+    const current = reconnect(d);
+    if (current) return check(current.platform === platform);
+    sql(
+      "insert into agent_reconnect(agent,platform,enabled,version,applied) values(?,?,?,1,?)",
+    ).run(d.id, platform, Number(enabled), enabled ? "pending" : "off");
+  }
+  function prepareReconnect(owner, data) {
+    only(data, "id", "version", "enabled");
+    const d = device(owner);
+    check(d && data.id === d.id && typeof data.enabled === "boolean");
+    const current = reconnect(d);
+    check(
+      current &&
+        data.version === current.version &&
+        (current.enabled !== data.enabled || current.applied === "error"),
+    );
+    return data;
+  }
+  function setReconnect(owner, target) {
+    const { id, version, enabled } = prepareReconnect(owner, target);
+    check(
+      sql(
+        "update agent_reconnect set enabled=?,version=version+1,applied='pending' where agent=? and version=?",
+      ).run(Number(enabled), id, version).changes === 1,
+    );
+    audit(enabled ? "agent-reconnect-on" : "agent-reconnect-off", owner);
+  }
+  function reconnectReceipt(d, body) {
+    const current = reconnect(d);
+    if (body.op === "reconnect") {
+      only(body, "op");
+    } else {
+      only(body, "op", "id", "version", "applied");
+      if (!current || d.id !== body.id) return { removed: true };
+      check(
+        Number.isSafeInteger(body.version) &&
+          body.version > 0 &&
+          body.version <= current.version &&
+          ["error", "on", "off"].includes(body.applied),
+      );
+      if (body.version === current.version)
+        check(
+          body.applied === "error" ||
+            body.applied === (current.enabled ? "on" : "off"),
+        );
+      if (
+        body.version === current.version &&
+        body.applied !== current.applied
+      ) {
+        sql(
+          "update agent_reconnect set applied=? where agent=? and version=?",
+        ).run(body.applied, d.id, current.version);
+        current.applied = body.applied;
+      }
+    }
+    return current ? { id: d.id, reconnect: current } : { removed: true };
+  }
   const fingerprint = (pub) => hash("waa-device-mark-v1:" + pub).slice(0, 8);
   function expire() {
     for (const map of [challenges, requests, seen])
@@ -1049,14 +1120,33 @@ function continuousChats({
     const body = verified(b);
     const d = bySigner(b.pub);
     if (body.op === "register") {
-      only(body, "op", "name", "recipient", "engine");
+      const platform = body.reconnect;
+      only(
+        body,
+        "op",
+        "name",
+        "recipient",
+        "engine",
+        ...(platform !== undefined ? ["reconnect"] : []),
+      );
+      if (platform !== undefined)
+        check(
+          ["linux", "macos"].includes(platform) &&
+            ["ondevice", "local"].includes(body.engine),
+        );
       if (d) {
         check(
           body.recipient === d.recipient &&
             body.engine === d.engine &&
             body.name === d.label,
         );
-        return { linked: true };
+        // Upgrade an existing registration without touching its key or contacts.
+        // Until the owner approves, a new capability stays off.
+        if (platform) offerReconnect(d, platform, false);
+        return {
+          linked: true,
+          ...(platform ? { reconnect: reconnect(d) } : {}),
+        };
       }
       limit("companion-register:" + ip, 12);
       const recipient = key(body.recipient);
@@ -1073,7 +1163,8 @@ function continuousChats({
         check(
           p.label === label &&
             p.recipient === recipient &&
-            p.engine === body.engine,
+            p.engine === body.engine &&
+            p.platform === platform,
         );
         return { ref, mark: fingerprint(b.pub), until: p.until };
       }
@@ -1086,6 +1177,7 @@ function continuousChats({
         recipient,
         label,
         engine: body.engine,
+        platform,
         until,
       });
       return { ref, mark: fingerprint(b.pub), until };
@@ -1099,11 +1191,16 @@ function continuousChats({
     }
     if (!d) return { removed: true };
     limit("companion-op:" + d.id, 90);
+    if (body.op === "reconnect" || body.op === "reconnect-result")
+      return reconnectReceipt(d, body);
     if (body.op === "next") {
       only(body, "op", "state");
       check(["ready", "loading", "error", "setup"].includes(body.state));
       seen.set(d.id, { until: now() + 2 * minute, state: body.state });
-      return body.state === "ready" ? next(d) : {};
+      const response = body.state === "ready" ? next(d) : {};
+      const setting = reconnect(d);
+      if (setting) response.reconnect = { id: d.id, ...setting };
+      return response;
     }
     if (body.op === "address" || body.op === "topic") return topic(d, body, ip);
     return settle(d, body, ip);
@@ -1122,8 +1219,9 @@ function continuousChats({
     requests.delete(ref);
     return {};
   }
-  function bind(p, owner) {
+  function bind(p, owner, enabled = false) {
     check(p === enrollment(p.ref) && !device(owner));
+    check(typeof enabled === "boolean" && (!enabled || p.platform));
     space();
     sql("insert into agent_devices values(?,?,?,?,?,?,?)").run(
       token(),
@@ -1134,6 +1232,7 @@ function continuousChats({
       p.engine,
       now(),
     );
+    if (p.platform) offerReconnect(device(owner), p.platform, enabled);
     requests.delete(p.ref);
     audit("agent-register", owner);
   }
@@ -1145,6 +1244,7 @@ function continuousChats({
       recipient: d.recipient,
       engine: d.engine,
       mark: fingerprint(d.signer),
+      reconnect: reconnect(d),
       state:
         ping && ping.until > now()
           ? ping.state
@@ -1159,6 +1259,7 @@ function continuousChats({
       name: p.label,
       engine: p.engine,
       mark: fingerprint(p.signer),
+      platform: p.platform,
       until: p.until,
     };
   }
@@ -1581,6 +1682,8 @@ function continuousChats({
     preview,
     overview,
     prepare,
+    prepareReconnect,
+    setReconnect,
     grant,
     end,
     stop,

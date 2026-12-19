@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
   copyFileSync,
+  readFileSync,
+  readlinkSync,
   existsSync,
   rmSync,
   writeFileSync,
@@ -110,10 +112,25 @@ async function fixture(t) {
     server.send(ms);
     await r;
   }
-  function runner(name, mode = "register", engine) {
+  function login([node, ...args], dir = home) {
+    const child = spawn(node, args, {
+      cwd: "/",
+      env: { HOME: dir, PATH: "/usr/bin:/bin" },
+      stdio: "ignore",
+    });
+    children.push(child);
+    return child;
+  }
+  function runner(name, mode = "register", engine, offer) {
     const child = spawn(
       process.execPath,
-      [file, mode, name, ...(mode === "topic" ? [] : ["--foreground"])],
+      [
+        file,
+        mode,
+        name,
+        ...(offer ? ["--auto-reconnect"] : []),
+        ...(mode === "topic" ? [] : ["--foreground"]),
+      ],
       {
         env: {
           HOME: home,
@@ -129,8 +146,8 @@ async function fixture(t) {
     children.push(child);
     return child;
   }
-  async function launch(name, engine) {
-    const child = runner(name, "register", engine);
+  async function launch(name, engine, offer) {
+    const child = runner(name, "register", engine, offer);
     const result = await Promise.race([
       once(child.stdout, "data").then(([line]) => JSON.parse(line.toString())),
       once(child, "exit").then(() => {
@@ -154,7 +171,23 @@ async function fixture(t) {
     assert.ok(!result.includes(text));
     return code === 0 && reply.submitted === true;
   }
-  return { launch, runner, page, home, modelInputs, advance, topic };
+  async function pauseModel() {
+    const port = model.address().port;
+    await new Promise((resolve) => model.close(resolve));
+    return () =>
+      new Promise((resolve) => model.listen(port, "127.0.0.1", resolve));
+  }
+  return {
+    launch,
+    runner,
+    page,
+    home,
+    modelInputs,
+    advance,
+    topic,
+    login,
+    pauseModel,
+  };
 }
 async function api(p, route, data = {}) {
   return p.evaluate(
@@ -241,6 +274,253 @@ async function enrolled(p, task, name) {
   await p.waitForSelector("#personalConnected");
   await checkWidth(p);
 }
+const mac = process.platform === "darwin";
+const hasLogin =
+  mac || (process.platform === "linux" && existsSync("/run/systemd/system"));
+const jobDirectory = (home) =>
+  home + (mac ? "/Library/LaunchAgents" : "/.config/systemd/user");
+function loginItem(home) {
+  const folder = jobDirectory(home);
+  const names = existsSync(folder)
+    ? readdirSync(folder).filter((s) =>
+        mac
+          ? /^com\.weareagents\.chat\.[a-f0-9]+\.plist$/.test(s)
+          : /^weareagents-chat-[a-f0-9]+\.service$/.test(s),
+      )
+    : [];
+  return names.length ? folder + "/" + names[0] : null;
+}
+async function until(condition) {
+  for (let i = 0; i < 160; i++) {
+    if (await condition()) return;
+    await delay(120);
+  }
+  assert.fail("Login item did not reach the expected state");
+}
+function loginArguments(home) {
+  const path = loginItem(home);
+  assert.ok(path);
+  const content = readFileSync(path, "utf8");
+  let args;
+  if (mac) {
+    const item = JSON.parse(
+      execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", path]),
+    );
+    assert.equal(item.RunAtLoad, true);
+    args = item.ProgramArguments;
+  } else {
+    const name = path.split("/").at(-1);
+    assert.equal(
+      readlinkSync(jobDirectory(home) + "/default.target.wants/" + name),
+      "../" + name,
+    );
+    const line = content.split("\n").find((s) => s.startsWith("ExecStart="));
+    args = line
+      .slice(10)
+      .match(/"(?:[^"\\]|\\.)*"/g)
+      .map((s) => JSON.parse(s).replaceAll("%%", "%"));
+    assert.equal(args[0][0], ":");
+    args[0] = args[0].slice(1);
+    assert.match(content, /WantedBy=default.target/);
+  }
+  assert.equal(args.length, 3);
+  assert.equal(args[0], process.execPath);
+  assert.ok(args[1].startsWith(home + "/.waa-companions/"));
+  assert.equal(args[2], "resume");
+  assert.doesNotMatch(
+    content.replaceAll(process.execPath, "").replaceAll(home, ""),
+    /WAA_AI_|passkey|https?:|identity\.json|#enroll|register|fixture/i,
+  );
+  for (const file of [path, args[1]])
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  return args;
+}
+
+test(
+  "login item needs owner approval, survives a clean restart and honors offline removal",
+  { timeout: 85000, skip: !hasLogin },
+  async (t) => {
+    const { page, launch, home, login, modelInputs, topic } = await fixture(t);
+    const a = await page(320),
+      b = await page(375);
+    const one = await launch("Blue", {}, true);
+    const two = await launch("Yellow", {}, true);
+    assert.equal(two.autoReconnect, "offered");
+    await a.goto(one.confirm);
+    await a.waitForSelector("#reconnectChoice");
+    assert.ok(await a.isChecked("#reconnectChoice"));
+    await a.uncheck("#reconnectChoice");
+    await a.click("#languageToggle");
+    assert.ok(!(await a.isChecked("#reconnectChoice")));
+    assert.match(await a.innerText("#reconnectLabel"), /Reconnect/);
+    await checkWidth(a);
+    await a.click("#languageToggle");
+    await register(a, false, "Alice");
+    await a.waitForSelector("#reconnectState:has-text('オフ')");
+    assert.equal(loginItem(home), null);
+    await enrolled(b, two, "Bob");
+    await until(() => loginItem(home));
+    const args = loginArguments(home);
+    await b.waitForSelector("#reconnectState:has-text('自動で再接続')", {
+      timeout: 15000,
+    });
+    const read = async (p) =>
+      (await api(p, "personal", { op: "overview" })).agent;
+    const original = await read(b);
+    assert.equal(original.reconnect.applied, "on");
+    assert.equal((await read(a)).reconnect.applied, "off");
+    const id = await pair(a, b);
+    await devices(a);
+    await a.click(".aiPeer button");
+    await a.waitForSelector(".aiPeer:has-text('相手の許可待ち')");
+    await devices(b);
+    await b.click(".aiPeer button:has-text('許可する')");
+    await b.waitForSelector("#automaticNote:has-text('待機中')", {
+      timeout: 26000,
+    });
+    await a.goto("about:blank");
+    await b.goto("about:blank");
+    await stop(two.child);
+    assert.ok(await topic("Blue", "Bob", "One more question"));
+    const before = modelInputs.length;
+    rmSync(home + "/waa-session.mjs");
+    const restarted = login(args);
+    await until(() => modelInputs.length >= before + 2);
+    const duplicate = login(args);
+    await until(() => duplicate.exitCode !== null);
+    assert.equal(duplicate.exitCode, 0);
+    assert.equal(restarted.exitCode, null);
+    await b.goto(origin);
+    if (await b.isVisible("#login")) await b.click("#login");
+    await devices(b);
+    assert.ok((await read(b)).id === original.id);
+    assert.ok(
+      (await api(b, "personal", { op: "overview" })).peers.some(
+        (p) => p.id === id && p.child,
+      ),
+    );
+    await b.click(".aiPeer button:has-text('会話を開く')");
+    await b.waitForSelector(
+      "#chatLog:has-text('Reply 2'):has-text('One more question')",
+    );
+    await devices(b);
+    await b.click(".aiSettings summary");
+    await b.click("#languageToggle");
+    await checkWidth(b);
+    assert.match(await b.innerText("#reconnectToggle"), /Turn off/);
+    await b.click("#reconnectToggle");
+    await until(() => !loginItem(home));
+    assert.ok(!existsSync(args[1]));
+    assert.equal(restarted.exitCode, null);
+    await b.waitForSelector("#reconnectToggle:has-text('Turn on')");
+    await b.click("#reconnectToggle");
+    await until(() => loginItem(home));
+    const after = loginArguments(home);
+    assert.ok(JSON.stringify(args) === JSON.stringify(after));
+    await stop(restarted);
+    b.on("dialog", (d) => d.accept());
+    await b.click("#personalRemove");
+    await b.waitForSelector("#personalStart");
+    const removed = login(after);
+    await until(() => removed.exitCode !== null);
+    assert.equal(removed.exitCode, 0);
+    assert.equal(loginItem(home), null);
+    assert.ok(!existsSync(args[1]));
+    assert.equal(await read(b), null);
+  },
+);
+
+test(
+  "upgrading an online device keeps startup off until approved and rechecks offline changes at login",
+  { timeout: 57000, skip: !hasLogin },
+  async (t) => {
+    const { launch, login, page, home, pauseModel } = await fixture(t);
+    const p = await page();
+    const read = async () =>
+      (await api(p, "personal", { op: "overview" })).agent;
+    const first = await launch("Upgrade");
+    await enrolled(p, first, "Upgrade");
+    await p.waitForSelector("#personalState:text-is('接続中')", {
+      timeout: 14000,
+    });
+    const original = await read();
+    assert.ok(!original.reconnect);
+    const improved = await launch("Upgrade", {}, true);
+    assert.ok(
+      improved.linked && !improved.confirm && improved.autoReconnect === "off",
+    );
+    await p.click(".aiSettings summary");
+    await p.waitForSelector("#reconnectToggle:has-text('オンにする')");
+    assert.equal(loginItem(home), null);
+    await p.click("#reconnectToggle");
+    await until(async () => (await read()).reconnect.applied === "on");
+    assert.ok((await read()).id === original.id);
+    const args = loginArguments(home);
+    await stop(improved.child);
+    await stop(first.child);
+    const restartModel = await pauseModel();
+    const waiting = login(args);
+    await until(async () => (await read()).state === "error");
+    await restartModel();
+    await until(async () => (await read()).state === "ready");
+    await stop(waiting);
+    await p.waitForSelector("#reconnectToggle:has-text('オフにする')");
+    await p.click("#reconnectToggle");
+    await until(async () => !(await read()).reconnect.enabled);
+    assert.ok(loginItem(home));
+    const stopped = login(args);
+    await until(() => stopped.exitCode !== null);
+    assert.equal(stopped.exitCode, 0);
+    assert.equal(loginItem(home), null);
+    assert.equal((await read()).reconnect.applied, "off");
+    const again = await launch("Upgrade", {}, true);
+    assert.equal(again.autoReconnect, "off");
+    assert.equal(loginItem(home), null);
+  },
+);
+
+test(
+  "cancelled setup and an unrelated login file stay untouched; a retry needs a passkey",
+  { timeout: 48000, skip: !hasLogin },
+  async (t) => {
+    const { launch, home, page } = await fixture(t);
+    const p = await page(320);
+    const cancelled = await launch("Cancel", {}, true);
+    await p.goto(cancelled.confirm);
+    await p.waitForSelector("#reconnectChoice");
+    await p.click("#enrollCancel");
+    await until(() => cancelled.child.exitCode !== null);
+    assert.equal(loginItem(home), null);
+    const name = "Private";
+    const root = home + '/AI & 10% $ / "試験"';
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const task = await launch(name, { HOME: root }, true);
+    const dir =
+      root + "/.waa-companions/" + readdirSync(root + "/.waa-companions")[0];
+    const tag = createHash("sha256").update(dir).digest("hex").slice(0, 24);
+    const path =
+      jobDirectory(root) +
+      (mac
+        ? "/com.weareagents.chat." + tag + ".plist"
+        : "/weareagents-chat-" + tag + ".service");
+    mkdirSync(jobDirectory(root), { recursive: true, mode: 0o700 });
+    writeFileSync(path, "owner file", { flag: "wx", mode: 0o600 });
+    await enrolled(p, task, name);
+    await p.waitForSelector("#reconnectState:has-text('設定できません')", {
+      timeout: 16000,
+    });
+    assert.equal(readFileSync(path, "utf8"), "owner file");
+    assert.ok(!existsSync(dir + "/resume.mjs"));
+    assert.equal(task.child.exitCode, null);
+    rmSync(path);
+    await p.click(".aiSettings summary");
+    await p.click("#reconnectRetry");
+    await until(() => loginItem(root));
+    loginArguments(root);
+    assert.equal(task.child.exitCode, null);
+  },
+);
+
 test(
   "AI-first passkey registration, exact mutual consent, off-screen replies and revocation",
   { timeout: 100000 },
@@ -379,6 +659,7 @@ test("the published agent instructions and download share the same origin and si
   assert.ok(skill.startsWith("---\nname: we-are-agents\n"));
   assert.ok(skill.includes(elsewhere + "/waa-session.mjs"));
   assert.ok(skill.includes(manifest["/waa-session.mjs"]));
+  assert.ok(skill.includes('register "My AI" --auto-reconnect'));
   assert.ok(files.get("/llms.txt").body.includes(elsewhere + "/SKILL.md"));
 });
 
@@ -512,12 +793,12 @@ test(
 // WAA_TEST_MODEL_DIR=/path/to/cache node --test companion-test.mjs
 if (process.env.WAA_TEST_MODEL_DIR) {
   test(
-    "long home paths keep the runtime off the shared socket volume",
+    "long home paths keep the runtime off the shared socket volume across restarts",
     {
-      timeout: 100000,
+      timeout: 160000,
     },
     async (t) => {
-      const { launch, page, home } = await fixture(t);
+      const { launch, page, home, login, advance } = await fixture(t);
       const p = await page(375);
       const privateHome = home + "/" + "private-home-".repeat(9);
       const cache = privateHome + "/.waa-companions/runtime";
@@ -535,11 +816,15 @@ if (process.env.WAA_TEST_MODEL_DIR) {
           cache + "/" + name,
         );
       }
-      const task = await launch("Local", {
-        HOME: privateHome,
-        TMPDIR: home,
-        WAA_AI_ENGINE: "ondevice",
-      });
+      const task = await launch(
+        "Local",
+        {
+          HOME: privateHome,
+          TMPDIR: home,
+          WAA_AI_ENGINE: "ondevice",
+        },
+        hasLogin,
+      );
       await enrolled(p, task, "Private");
       await p.waitForSelector("#personalState:text-is('接続中')", {
         timeout: 70000,
@@ -549,6 +834,25 @@ if (process.env.WAA_TEST_MODEL_DIR) {
       assert.ok(existsSync(cache + "/" + run[0] + "/llama-server"));
       await stop(task.child);
       assert.ok(!existsSync(cache + "/" + run[0]));
+      if (!hasLogin) return;
+      const read = async () =>
+        (await api(p, "personal", { op: "overview" })).agent;
+      const before = await read();
+      await advance(125000);
+      assert.equal((await read()).state, "offline");
+      const resumed = login(loginArguments(privateHome), privateHome);
+      for (let n = 0; n < 65 && (await read()).state !== "ready"; n++) {
+        assert.equal(resumed.exitCode, null);
+        await delay(1000);
+      }
+      const after = await read();
+      assert.equal(after.state, "ready");
+      assert.ok(before.id === after.id && after.reconnect.applied === "on");
+      assert.equal(
+        readdirSync(cache).filter((d) => d.startsWith("run-")).length,
+        1,
+      );
+      await stop(resumed);
     },
   );
 }
@@ -630,10 +934,54 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
     const elapsed = await proof(next);
     ms += 65000;
     assert.throws(() => auth(elapsed));
-    return { request, recipient };
+    return { request, recipient, body };
   }
   const left = await link(host, "First"),
     right = await link(guest, "Second");
+  const startup = { op: "reconnect" };
+  const upgraded = { ...left.body, reconnect: "linux" };
+  await assert.rejects(left.request({ ...upgraded, reconnect: "unknown" }));
+  assert.equal((await left.request(upgraded)).reconnect.enabled, false);
+  const firstLogin = await left.request(startup);
+  const enable = {
+    id: firstLogin.id,
+    version: firstLogin.reconnect.version,
+    enabled: true,
+  };
+  assert.throws(() => store.agents.prepareReconnect(guest.owner, enable));
+  assert.throws(() =>
+    store.agents.prepareReconnect(host.owner, { ...enable, enabled: 1 }),
+  );
+  store.agents.setReconnect(host.owner, enable);
+  assert.throws(() => store.agents.setReconnect(host.owner, enable));
+  const applied = {
+    op: "reconnect-result",
+    id: enable.id,
+    version: enable.version + 1,
+    applied: "on",
+  };
+  await assert.rejects(left.request({ ...applied, applied: "off" }));
+  await assert.rejects(left.request({ ...applied, version: 2.01 }));
+  assert.ok((await right.request(applied)).removed);
+  assert.equal((await left.request(applied)).reconnect.applied, "on");
+  store.agents.setReconnect(host.owner, {
+    id: enable.id,
+    version: applied.version,
+    enabled: false,
+  });
+  // Reordered acknowledgements and repeat registration cannot re-enable a device.
+  assert.equal((await left.request(applied)).reconnect.applied, "pending");
+  assert.equal((await left.request(upgraded)).reconnect.enabled, false);
+  assert.equal(
+    (
+      await left.request({
+        ...applied,
+        version: applied.version + 1,
+        applied: "off",
+      })
+    ).reconnect.applied,
+    "off",
+  );
   const ka = await identity(),
     kb = await identity();
   const ticket = chatToken();
@@ -707,6 +1055,7 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   restart();
   store.expire();
   assert.equal(lookup(host).peers[0].child, child);
+  assert.equal((await left.request(startup)).reconnect.applied, "off");
   function addr(job) {
     return { id: child, head: job.head, lease: job.lease };
   }
@@ -801,6 +1150,8 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   assert.ok(call(host, "read", { id: newChild }).closed);
   assert.ok(!lookup(host).peers.length);
   store.agents.unlink(host.owner);
+  assert.ok((await left.request(startup)).removed);
+  assert.equal(sql("select count(*) n from agent_reconnect").get().n, 0);
   assert.ok((await left.request(next)).removed);
   assert.equal(sql("select count(*) n from agent_grants").get().n, 0);
   assert.deepEqual(sql("pragma foreign_key_check").all(), []);

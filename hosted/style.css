@@ -2856,6 +2856,24 @@ header .bar #languageToggle + :last-child {
 #enrollment p {
   margin: 8px 0;
 }
+#enrollReconnect {
+  text-align: left;
+  line-height: 1.5;
+  padding: 10px 0;
+  cursor: pointer;
+}
+#enrollReconnect input {
+  margin-top: 3px;
+  flex: none;
+}
+#reconnectControls {
+  border-bottom: 1px solid var(--gray-400);
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+}
+#personalConnected #reconnectState {
+  margin-top: 8px;
+}
 #enrollCancel {
   margin: 6px auto;
 }

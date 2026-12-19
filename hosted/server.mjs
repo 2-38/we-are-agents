@@ -231,6 +231,7 @@ async function beginPasskey(b, s, sid, ip) {
       "unphone",
       "enroll",
       "autochat",
+      "reconnect",
       "unregister",
     ].includes(mode) && pending.size < 2000,
   );
@@ -240,11 +241,13 @@ async function beginPasskey(b, s, sid, ip) {
     mode === "backup" ||
     mode === "remove" ||
     phone ||
-    ["enroll", "autochat", "unregister"].includes(mode);
+    ["enroll", "autochat", "reconnect", "unregister"].includes(mode);
   const enrollment =
     b.enroll !== undefined ? agents.enrollment(b.enroll) : null;
   if (enrollment)
     check(mode === "enroll" || (!s && ["login", "register"].includes(mode)));
+  if (b.reconnect !== undefined)
+    check(enrollment?.platform && typeof b.reconnect === "boolean");
   if (mode === "enroll") check(enrollment && !agents.device(owner ?? ""));
   const keys = managing ? list(owner ?? "") : [];
   if (managing) {
@@ -257,23 +260,25 @@ async function beginPasskey(b, s, sid, ip) {
   }
   const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
   const target =
-    mode === "autochat"
-      ? agents.prepare(s, b.target)
-      : mode === "unregister"
-        ? b.ref
-        : phone
-          ? dispatch.phone.prepare(s, mode, b.ref)
-          : mode === "remove"
-            ? b.ref
-            : mode === "lost"
-              ? [...sessions.values()].find(
-                  (x) =>
-                    x.ref === b.ref &&
-                    x !== s &&
-                    x.owner === owner &&
-                    x.end > now(),
-                )
-              : null;
+    mode === "reconnect"
+      ? agents.prepareReconnect(owner, b.target)
+      : mode === "autochat"
+        ? agents.prepare(s, b.target)
+        : mode === "unregister"
+          ? b.ref
+          : phone
+            ? dispatch.phone.prepare(s, mode, b.ref)
+            : mode === "remove"
+              ? b.ref
+              : mode === "lost"
+                ? [...sessions.values()].find(
+                    (x) =>
+                      x.ref === b.ref &&
+                      x !== s &&
+                      x.owner === owner &&
+                      x.end > now(),
+                  )
+                : null;
   if (mode === "lost") check(target);
   if (confirming) check(s);
   const user = confirming ? owner : token();
@@ -297,6 +302,7 @@ async function beginPasskey(b, s, sid, ip) {
     keySet: managing ? JSON.stringify(keys) : null,
     target,
     enrollment,
+    reconnect: b.reconnect === true,
     user,
     display,
     sid,
@@ -308,8 +314,12 @@ async function beginPasskey(b, s, sid, ip) {
 
 async function confirmAccountChange(p, owner, checkKeys) {
   const agents = dispatch.dialogs.agents;
+  if (p.mode === "reconnect") {
+    accountTransaction(() => agents.setReconnect(owner, p.target));
+    return { retained: true };
+  }
   if (p.mode === "enroll") {
-    accountTransaction(() => agents.bind(p.enrollment, owner));
+    accountTransaction(() => agents.bind(p.enrollment, owner, p.reconnect));
     return { retained: true, linked: true };
   }
   if (p.mode === "autochat")
@@ -392,7 +402,8 @@ function storeCredential(p, c, checkKeys) {
       now(),
     );
     if (p.mode === "add") audit("add", user);
-    if (p.enrollment) dispatch.dialogs.agents.bind(p.enrollment, user);
+    if (p.enrollment)
+      dispatch.dialogs.agents.bind(p.enrollment, user, p.reconnect);
   });
 }
 
@@ -448,7 +459,7 @@ async function finishPasskey(b, s, sid, res) {
     user = k.owner;
     if (p.enrollment && p.mode === "login")
       accountTransaction(() =>
-        dispatch.dialogs.agents.bind(p.enrollment, user),
+        dispatch.dialogs.agents.bind(p.enrollment, user, p.reconnect),
       );
     if (p.confirming) {
       check(

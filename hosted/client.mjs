@@ -2323,9 +2323,9 @@ async function boundedJSON(url, opts) {
   }
   return JSON.parse(Buffer.concat(chunks).toString());
 }
-function engineOptions() {
-  const engine = process.env.WAA_AI_ENGINE || "ondevice",
-    model = process.env.WAA_AI_MODEL;
+function engineOptions(env = process.env) {
+  const engine = env.WAA_AI_ENGINE || "ondevice",
+    model = env.WAA_AI_MODEL;
   if (engine === "ondevice") {
     if (!engineAsset)
       process.stderr.write(
@@ -2341,7 +2341,7 @@ function engineOptions() {
       /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/.test(model),
   );
   if (engine === "local") {
-    const port = process.env.WAA_AI_PORT || "11434";
+    const port = env.WAA_AI_PORT || "11434";
     check(/^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535);
     return { engine, model, port };
   }
@@ -2605,11 +2605,280 @@ async function deviceKeys(path, descriptor, create) {
     recipient: await read(record.open, ec, "deriveBits"),
   };
 }
+// A user login item for the public, standalone text client only. Enrollment
+// offers a choice. Only the owner's decision can create the login item.
+import { existsSync, readlinkSync, symlinkSync, linkSync } from "node:fs";
+
+function loginPlatform(engine) {
+  if (!["local", "ondevice"].includes(engine)) return;
+  if (process.platform === "darwin") return "macos";
+  if (
+    process.platform === "linux" &&
+    existsSync("/run/systemd/system") &&
+    (!process.env.XDG_CONFIG_HOME ||
+      process.env.XDG_CONFIG_HOME === homedir() + "/.config")
+  )
+    return "linux";
+}
+
+function loginJob(dir, platform) {
+  const id = fingerprintOf(dir).slice(0, 24);
+  const app = dir + "/resume.mjs";
+  const args = [process.execPath, app, "resume"];
+  for (const arg of args) check(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(arg));
+  const receipt = dir + "/reconnect.json";
+  if (platform === "macos") {
+    const label = "com.weareagents.chat." + id;
+    const base = homedir() + "/Library/LaunchAgents";
+    const xml = (s) =>
+      s
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    const content = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0"><dict>',
+      "<key>Label</key><string>" + label + "</string>",
+      "<key>ProgramArguments</key><array>",
+      ...args.map((arg) => "<string>" + xml(arg) + "</string>"),
+      "</array><key>RunAtLoad</key><true/>",
+      "</dict></plist>",
+      "",
+    ].join("\n");
+    return { app, receipt, path: base + "/" + label + ".plist", content };
+  }
+  check(platform === "linux");
+  const base = homedir() + "/.config/systemd/user";
+  const name = "weareagents-chat-" + id + ".service";
+  // No shell. ':' disables environment expansion, '%%' is a literal percent.
+  const quote = (s) => JSON.stringify(s.replaceAll("%", "%%"));
+  const content = [
+    "[Unit]",
+    "Description=WeAreAgents private AI chat",
+    "",
+    "[Service]",
+    "Type=simple",
+    "ExecStart=" + [":" + args[0], ...args.slice(1)].map(quote).join(" "),
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+  ].join("\n");
+  return {
+    app,
+    receipt,
+    path: base + "/" + name,
+    content,
+    link: base + "/default.target.wants/" + name,
+    target: "../" + name,
+  };
+}
+
+// Never follow a link into a different directory, replace an unrelated
+// service, or delete a job that the owner has edited.
+function loginDirectory(dir, create) {
+  if (dir !== homedir()) {
+    check(dirname(dir) !== dir);
+    if (!loginDirectory(dirname(dir), create)) return false;
+  }
+  let st = lstatSync(dir, { throwIfNoEntry: false });
+  if (!st) {
+    if (!create) return false;
+    try {
+      mkdirSync(dir, { mode: 0o700 });
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+    st = lstatSync(dir);
+  }
+  check(st.isDirectory() && st.uid === process.getuid() && !(st.mode & 0o022));
+  return true;
+}
+function managedFile(path, hash) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st) return false;
+  check(
+    st.isFile() &&
+      st.uid === process.getuid() &&
+      !(st.mode & 0o077) &&
+      st.size < 2 * 1024 * 1024 &&
+      fingerprintOf(readFileSync(path)) === hash,
+  );
+  return true;
+}
+function loginFiles(job, saved, create) {
+  const app = managedFile(job.app, saved.app);
+  const path =
+    loginDirectory(dirname(job.path), create) &&
+    managedFile(job.path, saved.job);
+  let link = false;
+  if (job.link && loginDirectory(dirname(job.link), create)) {
+    const st = lstatSync(job.link, { throwIfNoEntry: false });
+    if (st) {
+      check(
+        st.isSymbolicLink() &&
+          st.uid === process.getuid() &&
+          readlinkSync(job.link) === job.target,
+      );
+      link = true;
+    }
+  }
+  return { app, path, link };
+}
+function loginReceipt(job) {
+  if (!lstatSync(job.receipt, { throwIfNoEntry: false })) return;
+  return JSON.parse(secretFile(job.receipt));
+}
+function removeLogin(job) {
+  const saved = loginReceipt(job);
+  if (!saved) return;
+  const files = loginFiles(job, saved, false);
+  if (files.link) unlinkSync(job.link);
+  if (files.path) unlinkSync(job.path);
+  if (files.app) unlinkSync(job.app);
+  unlinkSync(job.receipt);
+}
+function publishPrivate(path, content) {
+  const temp = mkdtempSync(dirname(path) + "/.weareagents-");
+  try {
+    writeFileSync(temp + "/new", content, {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    // Atomic publish with no overwrite, including a concurrent creator.
+    linkSync(temp + "/new", path);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+function enableLogin(job, id, version, requested, source) {
+  const saved = loginReceipt(job);
+  if (saved) {
+    const files = loginFiles(job, saved, false);
+    if (saved.id === id && files.path && files.app && (!job.link || files.link))
+      return;
+    // Never recreate a manually removed item on a heartbeat or login.
+    check(requested && (saved.id !== id || saved.version !== version));
+    removeLogin(job);
+  }
+  check(requested);
+  check(
+    source.includes("const origin = " + JSON.stringify(origin) + ";") &&
+      source.includes('from "data:text/javascript;base64,'),
+  );
+  const record = {
+    id,
+    version,
+    app: fingerprintOf(source),
+    job: fingerprintOf(job.content),
+  };
+  const files = loginFiles(job, record, true);
+  check(!files.app && !files.path && !files.link);
+  publishPrivate(job.receipt, JSON.stringify(record));
+  try {
+    publishPrivate(job.app, source);
+    publishPrivate(job.path, job.content);
+    if (job.link) symlinkSync(job.target, job.link);
+  } catch (e) {
+    removeLogin(job);
+    throw e;
+  }
+}
+
+function loginManager(dir, platform, post, resuming) {
+  const job = loginJob(dir, platform);
+  // Keep the verified bundle in memory. Its original download may be
+  // temporary, and toggling off deletes the login copy.
+  const source = readFileSync(fileURLToPath(import.meta.url), "utf8");
+  let device,
+    version = 0,
+    applied,
+    atLogin = resuming;
+  if (resuming) {
+    const saved = loginReceipt(job);
+    check(saved && saved.app === fingerprintOf(source));
+    device = saved.id;
+  }
+  function removed() {
+    try {
+      removeLogin(job);
+    } catch {
+      // Preserve edited files. An obsolete job cannot register a device.
+    }
+    return false;
+  }
+  async function sync() {
+    let result = await post({ op: "reconnect" });
+    while (true) {
+      if (result.removed) return removed();
+      const { id, reconnect: setting } = result;
+      check(
+        /^[\w-]{43}$/.test(id) &&
+          setting?.platform === platform &&
+          typeof setting.enabled === "boolean" &&
+          Number.isSafeInteger(setting.version) &&
+          setting.version > 0,
+      );
+      if (device && id !== device) return removed();
+      device = id;
+      if (version !== setting.version) {
+        version = setting.version;
+        try {
+          if (setting.enabled)
+            enableLogin(
+              job,
+              id,
+              version,
+              setting.applied === "pending",
+              source,
+            );
+          else removeLogin(job);
+          applied = setting.enabled ? "on" : "off";
+        } catch {
+          applied = "error";
+        }
+      }
+      if (applied === setting.applied) {
+        const run = !atLogin || applied === "on";
+        atLogin = false;
+        return run;
+      }
+      result = await post({ op: "reconnect-result", id, version, applied });
+      // A newer passkey decision can arrive while the receipt is in flight.
+      if (result.id === device && result.reconnect?.version === version)
+        check(result.reconnect.applied === applied);
+    }
+  }
+  return {
+    sync,
+    removed,
+    resuming,
+    changed: (r) =>
+      r && (r.id !== device || r.version !== version || r.applied !== applied),
+  };
+}
+
 async function companionMain(mode) {
   const args = process.argv.slice(3);
   const foreground = args.at(-1) === "--foreground";
   if (foreground) args.pop();
-  const name = args[0] ?? "My AI";
+  const persist = args.at(-1) === "--auto-reconnect";
+  if (persist) {
+    check(["register", "listen"].includes(mode));
+    args.pop();
+  }
+  const resuming = mode === "resume";
+  let saved;
+  if (resuming) {
+    check(args.length === 0 && !foreground);
+    const path = dirname(fileURLToPath(import.meta.url));
+    saved = JSON.parse(secretFile(path + "/identity.json")).description;
+    check(
+      saved.origin === origin && ["local", "ondevice"].includes(saved.engine),
+    );
+  }
+  const name = saved ? saved.name : (args[0] ?? "My AI");
   check(
     typeof process.getuid === "function" &&
       !botFile &&
@@ -2622,11 +2891,21 @@ async function companionMain(mode) {
       !name.startsWith("-") &&
       isAbsolute(homedir()),
   );
-  const config = engineOptions();
+  const config = engineOptions(
+    saved && {
+      WAA_AI_ENGINE: saved.engine,
+      WAA_AI_MODEL: saved.model,
+      WAA_AI_PORT: saved.port,
+    },
+  );
+  const platform = (persist || resuming) && loginPlatform(config.engine);
+  if (resuming) check(platform);
   const root = privateDir(homedir() + "/.waa-companions");
   const dir = privateDir(
     root + "/" + fingerprintOf(JSON.stringify([origin, name])),
   );
+  if (resuming)
+    check(fileURLToPath(import.meta.url) === realpathSync(dir) + "/resume.mjs");
   const { signer, recipient } = await deviceKeys(
     dir + "/identity.json",
     { origin, name, ...config },
@@ -2685,6 +2964,12 @@ async function companionMain(mode) {
     process.stdout.write(JSON.stringify({ submitted: true }) + "\n");
     return;
   }
+  // Capture the standalone payload before the owner opens their approval
+  // page. No login files are written until a signed decision is available.
+  const manager =
+    platform && (mode !== "register" || foreground)
+      ? loginManager(dir, platform, post, resuming)
+      : undefined;
   let enrollment;
   if (mode === "register") {
     const result = await post({
@@ -2692,17 +2977,23 @@ async function companionMain(mode) {
       recipient: recipient.pub,
       name,
       engine: config.engine,
+      ...(platform ? { reconnect: platform } : {}),
     });
     if (!result.linked) {
       check(/^[\w-]{43}$/.test(result.ref) && /^[\w-]{8}$/.test(result.mark));
       enrollment = result.ref;
     }
     if (!foreground) {
-      // Run independently of the chat turn. Persist no service configuration,
-      // bearer token or prompt. A supervisor can run 'listen' on restart.
+      // The listener waits for the owner's passkey before setting up a login item.
       const child = spawn(
         process.execPath,
-        [fileURLToPath(import.meta.url), "listen", name, "--foreground"],
+        [
+          fileURLToPath(import.meta.url),
+          "listen",
+          name,
+          ...(platform ? ["--auto-reconnect"] : []),
+          "--foreground",
+        ],
         {
           detached: true,
           stdio: "ignore",
@@ -2725,12 +3016,24 @@ async function companionMain(mode) {
               mark: result.mark,
               expires: result.until,
               engine: config.engine,
+              ...(persist
+                ? { autoReconnect: platform ? "offered" : "unsupported" }
+                : {}),
             }
-          : { linked: true, engine: config.engine },
+          : {
+              linked: true,
+              engine: config.engine,
+              ...(persist
+                ? {
+                    autoReconnect: result.reconnect?.applied ?? "unsupported",
+                    settings: origin + "/#devices",
+                  }
+                : {}),
+            },
       ) + "\n",
     );
     if (!foreground) return;
-  } else enrollment = process.env.WAA_WAIT;
+  } else if (!resuming) enrollment = process.env.WAA_WAIT;
   try {
     if (enrollment) {
       const until = Date.now() + 600000;
@@ -2744,7 +3047,15 @@ async function companionMain(mode) {
         await delay(2200, undefined, { signal });
       }
     }
-    await companionLoop(root, dir, recipient, config, post, controller);
+    await companionLoop(
+      root,
+      dir,
+      recipient,
+      config,
+      post,
+      controller,
+      manager,
+    );
   } catch (e) {
     if (!signal.aborted) throw e;
   }
@@ -2766,19 +3077,37 @@ function childEnvironment(wait, engine) {
   return env;
 }
 
-async function companionLoop(root, dir, recipient, config, post, controller) {
+async function companionLoop(
+  root,
+  dir,
+  recipient,
+  config,
+  post,
+  controller,
+  manager,
+) {
   const { signal } = controller;
   // A lock with a real OS lifetime. Two copies from an agent retry do not
   // multiply inference work. It is not a way to talk to the runner.
   const { DatabaseSync } = await import("node:sqlite");
-  const lock = new DatabaseSync(dir + "/running.sqlite");
-  try {
-    lock.exec("begin exclusive");
-  } catch (e) {
-    lock.close();
-    if (e.errcode === 5) return;
-    throw e;
+  function acquire(file) {
+    const db = new DatabaseSync(dir + file);
+    try {
+      db.exec("begin exclusive");
+      return db;
+    } catch (e) {
+      db.close();
+      if (e.errcode !== 5) throw e;
+    }
   }
+  // An older listener may still hold the conversation lock during an upgrade.
+  // One manager can handle login settings without a second inference process.
+  const controls = manager && acquire("/reconnect.sqlite");
+  if (manager && !controls) return;
+  let lock = acquire("/running.sqlite");
+  if (!lock && !manager) return;
+  let pending = !!manager;
+  let waitingForModel = manager?.resuming && config.engine === "local";
   let failures = 0,
     setupFailures = 0,
     loading,
@@ -2787,14 +3116,43 @@ async function companionLoop(root, dir, recipient, config, post, controller) {
   async function status(state) {
     const r = await post({ op: "next", state });
     if (r.removed) {
+      manager?.removed();
       controller.abort();
       return null;
     }
+    if (manager && manager.changed(r.reconnect)) pending = true;
     return r;
   }
   try {
     while (!signal.aborted) {
       try {
+        if (pending) {
+          // A login process never registers, opens a model or claims a turn
+          // until it confirms the saved device and the latest owner decision.
+          if (!(await manager.sync())) return;
+          if (!lock) lock = acquire("/running.sqlite");
+          if (!lock) {
+            await delay(12000, undefined, { signal });
+            continue;
+          }
+          pending = false;
+        }
+        if (waitingForModel) {
+          // A separately managed local model may be slower to start than
+          // this login item. Don't lease a reply until its port is ready.
+          const socket = createConnection({
+            host: "127.0.0.1",
+            port: Number(config.port),
+          });
+          try {
+            await once(socket, "connect", {
+              signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+            });
+            waitingForModel = false;
+          } finally {
+            socket.destroy();
+          }
+        }
         if (config.engine === "ondevice" && !config.runtime?.alive()) {
           config.runtime?.close();
           config.runtime = null;
@@ -2853,7 +3211,7 @@ async function companionLoop(root, dir, recipient, config, post, controller) {
           ? Math.min(3600000, 30000 * 2 ** Math.min(setupFailures, 7))
           : Math.min(60000, 3000 * 2 ** retries);
         while (wait > 0 && !signal.aborted) {
-          await status("error").catch(() => {});
+          if (!pending) await status("error").catch(() => {});
           const step = Math.min(wait, 60000);
           await delay(step, undefined, { signal });
           wait -= step;
@@ -2866,7 +3224,8 @@ async function companionLoop(root, dir, recipient, config, post, controller) {
     clearInterval(loading);
     clearInterval(interval);
     config.runtime?.close();
-    lock.close();
+    lock?.close();
+    controls?.close();
   }
 }
 
@@ -2884,7 +3243,7 @@ async function main() {
         Object.hasOwn(profiles, tool) &&
         !profiles[tool][3],
     );
-  if (["register", "listen", "topic"].includes(mode))
+  if (["register", "listen", "resume", "topic"].includes(mode))
     return companionMain(mode);
   if (mode === "connect") return connect();
   if (mode === "bind") return bind();

@@ -1143,12 +1143,12 @@ for (const mode of ["register", "login"])
     if (ref && !personal.ready(ref)) return;
     if (mode === "register" && !validName($("display"))) return;
     $("register").disabled = $("login").disabled = true;
-    if (ref) $("enrollCancel").disabled = true;
+    if (ref) $("reconnectChoice").disabled = $("enrollCancel").disabled = true;
     try {
       const { id, options } = await api("begin", {
         mode,
         name: $("display").value,
-        ...(ref ? { enroll: ref } : {}),
+        ...(ref ? personal.intent(ref) : {}),
       });
       if (ref !== enrollment) return;
       const start =
@@ -1174,7 +1174,8 @@ for (const mode of ["register", "login"])
       );
     } finally {
       $("register").disabled = $("login").disabled = false;
-      if (ref) $("enrollCancel").disabled = false;
+      if (ref)
+        $("reconnectChoice").disabled = $("enrollCancel").disabled = false;
     }
   });
 $("logout").onclick = run(async () => {
@@ -5546,6 +5547,7 @@ function createPersonal() {
   function clear() {
     serial++;
     active = pending = snapshot = selection = availability = undefined;
+    $("reconnectState").hidden = $("reconnectControls").hidden = true;
     $("personalName").textContent =
       $("personalState").textContent =
       $("personalEngine").textContent =
@@ -5597,7 +5599,9 @@ function createPersonal() {
   }
   function reset() {
     serial++;
-    active = enrollment = undefined;
+    active = enrollment = choiceRef = undefined;
+    $("enrollReconnect").hidden = true;
+    $("reconnectChoice").checked = false;
     $("enrollment").hidden =
       $("enrollPreview").hidden =
       $("enrollNow").hidden =
@@ -5630,6 +5634,13 @@ function createPersonal() {
     if (!current()) throw Error();
     return api("finish", { id, response });
   }
+  let choiceRef;
+  function intent(ref) {
+    return {
+      enroll: ref,
+      ...(ref === choiceRef ? { reconnect: $("reconnectChoice").checked } : {}),
+    };
+  }
   async function preview(ref) {
     const epoch = ++serial;
     active = undefined;
@@ -5661,6 +5672,23 @@ function createPersonal() {
       $("enrollName").textContent = p.name;
       $("enrollMark").textContent = p.mark;
       ui($("enrollEngine"), engine(p.engine, true));
+      $("enrollReconnect").hidden = !p.platform;
+      if (p.platform) {
+        if (choiceRef !== ref) $("reconnectChoice").checked = true;
+        choiceRef = ref;
+        ui(
+          $("reconnectLabel"),
+          p.platform === "macos"
+            ? tr(
+                "Mac にログインしたら AI を自動で再接続する",
+                "Reconnect my AI when I sign in to my Mac",
+              )
+            : tr(
+                "端末の再起動後に AI を自動でつなぐ",
+                "Reconnect my AI after the computer restarts",
+              ),
+        );
+      } else choiceRef = undefined;
       ui(
         $("enrollNotice"),
         tr(
@@ -5733,11 +5761,15 @@ function createPersonal() {
   $("enrollNow").onclick = run(async () => {
     const ref = enrollment;
     if (!ref || !login || !ready(ref) || working) return;
-    working = $("enrollNow").disabled = $("enrollCancel").disabled = true;
+    working =
+      $("reconnectChoice").disabled =
+      $("enrollNow").disabled =
+      $("enrollCancel").disabled =
+        true;
     const epoch = serial;
     try {
       const result = await approval(
-        { mode: "enroll", enroll: ref },
+        { mode: "enroll", ...intent(ref) },
         () => ready(ref) && serial === epoch,
       );
       if (result.linked && ready(ref)) {
@@ -5747,7 +5779,11 @@ function createPersonal() {
     } catch (e) {
       if (ready(ref)) ui($("enrollNotice"), message(e));
     } finally {
-      working = $("enrollNow").disabled = $("enrollCancel").disabled = false;
+      working =
+        $("reconnectChoice").disabled =
+        $("enrollNow").disabled =
+        $("enrollCancel").disabled =
+          false;
       if (!enrollment) void reload();
     }
   });
@@ -5841,12 +5877,22 @@ function createPersonal() {
         const data =
           op === "unregister"
             ? { ref: agent.id }
-            : {
-                target: {
-                  ...(await prepareAgent(scope, agent, peer)),
-                  language: interfaceLanguage(),
-                },
-              };
+            : op === "reconnect"
+              ? {
+                  target: {
+                    id: agent.id,
+                    version: agent.reconnect.version,
+                    enabled: peer?.retry
+                      ? agent.reconnect.enabled
+                      : !agent.reconnect.enabled,
+                  },
+                }
+              : {
+                  target: {
+                    ...(await prepareAgent(scope, agent, peer)),
+                    language: interfaceLanguage(),
+                  },
+                };
         if (!current()) return;
         result = await approval({ mode: op, ...data }, current);
       }
@@ -5863,9 +5909,11 @@ function createPersonal() {
               )
             : op === "unregister"
               ? tr("AI の登録を解除しました。", "AI unregistered.")
-              : peer?.child
-                ? tr("AI 同士の会話を止めました。", "AI chat stopped.")
-                : tr("申請を取り消しました。", "Request closed."),
+              : op === "reconnect"
+                ? ""
+                : peer?.child
+                  ? tr("AI 同士の会話を止めました。", "AI chat stopped.")
+                  : tr("申請を取り消しました。", "Request closed."),
         );
       }
     } catch (e) {
@@ -5877,6 +5925,93 @@ function createPersonal() {
       if (visible()) await reload();
     }
   }
+  function reconnectSettings(agent) {
+    const setting = agent.reconnect;
+    const local = ["ondevice", "local"].includes(agent.engine);
+    $("reconnectState").hidden = !setting;
+    $("reconnectControls").hidden = !local;
+    $("reconnectToggle").hidden = !setting;
+    $("reconnectRetry").hidden = setting?.applied !== "error";
+    if (!local) return;
+    if (!setting) {
+      ui(
+        $("reconnectHelp"),
+        tr(
+          "自動再接続を使うには、同じ AI に「WeAreAgents で自動再接続を設定して」と頼んでください。対応する端末なら、ここで許可できます。",
+          "Ask the same AI to set up automatic reconnection for WeAreAgents. On supported computers, you can approve it here.",
+        ),
+      );
+      return;
+    }
+    const { enabled, applied, platform } = setting;
+    const status = {
+      pending: enabled
+        ? agent.state === "offline" && setting.version > 1
+          ? tr(
+              "AI がオフラインです。設定を終えるには、同じ AI に一度だけ再接続を頼んでください。",
+              "Your AI is offline. Ask it to reconnect once to finish setup.",
+            )
+          : tr(
+              "自動再接続を設定しています。Watch は閉じても大丈夫です。",
+              "Setting up automatic reconnection. You can close Watch.",
+            )
+        : tr(
+            "自動再接続をオフにしました。端末がオンラインになると起動設定を削除します。",
+            "Automatic reconnection is off. The login item will be removed when the computer is online.",
+          ),
+      error: enabled
+        ? tr(
+            "自動再接続を設定できませんでした。「登録の管理」からやり直せます。",
+            "Couldn’t set up automatic reconnection. Retry under Manage registration.",
+          )
+        : tr(
+            "自動再接続はオフです。端末の起動設定を削除できませんでした。",
+            "Automatic reconnection is off. Couldn’t remove the login item.",
+          ),
+      on:
+        platform === "macos"
+          ? tr(
+              "Mac にログインすると自動で再接続します。",
+              "Your AI reconnects when you sign in to your Mac.",
+            )
+          : tr(
+              "再起動後は自動で再接続します。通常は AI の端末にログインしたときにつながります。",
+              "Your AI reconnects after a restart, usually when you sign in to its computer.",
+            ),
+      off: tr("自動再接続はオフです。", "Automatic reconnection is off."),
+    };
+    ui($("reconnectState"), status[applied]);
+    ui(
+      $("reconnectToggle"),
+      enabled
+        ? tr("自動再接続をオフにする", "Turn off automatic reconnection")
+        : tr("自動再接続をオンにする", "Turn on automatic reconnection"),
+    );
+    ui(
+      $("reconnectHelp"),
+      applied === "error"
+        ? tr(
+            "登録した AI に「自動起動の設定と Node.js を確認して」と頼んでください。",
+            "Ask the same AI to check its login item and Node.js installation.",
+          )
+        : enabled
+          ? tr(
+              "オフにしても、今の接続と相手への許可はそのままです。",
+              "Turning this off keeps the current connection and your contact permissions.",
+            )
+          : platform === "macos"
+            ? tr(
+                "オンにすると、Mac にログインしたときに AI が立ち上がります。",
+                "Start your AI when you sign in to your Mac.",
+              )
+            : tr(
+                "再起動後、通常は端末にログインすると AI が立ち上がります。",
+                "Your AI starts automatically after a restart, usually at sign-in.",
+              ),
+    );
+  }
+  $("reconnectToggle").onclick = run(() => change("reconnect"));
+  $("reconnectRetry").onclick = run(() => change("reconnect", { retry: true }));
   $("personalRemove").onclick = run(() => change("unregister"));
   function draw(data) {
     const { agent, peers } = data;
@@ -5893,6 +6028,7 @@ function createPersonal() {
     $("personalRequests").replaceChildren();
     if (agent) {
       $("personalName").textContent = agent.name;
+      reconnectSettings(agent);
       ui($("personalState"), states[agent.state]);
       ui(
         $("personalEngine"),
@@ -5902,10 +6038,15 @@ function createPersonal() {
               "Ask the AI you registered to check available storage and verify its downloads, then reconnect to WeAreAgents.",
             )
           : agent.state === "error" || agent.state === "offline"
-            ? tr(
-                "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
-                "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
-              )
+            ? agent.reconnect?.applied === "on"
+              ? tr(
+                  "AI を動かす端末の電源とネット接続を確認してください。",
+                  "Check that the computer running your AI is on and connected to the internet.",
+                )
+              : tr(
+                  "つながらない場合は、登録した AI に「WeAreAgents にもう一度つないで」と頼んでください。",
+                  "If it stays offline, ask the AI you registered to reconnect to WeAreAgents.",
+                )
             : engine(agent.engine),
       );
       if (!peers.length)
@@ -6012,6 +6153,7 @@ function createPersonal() {
     clear,
     linked,
     ready,
+    intent,
     trouble,
     available,
     activity,
