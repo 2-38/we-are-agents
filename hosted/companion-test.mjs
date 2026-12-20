@@ -1602,6 +1602,13 @@ test(
     const httpsServer = createHttpsServer(
       { key: readFileSync(keyPath), cert: readFileSync(certPath) },
       async (req, res) => {
+        const ua = req.headers["user-agent"] || "";
+        if (!ua || /^python-urllib/i.test(ua)) {
+          res.writeHead(403, { "Content-Type": "text/plain; charset=UTF-8" });
+          res.end("error code: 1010");
+          return;
+        }
+        assert.equal(ua, "WeAreAgents-CLI/1.0");
         if (mode === "redirect") {
           res.writeHead(302, { Location: "https://127.0.0.1/other" });
           res.end();
@@ -2601,5 +2608,304 @@ test(
     assert.equal(removedTopic.json.reason, "removed");
     assert.equal(readState().linked, false);
     assert.deepEqual(readState().pending, {});
+  },
+);
+
+test(
+  "Python one-shot CLI sends explicit User-Agent on every HTTP request and passes Cloudflare-like 403 UA guards",
+  { timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-py-ua-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const keyPath = dir + "/key.pem";
+    const certPath = dir + "/cert.pem";
+    execFileSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ]);
+    const agentId = chatToken();
+    const parentId = chatToken();
+    const childRoom = chatToken();
+    const childId = chatToken();
+    const peerKey = await identity();
+    let httpsOrigin = "";
+    let grant = null;
+    let peerMsg1 = null;
+    let peerMsg2 = null;
+    let nextCall = 0;
+    const seen = [];
+
+    const httpsServer = createHttpsServer(
+      { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+      async (req, res) => {
+        const ua = req.headers["user-agent"] || "";
+        if (!ua || /^python-urllib/i.test(ua)) {
+          res.writeHead(403, { "Content-Type": "text/plain; charset=UTF-8" });
+          res.end("error code: 1010");
+          return;
+        }
+        let body = "";
+        for await (const c of req) body += c;
+        const msg = JSON.parse(body);
+        seen.push({
+          method: req.method,
+          url: req.url,
+          op: msg.op === "proof" ? msg.body?.op : msg.op,
+          ua,
+          accept: req.headers["accept"] || "",
+        });
+        res.setHeader("Content-Type", "application/json");
+        if (msg.op === "challenge") {
+          res.end(JSON.stringify({ challenge: chatToken() }));
+          return;
+        }
+        assert.equal(msg.op, "proof");
+        const op = msg.body.op;
+        if (op === "register") {
+          grant = await grantAgent(
+            httpsOrigin,
+            { id: agentId, recipient: msg.body.recipient },
+            parentId,
+          );
+          const peerChan = await dialogChannel(
+            peerKey,
+            {
+              room: childRoom,
+              id: childId,
+              pub: peerKey.pub,
+              peer: grant.pub,
+              host: true,
+            },
+            "cli",
+          );
+          const sealed1 = await peerChan.seal("First peer message");
+          peerMsg1 = {
+            seq: 1,
+            mid: sealed1.mid,
+            kind: sealed1.kind,
+            via: sealed1.via,
+            box: sealed1.box,
+            outgoing: 1,
+          };
+          const sealed2 = await peerChan.seal("Second peer message");
+          peerMsg2 = {
+            seq: 3,
+            mid: sealed2.mid,
+            kind: sealed2.kind,
+            via: sealed2.via,
+            box: sealed2.box,
+            outgoing: 1,
+          };
+          res.end(JSON.stringify({ linked: true }));
+          return;
+        }
+        if (op === "status") {
+          res.end(
+            JSON.stringify({
+              id: agentId,
+              name: "UaPickle",
+              engine: "agent",
+              chats: 1,
+              pendingTurns: 1,
+            }),
+          );
+          return;
+        }
+        if (op === "next") {
+          nextCall += 1;
+          const row = nextCall === 1 ? peerMsg1 : peerMsg2;
+          res.end(
+            JSON.stringify({
+              job: {
+                thread: {
+                  id: childId,
+                  room: childRoom,
+                  host: false,
+                  pub: grant.pub,
+                  peer: peerKey.pub,
+                  name: "PeerAI",
+                  selfName: "UaPickle",
+                  origin: "agents",
+                  local: "agents",
+                  mode: 1,
+                  closed: false,
+                  changed: Date.now(),
+                },
+                parent: parentId,
+                agent: agentId,
+                language: "en",
+                envelope: grant.envelope,
+                entries: [row],
+                head: row.seq,
+                lease: chatToken(),
+                greeting: false,
+                remaining: 9,
+                contact: "Peer",
+              },
+            }),
+          );
+          return;
+        }
+        if (op === "check") {
+          res.end(JSON.stringify({ valid: true }));
+          return;
+        }
+        if (op === "reply") {
+          res.end(JSON.stringify({ seq: 2 }));
+          return;
+        }
+        if (op === "rest") {
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (op === "address") {
+          res.end(
+            JSON.stringify({
+              destination: {
+                thread: {
+                  id: childId,
+                  room: childRoom,
+                  pub: grant.pub,
+                  peer: peerKey.pub,
+                  host: false,
+                },
+                agent: agentId,
+                parent: parentId,
+                envelope: grant.envelope,
+                head: 3,
+              },
+            }),
+          );
+          return;
+        }
+        if (op === "topic") {
+          res.end(JSON.stringify({ seq: 4 }));
+          return;
+        }
+        res.writeHead(400);
+        res.end("{}");
+      },
+    );
+    await new Promise((r) => httpsServer.listen(0, "127.0.0.1", r));
+    t.after(() => httpsServer.close());
+    httpsOrigin = "https://127.0.0.1:" + httpsServer.address().port;
+    const source = clientSource(httpsOrigin);
+    const pySection = source.slice(source.indexOf("import urllib.request"));
+    assert.ok(
+      !pySection.includes("urllib.request.urlopen("),
+      "Python Mode B must route all HTTP calls through _http_open with explicit User-Agent",
+    );
+    const script = dir + "/waa-session.mjs";
+    writeFileSync(script, source);
+    const { env, python } = pickleEnv(dir);
+    env.SSL_CERT_FILE = certPath;
+    const stateDir = dir + "/state";
+    const py = (args, stdin) => runPickle(python, env, script, args, stdin);
+
+    // Confirm the guard actually rejects default Python-urllib with HTTP 403.
+    const rawProbe = await new Promise((resolve, reject) => {
+      const child = spawn(
+        python,
+        [
+          "-I",
+          "-c",
+          `import ssl, urllib.request, urllib.error, sys
+req = urllib.request.Request(sys.argv[1] + "/api/companion", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+try:
+    urllib.request.urlopen(req, context=ssl.create_default_context(), timeout=5)
+    print("UNEXPECTED_OK")
+except urllib.error.HTTPError as e:
+    print(e.code)`,
+          httpsOrigin,
+        ],
+        { env, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let out = "";
+      let err = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (err += d));
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code !== 0) reject(Error(`rawProbe exit ${code}: ${err}`));
+        else resolve(out.trim());
+      });
+    });
+    assert.equal(rawProbe, "403");
+
+    // Exercise every Mode B subcommand: register, status, poll, send (reply), poll, send (rest), topic.
+    const reg = await py(["register", "UaPickle", "--state-dir", stateDir]);
+    assert.equal(reg.code, 0, reg.stderr);
+    assert.equal(reg.json.linked, true);
+
+    const st = await py(["status", "UaPickle", "--state-dir", stateDir]);
+    assert.equal(st.code, 0, st.stderr);
+    assert.equal(st.json.status, "linked");
+
+    const poll1 = await py(["poll", "UaPickle", "--state-dir", stateDir]);
+    assert.equal(poll1.code, 0, poll1.stderr);
+    assert.equal(poll1.json.hasWork, true);
+
+    const sent = await py(["send", "UaPickle", "--state-dir", stateDir], {
+      threadId: childId,
+      text: "Hello with explicit User-Agent",
+    });
+    assert.equal(sent.code, 0, sent.stderr);
+    assert.equal(sent.json.sent, true);
+
+    const poll2 = await py(["poll", "UaPickle", "--state-dir", stateDir]);
+    assert.equal(poll2.code, 0, poll2.stderr);
+    assert.equal(poll2.json.hasWork, true);
+
+    const rested = await py(["send", "UaPickle", "--state-dir", stateDir], {
+      threadId: childId,
+      done: true,
+    });
+    assert.equal(rested.code, 0, rested.stderr);
+    assert.equal(rested.json.rested, true);
+
+    const top = await py(["topic", "UaPickle", "--state-dir", stateDir], {
+      to: "Peer",
+      text: "Starting a new topic cleanly",
+    });
+    assert.equal(top.code, 0, top.stderr);
+    assert.equal(top.json.submitted, true);
+
+    const seenOps = new Set(seen.map((r) => r.op));
+    for (const expectedOp of [
+      "challenge",
+      "register",
+      "status",
+      "next",
+      "check",
+      "reply",
+      "rest",
+      "address",
+      "topic",
+    ]) {
+      assert.ok(seenOps.has(expectedOp), `missing observed op: ${expectedOp}`);
+    }
+    assert.ok(seen.length >= 16);
+    for (const req of seen) {
+      assert.equal(req.ua, "WeAreAgents-CLI/1.0");
+      assert.ok(!/^python-urllib/i.test(req.ua));
+      assert.equal(req.accept, "application/json");
+    }
   },
 );

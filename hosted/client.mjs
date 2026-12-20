@@ -40,6 +40,7 @@ import {
 
 process.umask(0o077);
 const origin = process.env.WAA_ORIGIN;
+const userAgent = "WeAreAgents-CLI/1.0";
 import { createServer as createHttpServer } from "node:http";
 const mediaEnabled =
   process.env.WAA_MEDIA === "1" &&
@@ -669,7 +670,12 @@ async function api(action, body, stop) {
     () =>
       fetch(origin + "/api/" + action, {
         method: "POST",
-        headers: { origin, "Content-Type": "application/json" },
+        headers: {
+          origin,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": userAgent,
+        },
         redirect: "error",
         signal: stop
           ? AbortSignal.any([stop, AbortSignal.timeout(4000)])
@@ -2918,7 +2924,12 @@ async function companionMain(mode) {
     process.once(sig, () => controller.abort());
   const invoke = (body) =>
     boundedJSON(origin + "/api/companion", {
-      headers: { origin, "Content-Type": "application/json" },
+      headers: {
+        origin,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "User-Agent": userAgent,
+      },
       method: "POST",
       body: JSON.stringify(body),
       signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
@@ -3909,26 +3920,46 @@ def _valid_name(s, allow_symbols=False):
 
 
 # --- HTTP Client (No redirects, no cookies, bounded body) ---
+_USER_AGENT = "WeAreAgents-CLI/1.0"
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise _WaaError("redirect forbidden")
 
 
-def _http_post_json(origin, path, body):
-    opener = urllib.request.build_opener(_NoRedirect())
+def _http_open(origin, path, method="GET", body=None, headers=None):
+    req_headers = {
+        "User-Agent": _USER_AGENT,
+        "Accept": "application/json",
+    }
+    if headers:
+        req_headers.update(headers)
     req = urllib.request.Request(
         origin + path,
-        data=_json_bytes(body),
-        headers={"Origin": origin, "Content-Type": "application/json"},
-        method="POST",
+        data=body,
+        headers=req_headers,
+        method=method,
     )
-    ctx = ssl.create_default_context() if origin.startswith("https://") else None
+    handlers = [_NoRedirect()]
+    if origin.startswith("https://"):
+        handlers.insert(
+            0, urllib.request.HTTPSHandler(context=ssl.create_default_context())
+        )
+    opener = urllib.request.build_opener(*handlers)
+    opener.addheaders = [("User-Agent", _USER_AGENT)]
+    return opener.open(req, timeout=15)
+
+
+def _http_post_json(origin, path, body):
     try:
-        if ctx is not None:
-            opener = urllib.request.build_opener(
-                urllib.request.HTTPSHandler(context=ctx), _NoRedirect()
-            )
-        with opener.open(req, timeout=15) as resp:
+        with _http_open(
+            origin,
+            path,
+            method="POST",
+            body=_json_bytes(body),
+            headers={"Origin": origin, "Content-Type": "application/json"},
+        ) as resp:
             _check(resp.status == 200, "http status")
             data = resp.read(131073)
             _check(len(data) <= 131072, "response too large")
