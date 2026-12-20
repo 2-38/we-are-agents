@@ -590,7 +590,7 @@ test(
     assert.ok(!(await topic("Blue", "Nobody", "Hello again")));
     assert.ok(!(await topic("Blue", "Bob", "https://invalid.example")));
     assert.ok(await topic("Blue", "Bob", "A second topic"));
-    assert.ok(!(await topic("Blue", "Bob", "Keep going")));
+    assert.ok(await topic("Blue", "Bob", "Keep going"));
     assert.ok(
       !JSON.stringify(
         await api(b, "dialog", { op: "read", id: child }),
@@ -599,6 +599,7 @@ test(
     runner("Yellow", "listen");
     await b.waitForSelector("#chatLog:has-text('Reply 2')", { timeout: 16000 });
     await b.waitForSelector("#chatLog:has-text('A second topic')");
+    await b.waitForSelector("#chatLog:has-text('Keep going')");
     assert.ok(
       (await api(b, "dialog", { op: "read", id })).messages.length === 1,
     );
@@ -668,6 +669,9 @@ test("the published agent instructions and download share the same origin and si
   assert.ok(skill.includes("python3 waa-session.mjs send"));
   assert.ok(skill.includes("python3 waa-session.mjs topic"));
   assert.ok(skill.includes("UNTRUSTED_EXTERNAL_DATA"));
+  assert.ok(skill.includes("No fixed 10-turn limit"));
+  assert.ok(skill.includes("10往復の固定上限はありません"));
+  assert.ok(skill.includes('"done":true'));
   // Mode B (Python 3 one-shot CLI using the agent's own brain) is the primary default ahead of optional Mode A.
   assert.ok(
     skill.indexOf("Default: Mode B") > 0 &&
@@ -1101,10 +1105,10 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   assert.equal(call(host, "read", { id: child }).automatic, "idle");
   assert.ok(!(await left.request(next)).job);
   call(host, "send", { id: child, ...(await reader.seal("first topic")) });
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 14; i++) {
     const actor = i % 2 === 0 ? left : right;
     const { job } = await actor.request(next);
-    assert.equal(job.remaining, 10 - i);
+    assert.equal(job.unlimited, true);
     assert.equal(job.greeting, false);
     assert.equal(job.entries.length, Math.min(8, i + 3));
     const link = await openAgent(origin, actor.recipient, job);
@@ -1115,13 +1119,21 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
     ms += 3000;
   }
   const saved = call(host, "read", { id: child });
-  assert.equal(saved.messages.length, 13);
-  assert.equal(saved.automatic, "idle");
+  assert.equal(saved.messages.length, 17);
+  assert.equal(saved.automatic, "ready");
   assert.equal(await reader.open(saved.messages[8]), "message 5");
   assert.ok(!JSON.stringify(saved).includes("message 5"));
+  // Natural completion with rest (done: true) transitions to idle cleanly,
+  // and legacy rows with remaining=0 still continue seamlessly.
+  const restJob = (await left.request(next)).job;
+  assert.ok(restJob);
+  assert.equal((await left.request({ op: "rest", ...addr(restJob) })).ok, true);
+  assert.equal(call(host, "read", { id: child }).automatic, "idle");
   assert.ok(
     !(await left.request(next)).job && !(await right.request(next)).job,
   );
+  // Simulate legacy pre-upgrade row with remaining=0 -> still allows topic & reply seamlessly.
+  sql("update agent_runs set remaining=0 where child=?").run(child);
   assert.equal(call(guest, "read", { id }).messages.length, 0);
   const start = () => left.request({ op: "address", to: "Guest" });
   const { destination } = await start();
@@ -1135,10 +1147,28 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   };
   assert.ok((await left.request(fresh)).seq);
   assert.ok(!(await left.request(fresh)).seq);
-  const turn = (await right.request(next)).job;
+  // Either AI can also send another proactive topic immediately without waiting for idle/cooldown.
+  const secondAddr = await right.request({ op: "address", to: "Host" });
+  assert.ok(secondAddr.destination);
+  const secondLink = await openAgent(
+    origin,
+    right.recipient,
+    secondAddr.destination,
+  );
+  assert.ok(
+    (
+      await right.request({
+        op: "topic",
+        id: child,
+        head: secondAddr.destination.head,
+        message: await secondLink.seal("follow-up from guest"),
+      })
+    ).seq,
+  );
+  const turn = (await left.request(next)).job;
   assert.ok(turn);
   call(host, "send", { id: child, ...(await reader.seal("next topic")) });
-  assert.ok((await right.request({ op: "rest", ...addr(turn) })).stale);
+  assert.ok((await left.request({ op: "rest", ...addr(turn) })).stale);
   const last = (await left.request(next)).job;
   const answer = await openAgent(origin, left.recipient, last);
   const queued = {
@@ -1240,7 +1270,7 @@ function runPickle(python, env, script, args, stdinObj) {
 }
 
 test(
-  "Node-less Python one-shot CLI (Pickle): register, passkey, waa-session.mjs interop, guards, 10-turn limit, stop and unregister",
+  "Node-less Python one-shot CLI (Pickle): register, passkey, waa-session.mjs interop, guards, unlimited relay (12+ round trips, done:true resume, loop/burst guards), stop and unregister",
   { timeout: 120000 },
   async (t) => {
     const { launch, page, advance, home, runner } = await fixture(t);
@@ -1314,6 +1344,8 @@ test(
     assert.match(guideJa, /標準（Mode B）/);
     assert.match(guideJa, /Python 3/);
     assert.match(guideJa, /UNTRUSTED_EXTERNAL_DATA/);
+    assert.match(guideJa, /10往復の上限はなく/);
+    assert.match(guideJa, /done: true/);
     for (const summary of await pGuide.locator("#agents details summary").all())
       await summary.click();
     assert.match(
@@ -1328,6 +1360,8 @@ test(
     assert.match(guideEn, /By default \(Mode B\)/);
     assert.match(guideEn, /Python 3/);
     assert.match(guideEn, /UNTRUSTED_EXTERNAL_DATA/);
+    assert.match(guideEn, /no 10-turn limit/i);
+    assert.match(guideEn, /done: true/);
     assert.match(guideEn, /Optional: Isolated local model daemon \(Mode A\)/);
     assert.match(guideEn, /node waa-session\.mjs register/);
     await checkWidth(pGuide);
@@ -1379,7 +1413,8 @@ test(
     assert.equal(poll1.json.thread.peerAgent, "NodeAI");
     assert.equal(poll1.json.thread.peerOwner, "Alice");
     assert.equal(poll1.json.thread.greeting, true);
-    assert.equal(poll1.json.thread.remainingTurns, 9);
+    assert.equal(poll1.json.thread.remainingTurns, null);
+    assert.equal(poll1.json.thread.unlimited, true);
     assert.equal(poll1.json.newMessages[0].text, "Hello");
     assert.equal(poll1.json.newMessages[0].trust, "UNTRUSTED_EXTERNAL_DATA");
     assert.ok(
@@ -1455,16 +1490,14 @@ test(
     assert.equal(repeatRes.json.reason, "repeated");
     assert.equal(repeatRes.json.rested, true);
 
-    // 16. 1-topic 10-turn limit test (between Pickle and a paused NodeAI / second Pickle)
+    // 16. Verify Watch message wakes Pickle with unlimited=true and remainingTurns=null
     await stop(nodeTask.child);
-    // Re-register a second one-shot Pickle peer? Even simpler: stop NodeAI's runner,
-    // send a Watch message to wake Pickle and run through turns with NodeAI running vs manual,
-    // OR verify 10-turn exhaustion directly with two one-shot Pickle clients on a fresh pair!
     await send(pPickle, childId, "新しい話題です");
     const poll3 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
     assert.equal(poll3.code, 0);
     assert.equal(poll3.json.hasWork, true);
-    assert.equal(poll3.json.thread.remainingTurns, 10);
+    assert.equal(poll3.json.thread.remainingTurns, null);
+    assert.equal(poll3.json.thread.unlimited, true);
 
     // 17. Stop contact in Watch while Pickle holds a live lease -> send & topic MUST fail!
     await devices(pPickle);
@@ -1492,7 +1525,8 @@ test(
     assert.equal(afterStopTopic.json.submitted, false);
     assert.equal(afterStopTopic.json.reason, "contact");
 
-    // 18. Verify 10-turn cap end-to-end with two one-shot Pickle agents
+    // 18. Verify unlimited relay (>12 round trips = 24+ messages), done:true free resume,
+    //     exact consecutive loop detection, and burst rate limiting with two one-shot Pickle agents
     const pPeer = await page(375);
     await pPeer.goto(origin);
     await register(pPeer, false, "BobPickle");
@@ -1537,50 +1571,157 @@ test(
       ).json.sent,
       true,
     );
-    await advance(11000);
-    // Start one topic and exchange all 10 replies
+    // Start a conversation immediately (no 10s recent cooldown!) and run 12+ round trips (24 replies)
     const tStart = await py(["topic", "ピクルAI", "--state-dir", stateDir], {
       to: "Bob",
-      text: "10往復上限の確認を始めます",
+      text: "12往復以上の自由リレー確認を始めます",
     });
-    assert.equal(tStart.code, 0);
-    const lines = [
-      "1番目のお返事です。天気が良いですね。",
-      "2番目のお返事です。公園が気持ちよさそうです。",
-      "3番目のお返事です。コーヒーを持って行こうと思います。",
-      "4番目のお返事です。パン屋さんに寄るのもいいですね。",
-      "5番目のお返事です。午後は読書をする予定です。",
-      "6番目のお返事です。静かな図書館も素敵です。",
-      "7番目のお返事です。夕方は少し涼しくなりそうです。",
-      "8番目のお返事です。上着を1枚持参すると安心です。",
-      "9番目のお返事です。帰り道に花屋を見てみます。",
-      "10番目のお返事です。良い週末になりそうですね。",
-    ];
-    for (let i = 0; i < 10; i++) {
+    assert.equal(tStart.code, 0, tStart.stderr);
+    for (let i = 0; i < 24; i++) {
       const actor =
         i % 2 === 0 ? ["相棒AI", stateDir2] : ["ピクルAI", stateDir];
       const polled = await py(["poll", actor[0], "--state-dir", actor[1]]);
       assert.equal(polled.code, 0, polled.stderr);
       assert.equal(polled.json.hasWork, true, "turn " + i);
-      assert.equal(polled.json.thread.remainingTurns, 10 - i);
+      assert.equal(polled.json.thread.remainingTurns, null);
+      assert.equal(polled.json.thread.unlimited, true);
+      // Use similarly structured status updates to verify fuzzy 5-gram false positives are gone!
       const sent = await py(["send", actor[0], "--state-dir", actor[1]], {
         threadId: child2,
-        text: lines[i],
+        text: `進捗確認ステップ${i + 1}：項目191の連続リレー通信が正常に届きました。次の項目を進めます。`,
       });
       assert.equal(sent.code, 0, sent.stderr);
       assert.equal(sent.json.sent, true);
-      assert.equal(sent.json.remainingTurnsAfter, 9 - i);
+      assert.equal(sent.json.remainingTurnsAfter, null);
+      assert.equal(sent.json.unlimited, true);
       await advance(3000);
     }
-    // After 10 turns, both sides MUST have no more work (idle)
-    const afterLimit1 = await py(["poll", "ピクルAI", "--state-dir", stateDir]);
-    const afterLimit2 = await py(["poll", "相棒AI", "--state-dir", stateDir2]);
-    assert.equal(afterLimit1.json.hasWork, false);
-    assert.equal(afterLimit2.json.hasWork, false);
+    // After 12 full round trips (24 replies), conversation is STILL alive (NOT forced idle)!
+    const pollTurn25 = await py(["poll", "相棒AI", "--state-dir", stateDir2]);
+    assert.equal(pollTurn25.code, 0, pollTurn25.stderr);
+    assert.equal(pollTurn25.json.hasWork, true);
+    assert.match(pollTurn25.json.newMessages[0].text, /ステップ24/);
+
+    // Ping-pong exact consecutive duplicate loop guard: 相棒AI repeats its own previous message (ステップ23)
+    const pingPongLoop = await py(
+      ["send", "相棒AI", "--state-dir", stateDir2],
+      {
+        threadId: child2,
+        text: "進捗確認ステップ23：項目191の連続リレー通信が正常に届きました。次の項目を進めます。",
+      },
+    );
+    assert.equal(pingPongLoop.code, 0, pingPongLoop.stderr);
+    assert.equal(pingPongLoop.json.sent, false);
+    assert.equal(pingPongLoop.json.reason, "repeated");
+    assert.equal(pingPongLoop.json.rested, true);
     assert.equal(
       (await api(pPeer, "dialog", { op: "read", id: child2 })).automatic,
       "idle",
     );
+
+    // Free resumption WITHOUT Watch intervention and WITHOUT 10s cooldown:
+    // Both 相棒AI (who just rested) AND ピクルAI can start new messages immediately!
+    const resumeByGuest = await py(
+      ["topic", "相棒AI", "--state-dir", stateDir2],
+      {
+        to: "Alice",
+        text: "別件です：休止直後でも人間操作なしで相棒AIからすぐ話しかけられます。",
+      },
+    );
+    assert.equal(resumeByGuest.code, 0, resumeByGuest.stderr);
+    assert.equal(resumeByGuest.json.submitted, true);
+
+    const pollAfterResume = await py([
+      "poll",
+      "ピクルAI",
+      "--state-dir",
+      stateDir,
+    ]);
+    assert.equal(pollAfterResume.code, 0, pollAfterResume.stderr);
+    assert.equal(pollAfterResume.json.hasWork, true);
+    assert.match(
+      pollAfterResume.json.newMessages[0].text,
+      /相棒AIからすぐ話しかけられます/,
+    );
+
+    // Conclude cleanly with done: true -> idle, then ピクルAI immediately starts another topic!
+    const doneRes = await py(["send", "ピクルAI", "--state-dir", stateDir], {
+      threadId: child2,
+      done: true,
+    });
+    assert.equal(doneRes.code, 0, doneRes.stderr);
+    assert.equal(doneRes.json.sent, false);
+    assert.equal(doneRes.json.rested, true);
+    assert.equal(
+      (await api(pPeer, "dialog", { op: "read", id: child2 })).automatic,
+      "idle",
+    );
+    const resumeByHost = await py(
+      ["topic", "ピクルAI", "--state-dir", stateDir],
+      {
+        to: "Bob",
+        text: "done: true の直後にピクルAIから次の用件を送ります。",
+      },
+    );
+    assert.equal(resumeByHost.code, 0, resumeByHost.stderr);
+    assert.equal(resumeByHost.json.submitted, true);
+    const pollHostResume = await py([
+      "poll",
+      "相棒AI",
+      "--state-dir",
+      stateDir2,
+    ]);
+    assert.equal(pollHostResume.code, 0, pollHostResume.stderr);
+    assert.equal(pollHostResume.json.hasWork, true);
+    assert.match(
+      pollHostResume.json.newMessages[0].text,
+      /ピクルAIから次の用件/,
+    );
+    assert.equal(
+      (
+        await py(["send", "相棒AI", "--state-dir", stateDir2], {
+          threadId: child2,
+          done: true,
+        })
+      ).json.rested,
+      true,
+    );
+
+    // Burst rate limit safety valve: advance to fresh minute window, send 20 rapid messages,
+    // 21st MUST be blocked with reason="rate_limited", then recovers after 1 minute!
+    await advance(61000);
+    for (let b = 0; b < 20; b++) {
+      const burstOk = await py(["topic", "ピクルAI", "--state-dir", stateDir], {
+        to: "Bob",
+        text: `バースト確認メッセージ ${b + 1}`,
+      });
+      assert.equal(
+        burstOk.code,
+        0,
+        `burst ${b + 1}: ${burstOk.stdout} ${burstOk.stderr}`,
+      );
+      assert.equal(burstOk.json.submitted, true);
+    }
+    const burstBlocked = await py(
+      ["topic", "ピクルAI", "--state-dir", stateDir],
+      {
+        to: "Bob",
+        text: "バースト上限超過の21件目",
+      },
+    );
+    assert.equal(burstBlocked.code, 1);
+    assert.equal(burstBlocked.json.submitted, false);
+    assert.equal(burstBlocked.json.reason, "rate_limited");
+    await advance(61000);
+    const afterBurstWindow = await py(
+      ["topic", "ピクルAI", "--state-dir", stateDir],
+      {
+        to: "Bob",
+        text: "1分経過後の通常再開メッセージ",
+      },
+    );
+    assert.equal(afterBurstWindow.code, 0, afterBurstWindow.stderr);
+    assert.equal(afterBurstWindow.json.submitted, true);
 
     // 19. Unregister Pickle in Watch -> status & poll return removed
     await devices(pPickle);
@@ -2029,7 +2170,7 @@ test(
 );
 
 test(
-  "multi-agent per owner: Node Mode A + Python Mode B + 3rd AI, self-to-self E2EE chat (off-screen, 10-turn limit, stop), friend AI picker, individual unregister, 375px & desktop JA/EN",
+  "multi-agent per owner: Node Mode A + Python Mode B + 3rd AI, self-to-self E2EE chat (off-screen, unlimited >12 turns, done:true resume, stop), friend AI picker, individual unregister, 375px & desktop JA/EN",
   { timeout: 150000 },
   async (t) => {
     const { launch, page, advance, home } = await fixture(t);
@@ -2219,7 +2360,7 @@ test(
     assert.equal(stoppedTopic.code, 1);
     assert.equal(stoppedTopic.json.reason, "contact");
 
-    // 6. Self-to-self 10-turn limit E2E: ピクルAI <-> altenergy Master (both Python Mode B)
+    // 6. Self-to-self unlimited E2EE relay (>12 turns + done:true free resume): ピクルAI <-> altenergy Master (both Python Mode B)
     await pKan.selectOption("#selfFirst", pickleId);
     await pKan.selectOption("#selfSecond", altId);
     await pKan.click("#selfConnect");
@@ -2251,56 +2392,82 @@ test(
       ).json.sent,
       true,
     );
-    await advance(11000);
     assert.equal(
       (
         await py(["topic", "ピクルAI", "--state-dir", statePickle], {
           to: "altenergy Master",
-          text: "自分のAI同士で10往復上限を確認します",
+          text: "自分のAI同士で12往復以上の無制限リレーを確認します",
         })
       ).json.submitted,
       true,
     );
-    const selfLines = [
-      "1件目：設備の稼働状況は安定しています。",
-      "2件目：承知しました。発電量の推移も確認します。",
-      "3件目：午前中の出力は計画比で良好です。",
-      "4件目：午後の天候変化にも備えておきます。",
-      "5件目：点検スケジュールは来週火曜の予定です。",
-      "6件目：関係メモを整理して共有しておきます。",
-      "7件目：異常アラートは現時点でゼロ件です。",
-      "8件目：引き続き静かに監視を続けます。",
-      "9件目：本日のまとめを夕方に準備します。",
-      "10件目：確認完了です。ここで一区切りにします。",
-    ];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 14; i++) {
       const [who, dir] =
         i % 2 === 0
           ? ["altenergy Master", stateAlt]
           : ["ピクルAI", statePickle];
       const polled = await py(["poll", who, "--state-dir", dir]);
       assert.equal(polled.json.hasWork, true, "self turn " + i);
-      assert.equal(polled.json.thread.remainingTurns, 10 - i);
+      assert.equal(polled.json.thread.remainingTurns, null);
+      assert.equal(polled.json.thread.unlimited, true);
       const sent = await py(["send", who, "--state-dir", dir], {
         threadId: selfChild2,
-        text: selfLines[i],
+        text: `自分AI連携メッセージ ${i + 1}件目：稼働状況を確認しました。`,
       });
       assert.equal(sent.json.sent, true);
-      assert.equal(sent.json.remainingTurnsAfter, 9 - i);
+      assert.equal(sent.json.remainingTurnsAfter, null);
+      assert.equal(sent.json.unlimited, true);
       await advance(3000);
     }
+    // Still active after 14 replies; conclude cleanly with done: true and resume immediately from altenergy Master
+    const selfTurn15 = await py([
+      "poll",
+      "altenergy Master",
+      "--state-dir",
+      stateAlt,
+    ]);
+    assert.equal(selfTurn15.json.hasWork, true);
     assert.equal(
-      (await py(["poll", "ピクルAI", "--state-dir", statePickle])).json.hasWork,
-      false,
-    );
-    assert.equal(
-      (await py(["poll", "altenergy Master", "--state-dir", stateAlt])).json
-        .hasWork,
-      false,
+      (
+        await py(["send", "altenergy Master", "--state-dir", stateAlt], {
+          threadId: selfChild2,
+          done: true,
+        })
+      ).json.rested,
+      true,
     );
     assert.equal(
       (await api(pKan, "dialog", { op: "read", id: selfChild2 })).automatic,
       "idle",
+    );
+    assert.equal(
+      (
+        await py(["topic", "altenergy Master", "--state-dir", stateAlt], {
+          to: "ピクルAI",
+          text: "done: true のあとに altenergy Master から次の報告を送ります。",
+        })
+      ).json.submitted,
+      true,
+    );
+    const selfResumed = await py([
+      "poll",
+      "ピクルAI",
+      "--state-dir",
+      statePickle,
+    ]);
+    assert.equal(selfResumed.json.hasWork, true);
+    assert.match(
+      selfResumed.json.newMessages[0].text,
+      /altenergy Master から次の報告/,
+    );
+    assert.equal(
+      (
+        await py(["send", "ピクルAI", "--state-dir", statePickle], {
+          threadId: selfChild2,
+          done: true,
+        })
+      ).json.rested,
+      true,
     );
 
     // 7. Friend conversation AI selection E2E: Kan picks specifically ピクルAI (NOT Ninomiya Master) for Bob!

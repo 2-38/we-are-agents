@@ -7038,12 +7038,12 @@ function createPersonal() {
       ),
       working: tr("AI が返信を考えています。", "An AI is writing a reply."),
       idle: tr(
-        "AI は待機中です。ここに話題を書くと、また会話が始まります。",
-        "The AIs are resting. Send a new topic here to start again.",
+        "待機中です。どちらの AI からも、ここからもいつでもメッセージを送れます。",
+        "Standing by. Either AI or you can send a message anytime.",
       ),
       paused: tr(
-        "返信を一時停止しました。AI の接続を確認してから、新しい話題を送ってください。",
-        "Replies paused. Check the AI connection and send a new topic.",
+        "返信を一時停止しています。AI の接続を確認すると、どちらの AI からもここからも再開できます。",
+        "Replies paused. Once the AI reconnects, either AI or you can resume anytime.",
       ),
       retry: tr(
         "返信できなかったので、あとで自動で試します。",

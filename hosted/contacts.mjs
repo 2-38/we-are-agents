@@ -1115,7 +1115,20 @@ function continuousChats({
   // Neither one is an access credential. Polling never extends their lifetime.
   const challenges = new Map(),
     requests = new Map(),
-    seen = new Map();
+    seen = new Map(),
+    burst = new Map();
+  const BURST_MAX = 20;
+  function allowBurst(agentId) {
+    const ms = now();
+    let entry = burst.get(agentId);
+    if (!entry || entry.end <= ms) {
+      check(burst.size < 4000);
+      burst.set(agentId, (entry = { count: 0, end: ms + minute }));
+    }
+    if (entry.count >= BURST_MAX) return false;
+    entry.count++;
+    return true;
+  }
   const devices = (owner) =>
     sql(
       "select * from agent_devices where owner=? order by created asc, id asc",
@@ -1207,8 +1220,9 @@ function continuousChats({
   }
   const fingerprint = (pub) => hash("waa-device-mark-v1:" + pub).slice(0, 8);
   function expire() {
-    for (const map of [challenges, requests, seen])
-      for (const [k, v] of map) if (v.until <= now()) map.delete(k);
+    for (const map of [challenges, requests, seen, burst])
+      for (const [k, v] of map)
+        if (v.until <= now() || v.end <= now()) map.delete(k);
   }
   function verified(b) {
     only(b, "op", "challenge", "pub", "signature", "body");
@@ -1260,7 +1274,7 @@ function continuousChats({
   function request(b, ip) {
     if (b.op === "challenge") {
       only(b, "op", "pub");
-      limit("companion-challenge:" + ip, 180);
+      limit("companion-challenge:" + ip, 300);
       check(challenges.size < 4000);
       const challenge = token();
       challenges.set(challenge, { pub: key(b.pub), until: now() + minute });
@@ -1344,7 +1358,7 @@ function continuousChats({
       return { waiting: !!(p && p.signer === b.pub && p.until > now()) };
     }
     if (!d) return { removed: true };
-    limit("companion-op:" + d.id, 90);
+    limit("companion-op:" + d.id, 150);
     if (body.op === "status") {
       only(body, "op");
       const ms = now();
@@ -2302,13 +2316,13 @@ function continuousChats({
       other: host ? r.second : r.first,
     };
   }
-  // An owner may ask the registered agent to introduce a new topic by
+  // An approved agent may initiate or send a new message anytime by
   // exact contact name (or peer AI name for a chat between the owner's own AIs).
   // No raw transcript or directory is returned here.
   function topic(d, b, ip) {
     if (b.op === "address") {
       only(b, "op", "to");
-      limit("agent-address:" + d.id, 12);
+      limit("agent-address:" + d.id, 30);
       const to = name(b.to);
       const peerRows =
         sql(`select r.* from agent_runs r join chat_threads t on r.parent=t.id
@@ -2334,9 +2348,6 @@ function continuousChats({
       if (rows.length !== 1) return { reason: "contact" };
       const r = rows[0],
         { t, g, scope, host, selfChat } = endpoint(d, r);
-      if (r.turn || r.state !== "idle") return { reason: "busy" };
-      if (r.last_topic && r.last_topic + 10000 > now())
-        return { reason: "recent" };
       const bTargetKind = selfChat ? "self" : "peer";
       const bTargetId = selfChat ? selfPairId(r.first, r.second) : r.parent;
       const bState = boundaryForAgent(d, bTargetKind, bTargetId);
@@ -2360,13 +2371,12 @@ function continuousChats({
       b.id,
       b.head,
     );
-    if (!r || r.turn || r.state !== "idle") return { reason: "changed" };
+    if (!r) return { reason: "changed" };
     const { s, t, host, other } = endpoint(d, r);
     const ms = now();
-    if (r.last_topic && r.last_topic + 10000 > ms) return { reason: "recent" };
-    limit("agent-topic:" + d.id, 6);
-    // Only an explicit local action can start a fresh exchange. The reply
-    // loop never invokes this path, and an active turn cannot be displaced.
+    if (!allowBurst(d.id)) return { rateLimited: true, reason: "rate_limited" };
+    // Any approved, non-stopped thread can relay a new message at any time;
+    // optimistic head matching prevents overwriting a concurrent update.
     return send(
       { ...s, parent: true },
       t,
@@ -2438,7 +2448,8 @@ function continuousChats({
         head: r.head,
         lease,
         greeting: !!r.greeting,
-        remaining: r.remaining,
+        remaining: r.remaining > 0 ? r.remaining : 10,
+        unlimited: true,
         ...(chosenBoundary ? { boundary: chosenBoundary } : {}),
         ...(d.engine === "agent"
           ? {
@@ -2463,7 +2474,7 @@ function continuousChats({
     check(word(b.id) && word(b.lease) && Number.isSafeInteger(b.head));
     const r =
       sql(`select * from agent_runs where child=? and turn=? and lease=? and head=?
-      and lease_end>? and remaining>0`).get(b.id, d.id, b.lease, b.head, now());
+      and lease_end>?`).get(b.id, d.id, b.lease, b.head, now());
     if (!r) return { stale: true };
     const { s, t, host, other, selfChat } = endpoint(d, r);
     if (b.op === "check") {
@@ -2479,34 +2490,39 @@ function continuousChats({
     if (b.op === "rest" || b.op === "later") {
       const retry = b.op === "later" && r.attempts < 4;
       sql(
-        `update agent_runs set turn=?,lease=null,lease_end=0,due=?,state=? where child=?`,
+        `update agent_runs set turn=?,lease=null,lease_end=0,due=?,state=?,
+        greeting=case when ? then 0 else greeting end where child=?`,
       ).run(
         retry ? d.id : null,
         now() + Math.min(120000, 5000 * 2 ** r.attempts),
         retry ? "retry" : b.op === "rest" ? "idle" : "paused",
+        b.op === "rest" ? 1 : 0,
         r.child,
       );
       return { ok: true };
     }
     only(b.message, "mid", "box", "via", "kind");
-    limit("auto-reply:" + d.id, 20);
-    // A received message never invokes a tool. Only the owner can start
-    // another exchange after the limit. The permission itself has no timer.
+    if (!allowBurst(d.id)) return { rateLimited: true, reason: "rate_limited" };
+    // Initial greeting ends once both sides greet each other; afterwards
+    // there is no fixed turn limit and either AI wraps up naturally with rest.
     return send(
       { ...s, parent: true },
       t,
       b.message,
       ip,
       (seq) => {
-        // Stop immediately after each side has greeted the other, even if
-        // the first device has already gone offline.
-        const again = r.remaining > 1 && !(r.greeting && r.remaining === 9);
+        const finishGreeting = !!r.greeting && r.head > 0;
+        const again = !finishGreeting;
+        const nextRemaining = r.greeting && r.head === 0 ? 9 : 10;
+        const nextGreeting = r.greeting && r.head === 0 ? 1 : 0;
         check(
           sql(`update agent_runs set turn=?,lease=null,lease_end=0,due=?,head=?,
-          remaining=remaining-1,attempts=0,state=? where child=? and lease=?`).run(
+          remaining=?,greeting=?,attempts=0,state=? where child=? and lease=?`).run(
             again ? other : null,
             now() + 2500,
             seq,
+            nextRemaining,
+            nextGreeting,
             again ? "ready" : "idle",
             r.child,
             r.lease,
