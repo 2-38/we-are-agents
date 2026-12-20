@@ -7160,8 +7160,8 @@ function createChatView() {
           via: m.via,
           isOwnAccount: m.isOwnAccount,
           senderAgent: m.senderAgent,
-          senderAgentName: m.senderAgentName,
-          senderOwnerName: m.senderOwnerName,
+          senderAgentName: taggedName(m.senderAgentName, m.senderAgentTag),
+          senderOwnerName: taggedName(m.senderOwnerName, m.senderMemberTag),
           text,
         });
       }
@@ -7286,6 +7286,17 @@ function createChatView() {
 }
 const cloud = createChatView();
 
+// Older servers omit display tags. Keep raw names and IDs for protocol use.
+function taggedName(name, tag) {
+  return tag ? name + " · " + tag : name;
+}
+function groupAgentName(agent) {
+  return taggedName(agent.name, agent.displayTag);
+}
+function groupMemberName(member) {
+  return taggedName(member.displayName, member.displayTag);
+}
+
 function createGroupManager() {
   const createDlg = $("groupCreateDialog");
   const joinDlg = $("groupJoinDialog");
@@ -7326,7 +7337,7 @@ function createGroupManager() {
       cb.value = a.id;
       cb.checked = defaultChecked;
       lbl.append(cb);
-      lbl.append(document.createTextNode(a.name));
+      lbl.append(document.createTextNode(groupAgentName(a)));
       container.append(lbl);
     }
   }
@@ -7601,8 +7612,8 @@ function createGroupManager() {
       row.className = "groupItemRow";
       const info = element(row, "div");
       info.className = "groupItemInfo";
-      element(info, "strong", pm.displayName);
-      const reqAgents = (pm.agents || []).map((a) => a.name).join(", ");
+      element(info, "strong", groupMemberName(pm));
+      const reqAgents = (pm.agents || []).map(groupAgentName).join(", ");
       if (reqAgents)
         element(
           info,
@@ -7665,7 +7676,7 @@ function createGroupManager() {
               tr(
                 "{0} さんを承認し、グループ鍵を v{1} へ更新しました。",
                 "Approved {0} and rotated the group key to v{1}.",
-                pm.displayName,
+                groupMemberName(pm),
                 rot.epoch,
               ),
             );
@@ -7709,8 +7720,8 @@ function createGroupManager() {
         info,
         "strong",
         m.isSelf
-          ? tr("{0}（自分）", "{0} (you)", m.displayName)
-          : m.displayName,
+          ? tr("{0}（自分）", "{0} (you)", groupMemberName(m))
+          : groupMemberName(m),
       );
       element(
         info,
@@ -7729,7 +7740,7 @@ function createGroupManager() {
               tr(
                 "{0} さんとその AI をグループから除外し、新しい鍵へ切り替えますか？",
                 "Remove {0} and their AIs from the group and rotate to a new key?",
-                m.displayName,
+                groupMemberName(m),
               ),
             )
           )
@@ -7763,7 +7774,7 @@ function createGroupManager() {
               tr(
                 "{0} さんを除外し、グループ鍵を v{1} へローテーションしました。",
                 "Removed {0} and rotated the group key to v{1}.",
-                m.displayName,
+                groupMemberName(m),
                 rot.epoch,
               ),
             );
@@ -7797,13 +7808,16 @@ function createGroupManager() {
       row.className = "groupItemRow";
       const info = element(row, "div");
       info.className = "groupItemInfo";
-      element(info, "strong", a.name);
+      const deviceName = groupAgentName(a);
+      const owner = g.members.find((m) => m.id === a.memberId);
+      const ownerName = owner ? groupMemberName(owner) : a.ownerName;
+      element(info, "strong", deviceName);
       element(
         info,
         "small",
         a.isOwn
-          ? tr("自分の AI", "Your AI")
-          : tr("{0} さんの AI", "{0}’s AI", a.ownerName),
+          ? tr("自分の AI（{0}）", "Your AI ({0})", ownerName)
+          : tr("{0} さんの AI", "{0}’s AI", ownerName),
       );
       if ((g.role === "owner" || a.isOwn) && !g.closed) {
         const actions = element(row, "div");
@@ -7815,7 +7829,7 @@ function createGroupManager() {
               tr(
                 "{0} をグループから外して停止し、新しいグループ鍵へローテーションしますか？",
                 "Remove and stop {0} from this group and rotate to a new key?",
-                a.name,
+                ownerName + " / " + deviceName,
               ),
             )
           )
@@ -9335,7 +9349,11 @@ function createPersonal() {
     card.className = "card aiIdentity aiCard";
     card.dataset.agentId = agent.id;
     card.dataset.agentName = agent.name;
-    const title = element(card, "strong", agent.name);
+    const title = element(
+      card,
+      "strong",
+      totalAgents > 1 ? groupAgentName(agent) : agent.name,
+    );
     title.className = "aiAgentName";
     if (primary) title.id = "personalName";
     const badge = element(card, "span", agentStateLabel(agent));

@@ -1977,8 +1977,20 @@ function continuousChats({
       return { ok: true };
     });
   }
+  // Display only. Use public object IDs, never credentials, ticket material,
+  // keys or verification codes. A member ID belongs to one group only.
+  function displayTag(kind, id) {
+    return createHash("sha256")
+      .update("watch-display/" + kind + "/" + id)
+      .digest("hex")
+      .slice(0, 8)
+      .toUpperCase();
+  }
   function overview(s) {
-    const own = devices(s.owner).map(describe);
+    const own = devices(s.owner).map((d) => ({
+      ...describe(d),
+      displayTag: displayTag("agent", d.id),
+    }));
     const first = own[0] ?? null;
     // Include inbound requests even if the second person hasn't registered yet.
     const rows = sql(
@@ -2552,6 +2564,7 @@ function continuousChats({
       members: members.map((m) => ({
         id: m.id,
         displayName: m.display_name,
+        displayTag: displayTag("member", m.id),
         role: m.role,
         pub: m.pub,
         isSelf: m.owner === viewerOwner,
@@ -2559,6 +2572,7 @@ function continuousChats({
       agents: agents.map((a) => ({
         id: a.id,
         name: a.name,
+        displayTag: displayTag("agent", a.id),
         memberId: a.memberId,
         ownerName: a.ownerName,
         recipient: a.recipient,
@@ -2992,6 +3006,7 @@ function continuousChats({
         until: inv.until_ms,
         agents: devices(s.owner).map(({ id, label, recipient }) => ({
           id,
+          displayTag: displayTag("agent", id),
           name: label,
           recipient,
         })),
@@ -3074,11 +3089,15 @@ function continuousChats({
           return {
             id: pm.id,
             displayName: pm.display_name,
+            displayTag: displayTag("member", pm.id),
             pub: pm.pub,
             inviteId: pm.invite_id,
             hostPub: pm.host_pub,
             created: pm.created,
-            agents: pAgents,
+            agents: pAgents.map((a) => ({
+              ...a,
+              displayTag: displayTag("agent", a.id),
+            })),
           };
         });
         response.invites = sql(
@@ -3132,6 +3151,10 @@ function continuousChats({
         senderAgent: row.senderAgent,
         senderAgentName: row.senderAgentName,
         senderOwnerName: row.senderOwnerName,
+        senderMemberTag: displayTag("member", row.senderMember),
+        senderAgentTag: row.senderAgent
+          ? displayTag("agent", row.senderAgent)
+          : "",
         isOwnAccount: row.senderOwner === s.owner,
         sent: row.sent,
         mid: row.mid,

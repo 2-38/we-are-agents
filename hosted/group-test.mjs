@@ -572,9 +572,15 @@ test("Pattern 2 (2 own AIs + 1 other owner AI) & Pattern 3 (3 owners' AIs) + Key
   await bob.page.waitForSelector(`#chatLog .message p:has-text("${p2Msg3}")`, {
     timeout: 10000,
   });
-  assert.ok((await alice.page.textContent("#chatLog")).includes("Bob / Beta1"));
   assert.ok(
-    (await bob.page.textContent("#chatLog")).includes("Alice / Alpha1"),
+    (await alice.page.textContent("#chatLog")).match(
+      /Bob · [A-F0-9]{8} \/ Beta1 · [A-F0-9]{8}/,
+    ),
+  );
+  assert.ok(
+    (await bob.page.textContent("#chatLog")).match(
+      /Alice · [A-F0-9]{8} \/ Alpha1 · [A-F0-9]{8}/,
+    ),
   );
 
   // --- Pattern 3: Carol (3rd distinct owner) joins with Gamma1 -> 3 owners, 4 AIs! ---
@@ -985,4 +991,83 @@ test("Zero-downtime SQLite migration from pre-group schema + README hero SVG ren
       `SVG check failed for ${rel}: ${JSON.stringify(checkSvg)}`,
     );
   }
+});
+
+async function groupFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "waa-group-ui-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_DB: join(dir, "service.sqlite") });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const account = async (name) => {
+    const { page } = await createAccountPage(browser, t, name);
+    page.setDefaultTimeout(9500);
+    return page;
+  };
+  const owner = await account("Kai");
+  const create = async () => {
+    await owner.click("#groupCreateSubmit");
+    await owner.click("#chatMenuToggle");
+    await owner.click("#groupManageBtn");
+    await owner.waitForSelector("#groupManageDialog[open]");
+  };
+  return { dir, account, owner, create };
+}
+
+test("Group display labels distinguish duplicate devices and people across steps", async (t) => {
+  const { dir, owner, create, account } = await groupFixture(t);
+  const { scriptPath } = await downloadSessionClient(dir);
+  const bin = makeNoNodePath(t);
+  for (const name of ["one", "two"]) {
+    const state = join(dir, name);
+    mkdirSync(state);
+    await enrollPyAgent(owner, scriptPath, bin, state, "Atlas");
+  }
+  await owner.click("#openCreateGroup");
+  await owner.waitForSelector("#groupCreateDialog[open]");
+  const choices = await owner
+    .locator("#groupCreateAgents label")
+    .allTextContents();
+  assert.equal(new Set(choices).size, 2);
+  await create();
+  const devices = owner.locator("#groupAgentList .groupItemRow");
+  assert.deepEqual(
+    (await devices.locator("strong").allTextContents()).sort(),
+    choices.sort(),
+  );
+  owner.removeAllListeners("dialog");
+  const prompt = owner.waitForEvent("dialog");
+  const click = devices.first().locator("button").click();
+  const dialog = await prompt;
+  const text = dialog.message();
+  await dialog.dismiss();
+  await click;
+  assert.ok(
+    text.includes("Kai") &&
+      text.includes(await devices.first().locator("strong").innerText()),
+  );
+  await owner.click("#groupCreateInviteBtn");
+  await owner.waitForSelector("#groupInviteLink");
+  const other = await account("Kai");
+  await other.goto(await owner.inputValue("#groupInviteLink"));
+  await other.click("#groupJoinSubmit");
+  await owner.click("#groupManageClose");
+  await owner.click("#chatPendingChip");
+  const applicant = await owner.innerText("#groupPendingList strong");
+  assert.notEqual(applicant, "Kai");
+  await owner.click("#groupPendingList button:not(.quiet)");
+  await owner.waitForSelector("#groupPendingSection[hidden]", {
+    state: "attached",
+  });
+  assert.ok(
+    (await owner.locator("#groupMemberList strong").allTextContents()).includes(
+      applicant,
+    ),
+  );
+  await owner.click("#groupManageClose");
+  await other.fill("#chatComposer textarea", "Hello");
+  await other.click("#chatSend");
+  assert.ok(
+    (await owner.innerText("#chatLog .message strong")).includes(applicant),
+  );
 });
