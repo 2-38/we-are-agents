@@ -524,6 +524,7 @@ async function confirmAccountChange(p, owner, checkKeys, credentialId) {
   check(p.mode === "delete");
   accountTransaction(() => {
     agents.unlink(owner);
+    sql("delete from agent_boundaries where owner=?").run(owner);
     sql("delete from vault_keys where owner=?").run(owner);
     sql("delete from vault_masters where owner=?").run(owner);
     sql("delete from vault_accounts where owner=?").run(owner);
@@ -692,6 +693,11 @@ async function api(action, b, req, res, ip) {
     }
     check(s && b.login === sid);
     if (b.op === "overview") return agents.overview(s);
+    if (b.op === "getBoundary") return agents.getBoundary(s, b);
+    if (b.op === "saveBoundary") return agents.saveBoundary(s, b);
+    if (b.op === "syncBoundaryEnvelopes")
+      return agents.syncBoundaryEnvelopes(s, b);
+    if (b.op === "deleteBoundary") return agents.deleteBoundary(s, b);
     if (b.op === "stop" || b.op === "decline" || b.op === "stopSelf")
       return agents.stop(s, b);
     throw Error("unexpected operation");

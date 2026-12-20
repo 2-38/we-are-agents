@@ -42,7 +42,8 @@ async function api(action, body = {}) {
     owner = login;
   const readOnly =
     ["me", "permissions", "bots", "contacts", "preview"].includes(action) ||
-    (action === "personal" && ["preview", "overview"].includes(body.op)) ||
+    (action === "personal" &&
+      ["preview", "overview", "getBoundary"].includes(body.op)) ||
     (action === "dialog" &&
       ["read", "list", "preview", "offerPreview"].includes(body.op));
   const r = await traffic(() => {
@@ -150,6 +151,8 @@ import {
   cacheVaultKek,
   clearVaultKeks,
   tryUnlockCachedVault,
+  sealOwnerBoundary,
+  openOwnerBoundary,
 } from "./vault.js";
 import {
   chatFormat,
@@ -159,6 +162,11 @@ import {
   createVaultMasterKey,
   wrapMasterKey,
   unwrapMasterKey,
+  boundaryPresets,
+  parseBlockedTerms,
+  normalizeBoundaryPolicy,
+  selfPairId,
+  sealAgentBoundary,
 } from "./channel.js";
 const historyWindow = 300000;
 let scope,
@@ -693,6 +701,7 @@ function clearAccount() {
   showUpdate();
   phoneOperation = null;
   cloud.reset();
+  boundaryEditor.close();
   closeDeletion();
   clearActiveMaster();
   vaultState.info = null;
@@ -5938,6 +5947,29 @@ function createChatView() {
     $("automaticNote").hidden = !automatic || t.closed || !v.link;
     if (!$("automaticNote").hidden)
       ui($("automaticNote"), personal.activity(t.automatic));
+    const bm = automatic && !t.closed ? t.boundaryMeta : null;
+    $("chatBoundaryBar").hidden = !bm;
+    if (bm) {
+      const badgeEl = $("chatBoundaryBadge");
+      const badgeLabel = boundaryBadgeLabel(bm.boundary);
+      badgeEl.hidden = !badgeLabel;
+      if (badgeLabel) ui(badgeEl, badgeLabel);
+      $("chatBoundaryEdit").onclick = () =>
+        boundaryEditor.open({
+          targetKind: bm.targetKind,
+          targetId: bm.targetId,
+          title: t.selfChat ? t.selfName + " ↔ " + t.name : t.name,
+          agents: bm.agents,
+          allAgents: bm.agents,
+          onSaved(nextSummary) {
+            if (v.t?.boundaryMeta) v.t.boundaryMeta.boundary = nextSummary;
+            const nextLabel = boundaryBadgeLabel(nextSummary);
+            badgeEl.hidden = !nextLabel;
+            if (nextLabel) ui(badgeEl, nextLabel);
+            personal.invalidate();
+          },
+        });
+    }
     $("talkTogether").hidden = automatic || t.closed || t.mode !== 1;
     $("talkTogether").onclick = () => personal.focus(t.id);
     const keyPanel = $("chatKeyPanel");
@@ -6395,6 +6427,550 @@ function createChatView() {
 }
 const cloud = createChatView();
 
+function boundaryBadgeLabel(summary) {
+  if (!summary?.set) return "";
+  return summary.blockedCount > 0
+    ? tr(
+        "境界設定あり（NG語句 {0}件）",
+        "Boundary set ({0} blocked)",
+        summary.blockedCount,
+      )
+    : tr("境界設定あり", "Boundary set");
+}
+async function sealBoundaryEnvelopes(
+  policy,
+  { targetKind, targetId, revision, agents, allAgents },
+  ownerBoxLen = 0,
+) {
+  const required = (agents || []).filter((a) => a?.id && a?.recipient);
+  const seen = new Set();
+  const ordered = [];
+  for (const a of required) {
+    if (!seen.has(a.id)) {
+      seen.add(a.id);
+      ordered.push(a);
+    }
+  }
+  if (targetKind === "peer") {
+    for (const a of allAgents || []) {
+      if (a?.id && a?.recipient && !seen.has(a.id)) {
+        seen.add(a.id);
+        ordered.push(a);
+      }
+    }
+  }
+  const envelopes = [];
+  let approxSize = ownerBoxLen + 800;
+  for (let i = 0; i < ordered.length; i++) {
+    const a = ordered[i];
+    const env = await sealAgentBoundary(location.origin, a, policy, {
+      targetKind,
+      targetId,
+      revision,
+    });
+    const entrySize = env.envelope.length + 120;
+    if (i >= required.length && approxSize + entrySize > 26000) break;
+    approxSize += entrySize;
+    envelopes.push(env);
+  }
+  return envelopes;
+}
+async function syncBoundaryForAgentIfNeeded(targetKind, targetId, agent) {
+  if (!login || !scope || !agent?.id || !agent?.recipient) return;
+  try {
+    const res = await api("personal", {
+      op: "getBoundary",
+      targetKind,
+      targetId,
+    });
+    const record = res?.boundary;
+    if (!record || record.envelopedAgents?.includes(agent.id)) return;
+    const policy = await openOwnerBoundary(scope, record);
+    const env = await sealAgentBoundary(location.origin, agent, policy, {
+      targetKind,
+      targetId,
+      revision: record.revision,
+    });
+    await api("personal", {
+      op: "syncBoundaryEnvelopes",
+      targetKind,
+      targetId,
+      revision: record.revision,
+      envelopes: [env],
+    });
+  } catch {
+    /* locked or unavailable; boundary dialog handles unlock/sync */
+  }
+}
+function createBoundaryEditor() {
+  const dialog = $("boundaryDialog"),
+    targetLabel = $("boundaryTargetLabel"),
+    lockedBox = $("boundaryLocked"),
+    localOnlyBox = $("boundaryLocalOnly"),
+    form = $("boundaryForm"),
+    fieldsHost = $("boundaryFields"),
+    statusEl = $("boundaryStatus"),
+    clearBtn = $("boundaryClear"),
+    cancelBtn = $("boundaryCancel"),
+    saveBtn = $("boundarySave"),
+    unlockBtn = $("boundaryUnlock"),
+    overwriteBtn = $("boundaryOverwriteLocal");
+  const presetButtons = Array.from(dialog.querySelectorAll(".boundaryPreset"));
+  let shareInput = null,
+    neverInput = null,
+    blockedInput = null,
+    noteInput = null;
+  let ctx = null,
+    activePreset = "custom",
+    baseRevision = 0,
+    busy = false,
+    epoch = 0;
+
+  function mountFields() {
+    if (shareInput) return;
+    fieldsHost.replaceChildren();
+    const makeField = (
+      id,
+      labelText,
+      rows,
+      maxLen,
+      placeholderText,
+      hintText,
+    ) => {
+      const label = element(fieldsHost, "label");
+      label.className = "boundaryField";
+      element(label, "span", labelText);
+      const ta = document.createElement("textarea");
+      ta.id = id;
+      ta.rows = rows;
+      ta.maxLength = maxLen;
+      uiAttribute(ta, "placeholder", placeholderText);
+      label.append(ta);
+      if (hintText) {
+        const small = element(label, "small", hintText);
+        small.className = "hint";
+      }
+      return ta;
+    };
+    shareInput = makeField(
+      "boundaryShareScope",
+      tr("話してよい範囲・共有してよい情報", "Allowed topics & info to share"),
+      3,
+      1000,
+      tr(
+        "例：公開してよい近況、この案件の進捗確認、日程調整のみ",
+        "e.g. Public updates, shared project progress, and scheduling only",
+      ),
+    );
+    neverInput = makeField(
+      "boundaryNeverShare",
+      tr("絶対に出さない話題・情報", "Topics & info to never share"),
+      3,
+      1000,
+      tr(
+        "例：転職・副業の話題、社外秘の案件名、家族や住所などの個人情報",
+        "e.g. Job search, side projects, confidential client names, personal/family details",
+      ),
+    );
+    blockedInput = makeField(
+      "boundaryBlockedTerms",
+      tr(
+        "送信を自動で止める NG ワード",
+        "Blocked terms (hard-blocked before sending)",
+      ),
+      3,
+      2000,
+      tr(
+        "カンマ（, / 、）または改行区切り（例：極秘プロジェクト, 転職先A社）",
+        "Comma or newline separated (e.g. SecretProject, CompanyX)",
+      ),
+      tr(
+        "これらを含む返答はサーバーへ送られる前に AI 側で物理ブロックされます（大文字小文字・全角半角を区別せず判定）。",
+        "Replies containing any of these terms are blocked on your AI before reaching the server (case- and width-insensitive).",
+      ),
+    );
+    noteInput = makeField(
+      "boundaryNote",
+      tr("AI への補足メモ（任意）", "Extra note for your AI (optional)"),
+      2,
+      500,
+      tr(
+        "例：判断に迷う質問は本人に確認してから答える",
+        "e.g. If unsure, ask the owner before answering",
+      ),
+    );
+    for (const input of [shareInput, neverInput, noteInput]) {
+      input.addEventListener("input", () => {
+        if (activePreset !== "custom") setPresetUi("custom");
+      });
+    }
+  }
+  function unmountFields() {
+    fieldsHost.replaceChildren();
+    shareInput = neverInput = blockedInput = noteInput = null;
+  }
+  function setStatus(msg = "") {
+    ui(statusEl, msg);
+  }
+  function setPresetUi(next) {
+    activePreset = next;
+    for (const btn of presetButtons) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.preset === next));
+    }
+  }
+  function setBusy(next) {
+    busy = next;
+    saveBtn.disabled = next;
+    clearBtn.disabled = next;
+    unlockBtn.disabled = next;
+    overwriteBtn.disabled = next;
+    for (const btn of presetButtons) btn.disabled = next;
+  }
+  function fillForm(policy) {
+    mountFields();
+    shareInput.value = policy?.shareScope ?? "";
+    neverInput.value = policy?.neverShare ?? "";
+    blockedInput.value = (policy?.blockedTerms ?? []).join("\n");
+    noteInput.value = policy?.note ?? "";
+    setPresetUi(policy?.preset ?? "custom");
+  }
+  function close() {
+    epoch++;
+    ctx = null;
+    busy = false;
+    setStatus("");
+    unmountFields();
+    lockedBox.hidden = true;
+    localOnlyBox.hidden = true;
+    form.hidden = false;
+    clearBtn.hidden = true;
+    if (dialog.open) dialog.close();
+  }
+  async function loadCurrent(cur, runEpoch) {
+    setBusy(true);
+    setStatus(tr("境界設定を読み込んでいます…", "Loading boundary…"));
+    lockedBox.hidden = true;
+    localOnlyBox.hidden = true;
+    form.hidden = true;
+    clearBtn.hidden = true;
+    try {
+      const res = await api("personal", {
+        op: "getBoundary",
+        targetKind: cur.targetKind,
+        targetId: cur.targetId,
+      });
+      if (runEpoch !== epoch || !ctx) return;
+      const record = res?.boundary ?? null;
+      cur.record = record;
+      baseRevision = record?.revision ?? 0;
+      if (!record) {
+        fillForm(null);
+        form.hidden = false;
+        clearBtn.hidden = true;
+        setStatus("");
+        return;
+      }
+      try {
+        const policy = await openOwnerBoundary(scope, record);
+        if (runEpoch !== epoch || !ctx) return;
+        fillForm(policy);
+        form.hidden = false;
+        clearBtn.hidden = false;
+        setStatus("");
+        // Silently ensure all required participating agents have an envelope for this revision.
+        const missing = (cur.agents || []).filter(
+          (a) =>
+            a?.id && a?.recipient && !record.envelopedAgents?.includes(a.id),
+        );
+        if (missing.length) {
+          const envs = await Promise.all(
+            missing.map((a) =>
+              sealAgentBoundary(location.origin, a, policy, {
+                targetKind: cur.targetKind,
+                targetId: cur.targetId,
+                revision: record.revision,
+              }),
+            ),
+          );
+          const synced = await api("personal", {
+            op: "syncBoundaryEnvelopes",
+            targetKind: cur.targetKind,
+            targetId: cur.targetId,
+            revision: record.revision,
+            envelopes: envs,
+          }).catch(() => null);
+          if (synced?.boundary && runEpoch === epoch && ctx)
+            cur.onSaved?.(synced.boundary);
+        }
+      } catch (err) {
+        if (runEpoch !== epoch || !ctx) return;
+        if (err?.code === "VAULT_LOCKED") {
+          lockedBox.hidden = false;
+          setStatus("");
+        } else if (err?.code === "LOCAL_KEY_MISSING") {
+          localOnlyBox.hidden = false;
+          setStatus("");
+        } else {
+          form.hidden = false;
+          fillForm(null);
+          clearBtn.hidden = false;
+          setStatus(
+            tr(
+              "既存の境界設定を復号できませんでした。新しく保存して上書きできます。",
+              "Couldn’t decrypt the saved boundary. You can enter a new one to replace it.",
+            ),
+          );
+        }
+      }
+    } catch {
+      if (runEpoch !== epoch || !ctx) return;
+      form.hidden = false;
+      setStatus(
+        tr(
+          "境界設定を読み込めませんでした。もう一度開いてください。",
+          "Couldn’t load the boundary. Please reopen and try again.",
+        ),
+      );
+    } finally {
+      if (runEpoch === epoch) setBusy(false);
+    }
+  }
+  for (const btn of presetButtons) {
+    btn.onclick = () => {
+      if (busy) return;
+      const key = btn.dataset.preset;
+      const tpl = boundaryPresets[key]?.[interfaceLanguage()];
+      if (!tpl) return;
+      mountFields();
+      shareInput.value = tpl.shareScope;
+      neverInput.value = tpl.neverShare;
+      noteInput.value = tpl.note;
+      setPresetUi(key);
+      setStatus("");
+    };
+  }
+  unlockBtn.onclick = run(async () => {
+    if (!ctx || busy) return;
+    const cur = ctx,
+      runEpoch = epoch;
+    setBusy(true);
+    setStatus(tr("パスキーで確認してください。", "Verify with your passkey."));
+    try {
+      const res = await unlockVaultWithPasskey();
+      if (runEpoch !== epoch || !ctx) return;
+      if (!res.unlocked) {
+        setStatus(
+          res.reason === "unsynced"
+            ? tr(
+                "このパスキーにはまだ鍵が同期されていません。同期済みのパスキーで解除してください。",
+                "Keys aren’t synced to this passkey yet. Verify with a synced passkey.",
+              )
+            : tr(
+                "このパスキーは PRF に非対応のためロック解除できませんでした。",
+                "This passkey doesn’t support PRF, so it couldn’t unlock the boundary.",
+              ),
+        );
+        return;
+      }
+      await loadCurrent(cur, runEpoch);
+    } catch (e) {
+      if (runEpoch === epoch && ctx)
+        setStatus(
+          ["NotAllowedError", "AbortError"].includes(e.name)
+            ? tr(
+                "パスキーの確認を中断しました。もう一度試せます。",
+                "Passkey verification was interrupted. You can try again.",
+              )
+            : tr(
+                "ロック解除に失敗しました。もう一度お試しください。",
+                "Couldn’t unlock. Please try again.",
+              ),
+        );
+    } finally {
+      if (runEpoch === epoch) setBusy(false);
+    }
+  });
+  overwriteBtn.onclick = () => {
+    if (!ctx || busy) return;
+    localOnlyBox.hidden = true;
+    fillForm(null);
+    form.hidden = false;
+    clearBtn.hidden = false;
+    setStatus("");
+  };
+  cancelBtn.onclick = () => close();
+  dialog.addEventListener("cancel", () => {
+    epoch++;
+    ctx = null;
+    unmountFields();
+  });
+  clearBtn.onclick = run(async () => {
+    if (!ctx || busy || baseRevision < 1) return;
+    if (
+      !confirm(
+        tr(
+          "この会話の共有の境界設定を削除しますか？",
+          "Clear the sharing boundary for this chat?",
+        ),
+      )
+    )
+      return;
+    const cur = ctx,
+      runEpoch = epoch;
+    setBusy(true);
+    setStatus(tr("削除しています…", "Clearing…"));
+    try {
+      await api("personal", {
+        op: "deleteBoundary",
+        targetKind: cur.targetKind,
+        targetId: cur.targetId,
+        baseRevision,
+      });
+      if (runEpoch !== epoch || !ctx) return;
+      cur.onSaved?.(null);
+      close();
+    } catch {
+      if (runEpoch === epoch && ctx)
+        setStatus(
+          tr(
+            "削除できませんでした。最新の状態を確認してもう一度お試しください。",
+            "Couldn’t clear the boundary. Refresh and try again.",
+          ),
+        );
+    } finally {
+      if (runEpoch === epoch) setBusy(false);
+    }
+  });
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    void run(async () => {
+      if (!ctx || busy || !shareInput) return;
+      const cur = ctx,
+        runEpoch = epoch;
+      let policy;
+      try {
+        const blockedTerms = parseBlockedTerms(blockedInput.value);
+        policy = normalizeBoundaryPolicy({
+          version: 1,
+          preset: activePreset,
+          shareScope: shareInput.value,
+          neverShare: neverInput.value,
+          blockedTerms,
+          note: noteInput.value,
+          updatedAt: Date.now(),
+        });
+      } catch {
+        setStatus(
+          tr(
+            "入力内容が長すぎるか、使用できない制御文字が含まれています（NG ワードは最大 64 件・各 80 文字まで）。",
+            "Input is too long or contains unsupported control characters (up to 64 blocked terms, 80 chars each).",
+          ),
+        );
+        return;
+      }
+      if (
+        !policy.shareScope &&
+        !policy.neverShare &&
+        !policy.blockedTerms.length &&
+        !policy.note
+      ) {
+        setStatus(
+          tr(
+            "話してよい範囲・絶対に出さない話題・NG ワードのいずれかを入力してください。",
+            "Enter at least one rule, topic, or blocked term.",
+          ),
+        );
+        return;
+      }
+      if (!cur.agents?.length) {
+        setStatus(
+          tr(
+            "担当 AI が見つかりません。登録した AI を確認してください。",
+            "No participating AI found. Check your registered AIs.",
+          ),
+        );
+        return;
+      }
+      setBusy(true);
+      setStatus(tr("暗号化して保存しています…", "Encrypting and saving…"));
+      try {
+        const nextRevision = baseRevision + 1;
+        const sealedOwner = await sealOwnerBoundary(scope, policy, {
+          targetKind: cur.targetKind,
+          targetId: cur.targetId,
+          revision: nextRevision,
+        });
+        const envelopes = await sealBoundaryEnvelopes(
+          sealedOwner.policy,
+          {
+            targetKind: cur.targetKind,
+            targetId: cur.targetId,
+            revision: nextRevision,
+            agents: cur.agents,
+            allAgents: cur.allAgents,
+          },
+          sealedOwner.ownerBox.length,
+        );
+        if (runEpoch !== epoch || !ctx) return;
+        const res = await api("personal", {
+          op: "saveBoundary",
+          targetKind: cur.targetKind,
+          targetId: cur.targetId,
+          ...(cur.targetKind === "self"
+            ? { agents: cur.agents.map((a) => a.id) }
+            : {}),
+          baseRevision,
+          revision: nextRevision,
+          ownerMode: sealedOwner.ownerMode,
+          ownerWrap: sealedOwner.ownerWrap,
+          ownerBox: sealedOwner.ownerBox,
+          blockedCount: sealedOwner.blockedCount,
+          envelopes,
+        });
+        if (runEpoch !== epoch || !ctx) return;
+        cur.onSaved?.(res.boundary);
+        close();
+      } catch {
+        if (runEpoch === epoch && ctx)
+          setStatus(
+            tr(
+              "保存できませんでした。別端末で更新された場合は一度閉じて開き直してください。",
+              "Couldn’t save. If updated on another device, close and reopen.",
+            ),
+          );
+      } finally {
+        if (runEpoch === epoch) setBusy(false);
+      }
+    })();
+  };
+  return {
+    open(options) {
+      if (!login || !scope) return;
+      const runEpoch = ++epoch;
+      ctx = { ...options };
+      const agentNames = (options.agents || [])
+        .map((a) => a.name)
+        .filter(Boolean)
+        .join(" / ");
+      ui(
+        targetLabel,
+        agentNames
+          ? tr(
+              "対象：{0}（担当 AI：{1}）",
+              "Target: {0} (AI: {1})",
+              options.title,
+              agentNames,
+            )
+          : tr("対象：{0}", "Target: {0}", options.title),
+      );
+      if (!dialog.open) dialog.showModal();
+      void loadCurrent(ctx, runEpoch);
+    },
+    close,
+  };
+}
+const boundaryEditor = createBoundaryEditor();
+
 // An enrollment URL is a short-lived preview. Identity and consent come
 // from the passkey ceremony. No URL can enable an individual conversation.
 function createPersonal() {
@@ -6497,7 +7073,9 @@ function createPersonal() {
   const openSettings = new Set();
   const peerChoice = new Map();
   let selfFirstId = "",
-    selfSecondId = "";
+    selfSecondId = "",
+    selfPairSerial = 0,
+    selfPairTargetId = "";
   function clear() {
     serial++;
     active = pending = snapshot = selection = availability = undefined;
@@ -6512,6 +7090,9 @@ function createPersonal() {
     $("selfSecond").replaceChildren();
     $("selfPairHint").textContent = "";
     $("selfPairHint").hidden = true;
+    $("selfPairBoundaryBadge").textContent = "";
+    $("selfPairBoundaryBadge").hidden = true;
+    selfPairTargetId = "";
     $("personalAddMore").open = false;
     $("personalAddMore").hidden = false;
     $("personalAddCopyStatus").textContent = "";
@@ -6854,9 +7435,51 @@ function createPersonal() {
           "This pair is already connected. Open the chat above.",
         ),
       );
+    const pairEpoch = ++selfPairSerial;
+    const validPair =
+      !!selfFirstId && !!selfSecondId && selfFirstId !== selfSecondId;
+    $("selfPairBoundaryRow").hidden = !validPair || connected;
+    $("selfPairBoundary").disabled = working || !validPair;
+    if (validPair && !connected) {
+      const aId = selfFirstId,
+        bId = selfSecondId;
+      void selfPairId(aId, bId).then((pid) => {
+        if (pairEpoch !== selfPairSerial || !snapshot) return;
+        selfPairTargetId = pid;
+        const summary = snapshot.selfBoundaries?.[pid] ?? null;
+        const label = boundaryBadgeLabel(summary);
+        $("selfPairBoundaryBadge").hidden = !label;
+        if (label) ui($("selfPairBoundaryBadge"), label);
+      });
+    } else {
+      selfPairTargetId = "";
+      $("selfPairBoundaryBadge").hidden = true;
+    }
   }
   $("selfFirst").onchange = syncSelfPair;
   $("selfSecond").onchange = syncSelfPair;
+  $("selfPairBoundary").onclick = run(async () => {
+    const agents = listAgents();
+    const first = agents.find((a) => a.id === $("selfFirst").value);
+    const second = agents.find((a) => a.id === $("selfSecond").value);
+    if (!first || !second || first.id === second.id) return;
+    const pid = await selfPairId(first.id, second.id);
+    boundaryEditor.open({
+      targetKind: "self",
+      targetId: pid,
+      title: first.name + " ↔ " + second.name,
+      agents: [first, second],
+      onSaved(nextSummary) {
+        if (snapshot) {
+          snapshot.selfBoundaries = snapshot.selfBoundaries || {};
+          if (nextSummary) snapshot.selfBoundaries[pid] = nextSummary;
+          else delete snapshot.selfBoundaries[pid];
+        }
+        syncSelfPair();
+        void reload();
+      },
+    });
+  });
   $("selfConnect").onclick = run(async () => {
     const agents = listAgents();
     const first = agents.find((a) => a.id === $("selfFirst").value);
@@ -6975,6 +7598,7 @@ function createPersonal() {
           } else {
             const selected = chosen ?? primary;
             if (!selected) return;
+            await syncBoundaryForAgentIfNeeded("peer", target.id, selected);
             const prepared = await prepareAgent(scope, selected, target, {
               withBackup: true,
             });
@@ -6991,6 +7615,11 @@ function createPersonal() {
           if (backup) {
             await uploadVaultBackup(backup, result.child || "");
             backup = null;
+          }
+          if (op === "autochat") {
+            const selected = chosen ?? primary;
+            if (selected)
+              await syncBoundaryForAgentIfNeeded("peer", target.id, selected);
           }
         } finally {
           backup?.discard();
@@ -7255,9 +7884,35 @@ function createPersonal() {
         "p",
         activity(c.activity) || tr("接続済み", "Connected"),
       ).className = "hint";
+      const selfBadgeLabel = boundaryBadgeLabel(c.boundary);
+      if (selfBadgeLabel) {
+        const badgeRow = element(body, "div");
+        badgeRow.className = "boundaryBadgeRow";
+        const bEl = element(badgeRow, "span", selfBadgeLabel);
+        bEl.className = "badge boundaryBadge";
+      }
       const actions = element(row, "div");
       actions.className = "row";
       button(actions, tr("会話を開く", "Open chat"), () => cloud.open(c.child));
+      const selfAgents = [
+        agents.find((a) => a.id === c.first),
+        agents.find((a) => a.id === c.second),
+      ].filter(Boolean);
+      if (selfAgents.length === 2 && c.boundaryTarget) {
+        const bBtn = button(actions, tr("共有の境界", "Sharing boundary"), () =>
+          boundaryEditor.open({
+            targetKind: "self",
+            targetId: c.boundaryTarget,
+            title: c.firstName + " ↔ " + c.secondName,
+            agents: selfAgents,
+            onSaved() {
+              snapshot = null;
+              void reload();
+            },
+          }),
+        );
+        bBtn.className = "sub small boundaryBtn";
+      }
       button(actions, tr("止める", "Stop"), () =>
         change("stopSelf", c),
       ).className = "quiet";
@@ -7346,6 +8001,27 @@ function createPersonal() {
                   "Starts when you both approve.",
                 );
       element(body, "p", state).className = "hint";
+      const peerBadgeLabel = boundaryBadgeLabel(p.boundary);
+      if (peerBadgeLabel) {
+        const badgeRow = element(body, "div");
+        badgeRow.className = "boundaryBadgeRow";
+        const bEl = element(badgeRow, "span", peerBadgeLabel);
+        bEl.className = "badge boundaryBadge";
+        const targetAgentId =
+          p.myAgent ?? peerChoice.get(p.id) ?? defaultAgent?.id;
+        if (
+          targetAgentId &&
+          p.boundary?.envelopedAgents &&
+          !p.boundary.envelopedAgents.includes(targetAgentId)
+        ) {
+          const warn = element(
+            badgeRow,
+            "span",
+            tr("この AI へ同期が必要", "Sync needed for this AI"),
+          );
+          warn.className = "boundarySyncWarn";
+        }
+      }
       let picker = null;
       if (!p.mine && agents.length > 1) {
         const label = element(body, "label");
@@ -7369,17 +8045,47 @@ function createPersonal() {
       }
       const actions = element(row, "div");
       actions.className = "row";
-      if (p.child)
+      const addBoundaryBtn = () => {
+        if (p.preparing || !agents.length) return;
+        const bBtn = button(
+          actions,
+          tr("共有の境界", "Sharing boundary"),
+          () => {
+            const targetAgent = p.myAgent
+              ? (agents.find((a) => a.id === p.myAgent) ?? agent)
+              : picker
+                ? (agents.find((a) => a.id === picker.value) ?? agent)
+                : agent;
+            if (!targetAgent) return;
+            boundaryEditor.open({
+              targetKind: "peer",
+              targetId: p.id,
+              title: p.name,
+              agents: [targetAgent],
+              allAgents: agents,
+              onSaved() {
+                snapshot = null;
+                void reload();
+              },
+            });
+          },
+        );
+        bBtn.className = "sub small boundaryBtn";
+      };
+      if (p.child) {
         button(actions, tr("会話を開く", "Open chat"), () =>
           cloud.open(p.child),
         );
-      if (p.mine)
+        addBoundaryBtn();
+      }
+      if (p.mine) {
         button(
           actions,
           p.child ? tr("止める", "Stop") : tr("取り消す", "Cancel"),
           () => change("stop", p),
         ).className = "quiet";
-      else {
+        if (!p.child) addBoundaryBtn();
+      } else {
         if (agent)
           button(
             actions,
@@ -7393,6 +8099,7 @@ function createPersonal() {
               return change("autochat", p, selected);
             },
           );
+        addBoundaryBtn();
         if (p.theirs)
           button(actions, tr("断る", "Decline"), () =>
             change("decline", p),
@@ -7446,6 +8153,9 @@ function createPersonal() {
     showSetup: () => otherMethods(true),
     syncHint: () => available(availability),
     hasChats: () => !!(availability?.registered || availability?.waiting),
+    invalidate() {
+      snapshot = null;
+    },
     focus(id) {
       selection = id;
       snapshot = null;

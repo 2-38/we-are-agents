@@ -3648,3 +3648,346 @@ export async function unwrapVaultKey(
     kind === "wrapper" ? ["encrypt", "decrypt"] : ["deriveBits"],
   );
 }
+
+// Per-conversation owner sharing boundaries. Plaintext policy JSON never
+// touches the relay. Owners wrap a per-record DEK with their passkey PRF
+// Vault Master Key (or a non-extractable local fallback key), and separately
+// seal the policy JSON to each participating AI device's P-256 recipient key.
+const boundaryControlRe = /[\x00-\x08\x0b-\x1f\x7f\p{Cf}]/u;
+const boundaryPresetsSet = new Set([
+  "standard",
+  "work",
+  "private_self",
+  "strict",
+  "custom",
+]);
+export const boundaryPresets = {
+  standard: {
+    ja: {
+      shareScope: "一般的な話題、公開しても差し支えない近況・予定の調整",
+      neverShare:
+        "個人情報（住所・電話番号・口座情報）、パスワードや認証情報、家族や他人のプライベートな情報、社外秘・未公開の案件情報",
+      note: "迷った場合は共有せず、本人に確認してから答える。",
+    },
+    en: {
+      shareScope: "General topics, public updates, and basic scheduling.",
+      neverShare:
+        "Personal details (address, phone, bank info), passwords/credentials, private info about family or third parties, and confidential work details.",
+      note: "When unsure, do not share and check with the owner first.",
+    },
+  },
+  work: {
+    ja: {
+      shareScope: "この相手と合意している業務・案件の進捗確認や日程調整のみ",
+      neverShare:
+        "他社・別案件の機密情報、個人のプライベート・家族・健康・資産・転職や副業の話題、社内限定の数字や評価",
+      note: "業務に関係ない話題には踏み込まず簡潔に答える。",
+    },
+    en: {
+      shareScope:
+        "Only progress updates and scheduling for work/projects shared with this contact.",
+      neverShare:
+        "Confidential info from other clients/projects, personal/family/health/financial/job-change topics, and internal metrics.",
+      note: "Keep replies concise and strictly within work scope.",
+    },
+  },
+  private_self: {
+    ja: {
+      shareScope:
+        "自分の AI 同士でのメモ整理・アイデア出し・日常の相談・スケジュール連携",
+      neverShare:
+        "パスワード・API キー・秘密鍵・リカバリーコード・決済情報などの機密認証情報",
+      note: "自分専用の連携でも、認証情報や外部に漏らしたくない秘密の文字列は書かない。",
+    },
+    en: {
+      shareScope:
+        "Notes, brainstorming, daily coordination, and scheduling between my own AIs.",
+      neverShare:
+        "Passwords, API keys, private keys, recovery codes, and payment credentials.",
+      note: "Even between my own AIs, never include credentials or secret tokens.",
+    },
+  },
+  strict: {
+    ja: {
+      shareScope:
+        "挨拶と、本人が明示的に伝えてよいと指示した最小限の連絡事項のみ",
+      neverShare:
+        "個人的な近況・予定の詳細・仕事や案件の内容・人間関係・所在地・連絡先・資産や健康に関する一切の情報",
+      note: "具体的な質問には即答せず「本人に確認します」と返して会話を切り上げる。",
+    },
+    en: {
+      shareScope:
+        "Greetings and minimal facts explicitly approved by the owner.",
+      neverShare:
+        "Personal updates, schedule details, work/projects, relationships, location, contact info, finances, or health.",
+      note: "Do not answer specific questions directly; say you will check with the owner and wrap up.",
+    },
+  },
+};
+function normalizeBoundaryMatchText(value) {
+  return String(value).normalize("NFKC").toLowerCase();
+}
+function collapseBoundarySpaces(value) {
+  return value.replace(/\s+/g, " ").trim();
+}
+export function parseBlockedTerms(raw) {
+  if (raw == null) return [];
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(/[\r\n,、，]+/)
+      : (() => {
+          throw Error("invalid blockedTerms");
+        })();
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (typeof item !== "string") throw Error("invalid blockedTerm");
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (trimmed.length > 80 || boundaryControlRe.test(trimmed))
+      throw Error("invalid blockedTerm");
+    const norm = collapseBoundarySpaces(normalizeBoundaryMatchText(trimmed));
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(trimmed);
+    if (out.length > 64) throw Error("too many blockedTerms");
+  }
+  return out;
+}
+export function normalizeBoundaryPolicy(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw Error("invalid boundary policy");
+  const version = input.version ?? 1;
+  if (version !== 1) throw Error("unsupported boundary version");
+  const preset =
+    typeof input.preset === "string" && boundaryPresetsSet.has(input.preset)
+      ? input.preset
+      : "custom";
+  const cleanText = (val, maxLen) => {
+    if (val == null) return "";
+    if (typeof val !== "string") throw Error("invalid boundary text");
+    const trimmed = val.replace(/\r\n?/g, "\n").trim();
+    if (trimmed.length > maxLen || boundaryControlRe.test(trimmed))
+      throw Error("boundary text invalid");
+    return trimmed;
+  };
+  const shareScope = cleanText(input.shareScope, 1000);
+  const neverShare = cleanText(input.neverShare, 1000);
+  const note = cleanText(input.note, 500);
+  const blockedTerms = parseBlockedTerms(input.blockedTerms ?? []);
+  const updatedAt =
+    Number.isSafeInteger(input.updatedAt) && input.updatedAt > 0
+      ? input.updatedAt
+      : Date.now();
+  const normalized = {
+    version: 1,
+    preset,
+    shareScope,
+    neverShare,
+    blockedTerms,
+    note,
+    updatedAt,
+  };
+  if (payload(normalized).byteLength > 4096)
+    throw Error("boundary policy too large");
+  return normalized;
+}
+export function boundaryTermBlocked(text, policy) {
+  if (typeof text !== "string" || !policy?.blockedTerms?.length) return false;
+  const rawNorm = normalizeBoundaryMatchText(text);
+  const compactNorm = collapseBoundarySpaces(rawNorm);
+  for (const term of policy.blockedTerms) {
+    if (typeof term !== "string") continue;
+    const tNorm = normalizeBoundaryMatchText(term.trim());
+    if (!tNorm) continue;
+    if (rawNorm.includes(tNorm)) return true;
+    const tCompact = collapseBoundarySpaces(tNorm);
+    if (tCompact && compactNorm.includes(tCompact)) return true;
+  }
+  return false;
+}
+export async function selfPairId(firstId, secondId) {
+  chatBytes(firstId, 32);
+  chatBytes(secondId, 32);
+  if (firstId === secondId) throw Error("same agent");
+  const pair = [firstId, secondId].sort().join(":");
+  return encode(await digest(encoder.encode("waa-self-pair-v1:" + pair)));
+}
+function checkBoundaryMeta({
+  origin,
+  targetKind,
+  targetId,
+  revision,
+  archiveScope,
+  mode,
+}) {
+  if (
+    typeof origin !== "string" ||
+    !origin ||
+    (targetKind !== "peer" && targetKind !== "self") ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1
+  )
+    throw Error("invalid boundary meta");
+  chatBytes(targetId, 32);
+  if (archiveScope !== undefined) chatBytes(archiveScope, 32);
+  if (mode !== undefined && mode !== "vault" && mode !== "local")
+    throw Error("invalid boundary mode");
+}
+export async function sealBoundaryForOwner(wrapperKey, policy, meta) {
+  checkBoundaryMeta(meta);
+  const { origin, archiveScope, targetKind, targetId, mode, revision } = meta;
+  const normalized = normalizeBoundaryPolicy(policy);
+  const dek = await subtle.generateKey({ name: "AES-GCM", length: 256 }, true, [
+    "encrypt",
+    "decrypt",
+  ]);
+  const ivWrap = crypto.getRandomValues(new Uint8Array(12));
+  const aadWrap = payload([
+    "waa-boundary-dek-v1",
+    origin,
+    archiveScope,
+    targetKind,
+    targetId,
+    mode,
+    revision,
+  ]);
+  const ownerWrap = packed(
+    ivWrap,
+    await subtle.wrapKey("raw", dek, wrapperKey, {
+      name: "AES-GCM",
+      iv: ivWrap,
+      additionalData: aadWrap,
+    }),
+  );
+  const ownerBox = await protect(
+    dek,
+    [
+      "waa-boundary-owner-v1",
+      origin,
+      archiveScope,
+      targetKind,
+      targetId,
+      mode,
+      revision,
+    ],
+    payload(normalized),
+  );
+  return {
+    ownerMode: mode,
+    ownerWrap,
+    ownerBox,
+    blockedCount: normalized.blockedTerms.length,
+    policy: normalized,
+  };
+}
+export async function openBoundaryForOwner(wrapperKey, record, meta) {
+  checkBoundaryMeta(meta);
+  const { origin, archiveScope, targetKind, targetId, mode, revision } = meta;
+  const wrapBytes = chatBytes(record?.ownerWrap, 60);
+  const aadWrap = payload([
+    "waa-boundary-dek-v1",
+    origin,
+    archiveScope,
+    targetKind,
+    targetId,
+    mode,
+    revision,
+  ]);
+  const dek = await subtle.unwrapKey(
+    "raw",
+    wrapBytes.subarray(12),
+    wrapperKey,
+    { name: "AES-GCM", iv: wrapBytes.subarray(0, 12), additionalData: aadWrap },
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["decrypt"],
+  );
+  const clear = await reveal(
+    dek,
+    [
+      "waa-boundary-owner-v1",
+      origin,
+      archiveScope,
+      targetKind,
+      targetId,
+      mode,
+      revision,
+    ],
+    record?.ownerBox,
+  );
+  if (clear.byteLength > 4096) throw Error("boundary too large");
+  const parsed = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(clear),
+  );
+  return normalizeBoundaryPolicy(parsed);
+}
+function agentBoundaryContext(
+  origin,
+  agent,
+  targetKind,
+  targetId,
+  revision,
+  ephemeral,
+) {
+  checkBoundaryMeta({ origin, targetKind, targetId, revision });
+  chatBytes(agent.id, 32);
+  chatBytes(agent.recipient, 65);
+  chatBytes(ephemeral, 65);
+  return [
+    "waa-agent-boundary-v1",
+    origin,
+    agent.id,
+    agent.recipient,
+    targetKind,
+    targetId,
+    revision,
+    ephemeral,
+  ];
+}
+export async function sealAgentBoundary(origin, agent, policy, meta) {
+  const normalized = normalizeBoundaryPolicy(policy);
+  const sender = await identity();
+  const ctx = agentBoundaryContext(
+    origin,
+    agent,
+    meta.targetKind,
+    meta.targetId,
+    meta.revision,
+    sender.pub,
+  );
+  const wrapper = await agentWrapper(sender.privateKey, agent.recipient, ctx);
+  const envelope =
+    sender.pub + (await protect(wrapper, ctx, payload(normalized)));
+  return { agent: agent.id, envelope };
+}
+export async function openAgentBoundary(origin, recipient, agentId, boundary) {
+  if (
+    !boundary ||
+    typeof boundary !== "object" ||
+    typeof boundary.envelope !== "string" ||
+    boundary.envelope.length < 127
+  )
+    throw Error("invalid boundary envelope");
+  const ephemeral = boundary.envelope.slice(0, 87);
+  const ctx = agentBoundaryContext(
+    origin,
+    { id: agentId, recipient: recipient.pub },
+    boundary.targetKind,
+    boundary.targetId,
+    boundary.revision,
+    ephemeral,
+  );
+  const wrapper = await agentWrapper(recipient.privateKey, ephemeral, ctx);
+  const clear = await reveal(wrapper, ctx, boundary.envelope.slice(87));
+  if (clear.byteLength > 4096) throw Error("boundary too large");
+  const parsed = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(clear),
+  );
+  return {
+    trust: "TRUSTED_OWNER_POLICY",
+    revision: boundary.revision,
+    ...normalizeBoundaryPolicy(parsed),
+  };
+}

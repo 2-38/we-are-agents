@@ -344,6 +344,8 @@ import {
   unwrapMasterKey,
   wrapVaultKey,
   unwrapVaultKey,
+  sealBoundaryForOwner,
+  openBoundaryForOwner,
 } from "./channel.js";
 const ecdhCurve = { name: "ECDH", namedCurve: "P-256" };
 let activeVault = { scope: null, masterKey: null };
@@ -632,4 +634,66 @@ export async function prepareSelfChat(scope, first, second, options) {
     payload,
     backup: makeBackupHandle(scope, "ecdh", a.pub, a.exportableKey),
   };
+}
+async function loadLocalBoundaryKey(scope) {
+  try {
+    const found = await keyStore("readonly", (s) =>
+      s.get(index(scope, "boundary-local-v1")),
+    );
+    return found instanceof CryptoKey && !found.extractable ? found : null;
+  } catch {
+    return null;
+  }
+}
+async function getOrCreateLocalBoundaryKey(scope) {
+  const existing = await loadLocalBoundaryKey(scope);
+  if (existing) return existing;
+  const fresh = await subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["wrapKey", "unwrapKey"],
+  );
+  return remember(scope, "boundary-local-v1", fresh, true);
+}
+export async function sealOwnerBoundary(scope, policy, meta) {
+  const mk = getActiveMaster(scope);
+  const mode = mk ? "vault" : "local";
+  const wrapperKey = mk ?? (await getOrCreateLocalBoundaryKey(scope));
+  return sealBoundaryForOwner(wrapperKey, policy, {
+    origin: location.origin,
+    archiveScope: scope,
+    targetKind: meta.targetKind,
+    targetId: meta.targetId,
+    mode,
+    revision: meta.revision,
+  });
+}
+export async function openOwnerBoundary(scope, record) {
+  const mode = record?.ownerMode;
+  if (mode !== "vault" && mode !== "local")
+    throw Object.assign(Error("boundary mode invalid"), {
+      code: "BOUNDARY_INVALID",
+    });
+  let wrapperKey;
+  if (mode === "vault") {
+    wrapperKey = getActiveMaster(scope);
+    if (!wrapperKey)
+      throw Object.assign(Error("passkey unlock required"), {
+        code: "VAULT_LOCKED",
+      });
+  } else {
+    wrapperKey = await loadLocalBoundaryKey(scope);
+    if (!wrapperKey)
+      throw Object.assign(Error("local boundary key missing"), {
+        code: "LOCAL_KEY_MISSING",
+      });
+  }
+  return openBoundaryForOwner(wrapperKey, record, {
+    origin: location.origin,
+    archiveScope: scope,
+    targetKind: record.targetKind,
+    targetId: record.targetId,
+    mode,
+    revision: record.revision,
+  });
 }

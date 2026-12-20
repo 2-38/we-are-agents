@@ -404,6 +404,10 @@ export function dialogStore({
         const pairAgents = agents.selfEndpoints(s.owner, t.id);
         if (pairAgents) response.selfAgents = pairAgents;
       }
+      if (!t.closed && t.origin === "agents" && agents) {
+        const bm = agents.boundaryMetaForThread(s.owner, t.id);
+        if (bm) response.boundaryMeta = bm;
+      }
     }
     if (t.grant_mode < 0) return { ...response, messages: [] };
     // CLI tools get only the new session's stream. A Watch page can page back
@@ -575,6 +579,7 @@ export function dialogStore({
         const field = host ? "host_hidden" : "guest_hidden";
         sql("update chat_threads set " + field + "=1 where id=?").run(t.id);
       }
+      agents?.forgetPeerBoundary(s.owner, t.id);
       sql(
         "delete from chat_threads where id=? and host_hidden and guest_hidden",
       ).run(t.id);
@@ -1010,6 +1015,30 @@ function continuousChats({
       attempts integer not null default 0, state text not null,
       greeting integer not null default 1, last_topic integer not null default 0
     );
+    create table if not exists agent_boundaries(
+      owner text not null references users(id) on delete cascade,
+      target_kind text not null check(target_kind in ('peer','self')),
+      target_id text not null,
+      owner_mode text not null check(owner_mode in ('vault','local')),
+      owner_wrap text not null,
+      owner_box text not null,
+      blocked_count integer not null default 0,
+      revision integer not null default 1,
+      updated integer not null,
+      primary key (owner, target_kind, target_id)
+    );
+    create table if not exists agent_boundary_envelopes(
+      owner text not null references users(id) on delete cascade,
+      target_kind text not null check(target_kind in ('peer','self')),
+      target_id text not null,
+      agent text not null references agent_devices(id) on delete cascade,
+      envelope text not null,
+      revision integer not null,
+      updated integer not null,
+      primary key (owner, target_kind, target_id, agent),
+      foreign key (owner, target_kind, target_id)
+        references agent_boundaries(owner, target_kind, target_id) on delete cascade
+    );
   `);
   // Safe, idempotent migration from single-agent-per-owner & parent-PK agent_runs.
   // Disabling foreign_keys outside the transaction prevents ON DELETE CASCADE from
@@ -1076,6 +1105,8 @@ function continuousChats({
     create index if not exists runs_due on agent_runs(turn,due);
     create index if not exists runs_first on agent_runs(first);
     create index if not exists runs_second on agent_runs(second);
+    create index if not exists agent_boundaries_owner on agent_boundaries(owner,updated);
+    create index if not exists agent_boundary_env_agent on agent_boundary_envelopes(agent);
   `);
   // Signing challenges and the public confirmation page expire on restart.
   // Neither one is an access credential. Polling never extends their lifetime.
@@ -1433,6 +1464,312 @@ function continuousChats({
       return "";
     }
   };
+  const selfPairId = (a, b) =>
+    hash("waa-self-pair-v1:" + [a, b].sort().join(":"));
+  function boundarySummary(owner, targetKind, targetId) {
+    const row = sql(
+      "select owner_mode,blocked_count,revision,updated from agent_boundaries where owner=? and target_kind=? and target_id=?",
+    ).get(owner, targetKind, targetId);
+    if (!row) return null;
+    const envelopedAgents = sql(
+      "select agent from agent_boundary_envelopes where owner=? and target_kind=? and target_id=? and revision=?",
+    )
+      .all(owner, targetKind, targetId, row.revision)
+      .map((e) => e.agent);
+    return {
+      set: true,
+      revision: row.revision,
+      blockedCount: row.blocked_count,
+      ownerMode: row.owner_mode,
+      updated: row.updated,
+      envelopedAgents,
+    };
+  }
+  function boundaryForAgent(d, targetKind, targetId) {
+    const b = sql(
+      "select revision from agent_boundaries where owner=? and target_kind=? and target_id=?",
+    ).get(d.owner, targetKind, targetId);
+    if (!b) return { present: false };
+    const env = sql(
+      "select envelope,revision from agent_boundary_envelopes where owner=? and target_kind=? and target_id=? and agent=? and revision=?",
+    ).get(d.owner, targetKind, targetId, d.id, b.revision);
+    if (!env) return { present: true, missingEnvelope: true };
+    return {
+      present: true,
+      boundary: {
+        targetKind,
+        targetId,
+        revision: env.revision,
+        envelope: env.envelope,
+      },
+    };
+  }
+  function boundaryMetaForThread(owner, childId) {
+    const r = sql("select * from agent_runs where child=?").get(childId);
+    if (!r) return null;
+    if (r.parent === null) {
+      const a = deviceById(owner, r.first),
+        b = deviceById(owner, r.second);
+      if (!a || !b) return null;
+      const targetId = selfPairId(a.id, b.id);
+      return {
+        targetKind: "self",
+        targetId,
+        agents: [
+          { id: a.id, name: a.label, recipient: a.recipient },
+          { id: b.id, name: b.label, recipient: b.recipient },
+        ],
+        boundary: boundarySummary(owner, "self", targetId),
+      };
+    }
+    const g = grantForOwner(r.parent, owner);
+    if (!g) return null;
+    const d = deviceById(owner, g.agent);
+    if (!d) return null;
+    return {
+      targetKind: "peer",
+      targetId: r.parent,
+      agents: [{ id: d.id, name: d.label, recipient: d.recipient }],
+      boundary: boundarySummary(owner, "peer", r.parent),
+    };
+  }
+  function validateBoundaryEnvelopes(owner, envelopes) {
+    check(
+      Array.isArray(envelopes) &&
+        envelopes.length >= 1 &&
+        envelopes.length <= MAX_AGENTS,
+    );
+    const seenAgents = new Set();
+    const validated = [];
+    for (const entry of envelopes) {
+      only(entry, "agent", "envelope");
+      check(word(entry.agent) && !seenAgents.has(entry.agent));
+      const d = deviceById(owner, entry.agent);
+      check(
+        d &&
+          blob(entry.envelope, 127, 6100) &&
+          key(entry.envelope.slice(0, 87)) !== d.recipient,
+      );
+      seenAgents.add(entry.agent);
+      validated.push({ agent: entry.agent, envelope: entry.envelope });
+    }
+    return { seenAgents, validated };
+  }
+  function getBoundary(s, b) {
+    only(b, "op", "login", "targetKind", "targetId");
+    check(
+      !s.parent &&
+        (b.targetKind === "peer" || b.targetKind === "self") &&
+        word(b.targetId),
+    );
+    if (b.targetKind === "peer") human(s, b.targetId);
+    const row = sql(
+      "select owner_mode,owner_wrap,owner_box,blocked_count,revision,updated from agent_boundaries where owner=? and target_kind=? and target_id=?",
+    ).get(s.owner, b.targetKind, b.targetId);
+    if (!row) return { boundary: null };
+    const envelopedAgents = sql(
+      "select agent from agent_boundary_envelopes where owner=? and target_kind=? and target_id=? and revision=?",
+    )
+      .all(s.owner, b.targetKind, b.targetId, row.revision)
+      .map((e) => e.agent);
+    return {
+      boundary: {
+        targetKind: b.targetKind,
+        targetId: b.targetId,
+        ownerMode: row.owner_mode,
+        ownerWrap: row.owner_wrap,
+        ownerBox: row.owner_box,
+        blockedCount: row.blocked_count,
+        revision: row.revision,
+        updated: row.updated,
+        envelopedAgents,
+      },
+    };
+  }
+  function saveBoundary(s, b) {
+    check(!s.parent);
+    const isSelf = b?.targetKind === "self";
+    only(
+      b,
+      "op",
+      "login",
+      "targetKind",
+      "targetId",
+      "baseRevision",
+      "revision",
+      "ownerMode",
+      "ownerWrap",
+      "ownerBox",
+      "blockedCount",
+      "envelopes",
+      ...(isSelf ? ["agents"] : []),
+    );
+    check(
+      (b.targetKind === "peer" || b.targetKind === "self") &&
+        word(b.targetId) &&
+        Number.isSafeInteger(b.baseRevision) &&
+        b.baseRevision >= 0 &&
+        Number.isSafeInteger(b.revision) &&
+        b.revision === b.baseRevision + 1 &&
+        (b.ownerMode === "vault" || b.ownerMode === "local") &&
+        blob(b.ownerWrap, 80, 80) &&
+        blob(b.ownerBox, 40, 6000) &&
+        Number.isSafeInteger(b.blockedCount) &&
+        b.blockedCount >= 0 &&
+        b.blockedCount <= 64,
+    );
+    limit("boundary-save:" + s.owner, 40);
+    space();
+    const { seenAgents, validated } = validateBoundaryEnvelopes(
+      s.owner,
+      b.envelopes,
+    );
+    if (b.targetKind === "peer") {
+      human(s, b.targetId);
+      const granted = grantForOwner(b.targetId, s.owner);
+      if (granted) check(seenAgents.has(granted.agent));
+    } else {
+      check(
+        Array.isArray(b.agents) &&
+          b.agents.length === 2 &&
+          word(b.agents[0]) &&
+          word(b.agents[1]) &&
+          b.agents[0] !== b.agents[1] &&
+          !!deviceById(s.owner, b.agents[0]) &&
+          !!deviceById(s.owner, b.agents[1]) &&
+          selfPairId(b.agents[0], b.agents[1]) === b.targetId &&
+          seenAgents.has(b.agents[0]) &&
+          seenAgents.has(b.agents[1]),
+      );
+    }
+    const ms = now();
+    return batch(() => {
+      const existing = sql(
+        "select revision from agent_boundaries where owner=? and target_kind=? and target_id=?",
+      ).get(s.owner, b.targetKind, b.targetId);
+      const currentRev = existing?.revision ?? 0;
+      check(b.baseRevision === currentRev && b.revision === currentRev + 1);
+      if (existing) {
+        sql(
+          `update agent_boundaries set owner_mode=?,owner_wrap=?,owner_box=?,blocked_count=?,revision=?,updated=?
+           where owner=? and target_kind=? and target_id=? and revision=?`,
+        ).run(
+          b.ownerMode,
+          b.ownerWrap,
+          b.ownerBox,
+          b.blockedCount,
+          b.revision,
+          ms,
+          s.owner,
+          b.targetKind,
+          b.targetId,
+          currentRev,
+        );
+      } else {
+        check(
+          sql("select count(*) n from agent_boundaries where owner=?").get(
+            s.owner,
+          ).n < 1024,
+        );
+        sql(
+          `insert into agent_boundaries(owner,target_kind,target_id,owner_mode,owner_wrap,owner_box,blocked_count,revision,updated)
+           values(?,?,?,?,?,?,?,?,?)`,
+        ).run(
+          s.owner,
+          b.targetKind,
+          b.targetId,
+          b.ownerMode,
+          b.ownerWrap,
+          b.ownerBox,
+          b.blockedCount,
+          b.revision,
+          ms,
+        );
+      }
+      sql(
+        "delete from agent_boundary_envelopes where owner=? and target_kind=? and target_id=?",
+      ).run(s.owner, b.targetKind, b.targetId);
+      for (const item of validated) {
+        sql(
+          `insert into agent_boundary_envelopes(owner,target_kind,target_id,agent,envelope,revision,updated)
+           values(?,?,?,?,?,?,?)`,
+        ).run(
+          s.owner,
+          b.targetKind,
+          b.targetId,
+          item.agent,
+          item.envelope,
+          b.revision,
+          ms,
+        );
+      }
+      audit("agent-boundary-save", s.owner);
+      return {
+        ok: true,
+        boundary: boundarySummary(s.owner, b.targetKind, b.targetId),
+      };
+    });
+  }
+  function syncBoundaryEnvelopes(s, b) {
+    only(b, "op", "login", "targetKind", "targetId", "revision", "envelopes");
+    check(
+      !s.parent &&
+        (b.targetKind === "peer" || b.targetKind === "self") &&
+        word(b.targetId) &&
+        Number.isSafeInteger(b.revision) &&
+        b.revision >= 1,
+    );
+    limit("boundary-save:" + s.owner, 40);
+    space();
+    if (b.targetKind === "peer") human(s, b.targetId);
+    const { validated } = validateBoundaryEnvelopes(s.owner, b.envelopes);
+    const ms = now();
+    return batch(() => {
+      const existing = sql(
+        "select revision from agent_boundaries where owner=? and target_kind=? and target_id=?",
+      ).get(s.owner, b.targetKind, b.targetId);
+      check(existing && existing.revision === b.revision);
+      for (const item of validated) {
+        sql(
+          `insert or replace into agent_boundary_envelopes(owner,target_kind,target_id,agent,envelope,revision,updated)
+           values(?,?,?,?,?,?,?)`,
+        ).run(
+          s.owner,
+          b.targetKind,
+          b.targetId,
+          item.agent,
+          item.envelope,
+          b.revision,
+          ms,
+        );
+      }
+      return {
+        ok: true,
+        boundary: boundarySummary(s.owner, b.targetKind, b.targetId),
+      };
+    });
+  }
+  function deleteBoundary(s, b) {
+    only(b, "op", "login", "targetKind", "targetId", "baseRevision");
+    check(
+      !s.parent &&
+        (b.targetKind === "peer" || b.targetKind === "self") &&
+        word(b.targetId) &&
+        Number.isSafeInteger(b.baseRevision) &&
+        b.baseRevision >= 1,
+    );
+    limit("boundary-save:" + s.owner, 40);
+    if (b.targetKind === "peer") human(s, b.targetId);
+    return batch(() => {
+      check(
+        sql(
+          "delete from agent_boundaries where owner=? and target_kind=? and target_id=? and revision=?",
+        ).run(s.owner, b.targetKind, b.targetId, b.baseRevision).changes === 1,
+      );
+      audit("agent-boundary-delete", s.owner);
+      return { ok: true };
+    });
+  }
   function overview(s) {
     const own = devices(s.owner).map(describe);
     const first = own[0] ?? null;
@@ -1452,6 +1789,7 @@ function continuousChats({
       const r = current(t.id);
       const v = visible(t, s.owner);
       const otherDevice = theirGrant ? byId(theirGrant.agent) : null;
+      const peerBoundary = boundarySummary(s.owner, "peer", t.id);
       peers.push({
         id: t.id,
         name: v.name,
@@ -1459,6 +1797,7 @@ function continuousChats({
         changed: v.changed,
         mine,
         theirs,
+        ...(peerBoundary ? { boundary: peerBoundary } : {}),
         ...(mineGrant
           ? { myAgent: mineGrant.agent, myAgentName: mineGrant.agent_label }
           : {}),
@@ -1494,6 +1833,8 @@ function continuousChats({
     const selfChats = selfRuns.map((r) => {
       const a = byIdMap.get(r.first),
         b = byIdMap.get(r.second);
+      const targetId = selfPairId(r.first, r.second);
+      const selfBoundary = boundarySummary(s.owner, "self", targetId);
       return {
         child: r.child,
         first: r.first,
@@ -1505,14 +1846,24 @@ function continuousChats({
         state: r.state,
         activity: activity(r.child),
         changed: r.changed,
+        boundaryTarget: targetId,
+        ...(selfBoundary ? { boundary: selfBoundary } : {}),
       };
     });
+    const selfBoundaries = {};
+    for (const row of sql(
+      "select target_id from agent_boundaries where owner=? and target_kind='self'",
+    ).all(s.owner)) {
+      const summary = boundarySummary(s.owner, "self", row.target_id);
+      if (summary) selfBoundaries[row.target_id] = summary;
+    }
     return {
       agent: first,
       agents: own,
       maxAgents: MAX_AGENTS,
       peers,
       selfChats,
+      selfBoundaries,
     };
   }
   // Pin the exact target and both endpoints before showing a WebAuthn prompt.
@@ -1834,6 +2185,12 @@ function continuousChats({
       stopDevice(d.id);
       seen.delete(d.id);
       sql("delete from agent_devices where id=? and owner=?").run(d.id, owner);
+      sql(
+        `delete from agent_boundaries where owner=? and target_kind='self'
+         and (select count(*) from agent_boundary_envelopes e
+              where e.owner=agent_boundaries.owner and e.target_kind='self'
+                and e.target_id=agent_boundaries.target_id and e.revision=agent_boundaries.revision) < 2`,
+      ).run(owner);
       audit("agent-remove", owner);
       return;
     }
@@ -1842,6 +2199,9 @@ function continuousChats({
     stopAll(owner);
     for (const d of list) seen.delete(d.id);
     sql("delete from agent_devices where owner=?").run(owner);
+    sql(
+      "delete from agent_boundaries where owner=? and target_kind='self'",
+    ).run(owner);
     audit("agent-remove", owner);
   }
   function stopSelf(s, b) {
@@ -1968,10 +2328,14 @@ function continuousChats({
       const rows = [...peerRows, ...selfRows];
       if (rows.length !== 1) return { reason: "contact" };
       const r = rows[0],
-        { t, g, scope, host } = endpoint(d, r);
+        { t, g, scope, host, selfChat } = endpoint(d, r);
       if (r.turn || r.state !== "idle") return { reason: "busy" };
       if (r.last_topic && r.last_topic + 10000 > now())
         return { reason: "recent" };
+      const bTargetKind = selfChat ? "self" : "peer";
+      const bTargetId = selfChat ? selfPairId(r.first, r.second) : r.parent;
+      const bState = boundaryForAgent(d, bTargetKind, bTargetId);
+      if (bState.missingEnvelope) return { reason: "boundary_sync" };
       const { id, room, pub, peer } = visible(t, d.owner, host);
       return {
         destination: {
@@ -1980,6 +2344,7 @@ function continuousChats({
           parent: scope,
           envelope: g.envelope,
           head: r.head,
+          ...(bState.boundary ? { boundary: bState.boundary } : {}),
         },
       };
     }
@@ -2022,11 +2387,27 @@ function continuousChats({
   // one head. Owner input supersedes it, as do closing and unlinking.
   function next(d) {
     const ms = now();
-    const r =
+    const candidates =
       sql(`select * from agent_runs where turn=? and due<=? and lease_end<=?
-        order by due,child limit 1`).get(d.id, ms, ms);
-    if (!r) return {};
-    const { t, g, parent, selfChat, scope, host } = endpoint(d, r);
+        order by due,child limit 8`).all(d.id, ms, ms);
+    if (!candidates.length) return {};
+    let chosen = null,
+      chosenEp = null,
+      chosenBoundary = null;
+    for (const r of candidates) {
+      const ep = endpoint(d, r);
+      const bTargetKind = ep.selfChat ? "self" : "peer";
+      const bTargetId = ep.selfChat ? selfPairId(r.first, r.second) : r.parent;
+      const bState = boundaryForAgent(d, bTargetKind, bTargetId);
+      if (bState.missingEnvelope) continue;
+      chosen = r;
+      chosenEp = ep;
+      chosenBoundary = bState.boundary ?? null;
+      break;
+    }
+    if (!chosen) return {};
+    const r = chosen;
+    const { t, g, parent, selfChat, scope, host } = chosenEp;
     if (r.attempts >= 4) {
       sql(
         "update agent_runs set turn=null,state='paused',lease=null where child=?",
@@ -2053,6 +2434,7 @@ function continuousChats({
         lease,
         greeting: !!r.greeting,
         remaining: r.remaining,
+        ...(chosenBoundary ? { boundary: chosenBoundary } : {}),
         ...(d.engine === "agent"
           ? {
               contact: selfChat
@@ -2078,8 +2460,17 @@ function continuousChats({
       sql(`select * from agent_runs where child=? and turn=? and lease=? and head=?
       and lease_end>? and remaining>0`).get(b.id, d.id, b.lease, b.head, now());
     if (!r) return { stale: true };
-    const { s, t, host, other } = endpoint(d, r);
-    if (b.op === "check") return { valid: true };
+    const { s, t, host, other, selfChat } = endpoint(d, r);
+    if (b.op === "check") {
+      const bTargetKind = selfChat ? "self" : "peer";
+      const bTargetId = selfChat ? selfPairId(r.first, r.second) : r.parent;
+      const bState = boundaryForAgent(d, bTargetKind, bTargetId);
+      if (bState.missingEnvelope) return { valid: false };
+      return {
+        valid: true,
+        ...(bState.boundary ? { boundary: bState.boundary } : {}),
+      };
+    }
     if (b.op === "rest" || b.op === "later") {
       const retry = b.op === "later" && r.attempts < 4;
       sql(
@@ -2169,6 +2560,16 @@ function continuousChats({
     grantSelf,
     rekeySelf,
     selfEndpoints,
+    boundaryMetaForThread,
+    getBoundary,
+    saveBoundary,
+    syncBoundaryEnvelopes,
+    deleteBoundary,
+    forgetPeerBoundary(owner, parentId) {
+      sql(
+        "delete from agent_boundaries where owner=? and target_kind='peer' and target_id=?",
+      ).run(owner, parentId);
+    },
     end,
     stop,
     stopAll,

@@ -377,6 +377,21 @@
                 </label>
               </div>
               <p id="selfPairHint" class="hint" hidden></p>
+              <div id="selfPairBoundaryRow" class="boundaryInlineRow">
+                <span
+                  id="selfPairBoundaryBadge"
+                  class="badge boundaryBadge"
+                  hidden
+                ></span>
+                <button
+                  id="selfPairBoundary"
+                  type="button"
+                  class="sub small"
+                  data-en="Sharing boundary"
+                >
+                  共有の境界
+                </button>
+              </div>
               <button
                 id="selfConnect"
                 class="large"
@@ -911,6 +926,21 @@
         </div>
         <p class="chatSource" id="chatSource"></p>
         <p id="automaticNote" role="status" hidden></p>
+        <div id="chatBoundaryBar" class="chatBoundaryBar" hidden>
+          <span
+            id="chatBoundaryBadge"
+            class="badge boundaryBadge"
+            hidden
+          ></span>
+          <button
+            id="chatBoundaryEdit"
+            type="button"
+            class="sub small"
+            data-en="Sharing boundary"
+          >
+            共有の境界
+          </button>
+        </div>
         <a data-en="Let our AIs talk" href="#devices" id="talkTogether" hidden
           >AI 同士で話す</a
         >
@@ -1393,6 +1423,116 @@
         </dialog>
       </div>
     </section>
+    <dialog id="boundaryDialog" aria-labelledby="boundaryTitle">
+      <div class="boundaryHead">
+        <h2 id="boundaryTitle" data-en="Sharing boundary">共有の境界</h2>
+        <p id="boundaryTargetLabel" class="hint"></p>
+        <p
+          id="boundaryCryptoHint"
+          class="hint"
+          data-en="Encrypted end-to-end before saving. The server cannot read these rules; only your passkey (or this browser) and your AI can decrypt them."
+        >
+          端末で暗号化してから保存します。サーバーからは内容を読めず、自分のパスキー（またはこのブラウザ）と担当
+          AI だけが復号できます。
+        </p>
+      </div>
+      <div id="boundaryLocked" class="card boundaryGate" hidden>
+        <p
+          data-en="This boundary is protected by your passkey. Verify with your passkey to view and edit it."
+        >
+          この境界設定はパスキーで保護されています。パスキーでロック解除すると閲覧・編集できます。
+        </p>
+        <button id="boundaryUnlock" type="button" data-en="Unlock with passkey">
+          パスキーでロック解除
+        </button>
+      </div>
+      <div id="boundaryLocalOnly" class="card boundaryGate" hidden>
+        <p
+          data-en="This boundary was encrypted only in another browser without passkey PRF. Open it on that browser, or save a new boundary here to replace it."
+        >
+          この境界設定は PRF
+          非対応の別ブラウザでのみ暗号化されています。元のブラウザで開くか、このまま新しく入力して上書き保存できます。
+        </p>
+        <button
+          id="boundaryOverwriteLocal"
+          type="button"
+          class="sub"
+          data-en="Enter a new boundary here"
+        >
+          ここで新しく設定する
+        </button>
+      </div>
+      <form id="boundaryForm" method="dialog" novalidate>
+        <div class="boundaryPresetBlock">
+          <span class="label" data-en="Quick presets">かんたんプリセット</span>
+          <div
+            class="boundaryPresets"
+            role="group"
+            aria-label="プリセット"
+            data-en-aria-label="Presets"
+          >
+            <button
+              type="button"
+              class="sub small boundaryPreset"
+              data-preset="standard"
+              data-en="Standard (general only)"
+            >
+              標準（一般的な範囲のみ）
+            </button>
+            <button
+              type="button"
+              class="sub small boundaryPreset"
+              data-preset="work"
+              data-en="Work & projects only"
+            >
+              案件・仕事限定
+            </button>
+            <button
+              type="button"
+              class="sub small boundaryPreset"
+              data-preset="private_self"
+              data-en="Private (my own AIs)"
+            >
+              プライベート可（自分の AI 同士向け）
+            </button>
+            <button
+              type="button"
+              class="sub small boundaryPreset"
+              data-preset="strict"
+              data-en="Strict (minimal only)"
+            >
+              厳しめ（最小限の応答のみ）
+            </button>
+          </div>
+        </div>
+        <div id="boundaryFields"></div>
+        <p id="boundaryStatus" class="hint" role="status"></p>
+        <div class="dialog-actions boundaryActions">
+          <button
+            id="boundaryClear"
+            type="button"
+            class="quiet danger"
+            hidden
+            data-en="Clear boundary"
+          >
+            境界を削除
+          </button>
+          <div class="boundaryActionsRight">
+            <button
+              id="boundaryCancel"
+              type="button"
+              class="sub"
+              data-en="Close"
+            >
+              閉じる
+            </button>
+            <button id="boundarySave" type="submit" data-en="Encrypt & save">
+              暗号化して保存
+            </button>
+          </div>
+        </div>
+      </form>
+    </dialog>
   </main>
   <footer>
     <a data-en="Guide" href="/guide" target="_blank" rel="noopener">使い方</a>
