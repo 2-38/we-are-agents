@@ -1,0 +1,2 @@
+# The first line is valid in both JS and Python. Prettier breaks Python parsing.
+client.mjs

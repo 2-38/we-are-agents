@@ -1,4 +1,4 @@
-1; // 1; _WAA_JS = r"""
+1 // 1; _WAA_JS = r"""
 import {
   writeSync,
   readFileSync,

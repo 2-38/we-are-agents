@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,18 @@ import { pathToFileURL } from "node:url";
 import { setImmediate as tick } from "node:timers/promises";
 import { channel, identity, encode, watchCipher } from "./channel.js";
 import { clientSource } from "./download.mjs";
+
+test("the downloadable CLI also parses as Python", () => {
+  execFileSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      "import sys; compile(sys.stdin.buffer.read(), 'waa-session.mjs', 'exec')",
+    ],
+    { input: clientSource("https://invalid.example") },
+  );
+});
 
 const key = () => encode(crypto.getRandomValues(new Uint8Array(32)));
 const entry = {
