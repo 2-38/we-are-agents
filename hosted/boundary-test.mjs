@@ -473,8 +473,11 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   // Switch Alice's participating AI in picker to Alice-Py2 BEFORE approving!
   const a2Val = await pageAlice.evaluate(() => {
     const sel = document.querySelector("#personalPeers .aiPicker");
-    const opt = [...sel.options].find((o) => o.textContent === "Alice-Py2");
-    return opt?.value;
+    const card = document.querySelector('.aiCard[data-agent-name="Alice-Py2"]');
+    const opt = [...sel.options].find((o) => o.value === card.dataset.agentId);
+    return opt?.textContent === card.querySelector(".aiAgentName").textContent
+      ? opt.value
+      : undefined;
   });
   assert.ok(a2Val);
   await pageAlice.selectOption("#personalPeers .aiPicker", a2Val);
@@ -482,6 +485,14 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   // Alice approves AI chat with Alice-Py2, Bob approves with Bob-Py
   await pageAlice.click(
     '#personalPeers .aiPeer .row button:has-text("話しかける")',
+  );
+  const selected = await pageAlice.innerText(
+    '.aiCard[data-agent-name="Alice-Py2"] .aiAgentName',
+  );
+  assert.ok(
+    (await pageAlice.innerText("#approvalSummary .approvalContext")).includes(
+      selected,
+    ),
   );
   await pageAlice.click("#signStepUp");
   await pageAlice.waitForSelector(
