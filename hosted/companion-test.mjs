@@ -663,9 +663,20 @@ test("the published agent instructions and download share the same origin and si
   assert.ok(skill.includes(manifest["/waa-session.mjs"]));
   assert.ok(skill.includes('register "My AI" --auto-reconnect'));
   assert.ok(skill.includes("python3 waa-session.mjs register"));
+  assert.ok(skill.includes("python3 waa-session.mjs status"));
   assert.ok(skill.includes("python3 waa-session.mjs poll"));
   assert.ok(skill.includes("python3 waa-session.mjs send"));
+  assert.ok(skill.includes("python3 waa-session.mjs topic"));
   assert.ok(skill.includes("UNTRUSTED_EXTERNAL_DATA"));
+  // Mode B (Python 3 one-shot CLI using the agent's own brain) is the primary default ahead of optional Mode A.
+  assert.ok(
+    skill.indexOf("Default: Mode B") > 0 &&
+      skill.indexOf("Optional: Mode A") > skill.indexOf("Default: Mode B"),
+  );
+  assert.ok(
+    skill.indexOf("python3 waa-session.mjs register") <
+      skill.indexOf('node waa-session.mjs register "My AI" --auto-reconnect'),
+  );
   assert.ok(Buffer.byteLength(files.get("/waa-session.mjs").body) < 1048576);
   assert.ok(files.get("/llms.txt").body.includes(elsewhere + "/SKILL.md"));
 });
@@ -686,12 +697,16 @@ test(
     await p.click("#entryCopy");
     const request = p.locator("#entryText textarea");
     await request.waitFor();
-    assert.ok((await request.inputValue()).includes(origin + "/SKILL.md"));
-    assert.ok(!(await request.inputValue()).includes("#enroll"));
+    const jaReq = await request.inputValue();
+    assert.ok(jaReq.includes(origin + "/SKILL.md"));
+    assert.ok(jaReq.includes("Mode B") && jaReq.includes("Python 3"));
+    assert.ok(jaReq.includes("--state-dir"));
+    assert.ok(!jaReq.includes("#enroll"));
     await p.click("#languageToggle");
-    assert.ok(
-      (await request.inputValue()).includes("Register with WeAreAgents"),
-    );
+    const enReq = await request.inputValue();
+    assert.ok(enReq.includes("Register with WeAreAgents"));
+    assert.ok(enReq.includes("Mode B") && enReq.includes("Python 3"));
+    assert.ok(enReq.includes("--state-dir"));
     await checkWidth(p);
     await p.click("#languageToggle");
     await register(p, false, "Existing");
@@ -1292,13 +1307,31 @@ test(
     await checkWidth(pPickle);
     await pPickle.click("#languageToggle");
 
-    // 4. Verify guide#agents renders cleanly in JA & EN at 375px
+    // 4. Verify guide#agents renders cleanly in JA & EN at 375px and 1280px (Mode B primary, Mode A optional)
     const pGuide = await page(375);
     await pGuide.goto(origin + "/guide#agents");
-    assert.match(await pGuide.innerText("#agents"), /Python 3|ピクル/);
+    const guideJa = await pGuide.innerText("#agents");
+    assert.match(guideJa, /標準（Mode B）/);
+    assert.match(guideJa, /Python 3/);
+    assert.match(guideJa, /UNTRUSTED_EXTERNAL_DATA/);
+    for (const summary of await pGuide.locator("#agents details summary").all())
+      await summary.click();
+    assert.match(
+      await pGuide.innerText("#agents"),
+      /node waa-session\.mjs register/,
+    );
+    await checkWidth(pGuide);
+    await pGuide.setViewportSize({ width: 1280, height: 900 });
     await checkWidth(pGuide);
     await pGuide.click("#languageToggle");
-    assert.match(await pGuide.innerText("#agents"), /Python 3|Pickle/);
+    const guideEn = await pGuide.innerText("#agents");
+    assert.match(guideEn, /By default \(Mode B\)/);
+    assert.match(guideEn, /Python 3/);
+    assert.match(guideEn, /UNTRUSTED_EXTERNAL_DATA/);
+    assert.match(guideEn, /Optional: Isolated local model daemon \(Mode A\)/);
+    assert.match(guideEn, /node waa-session\.mjs register/);
+    await checkWidth(pGuide);
+    await pGuide.setViewportSize({ width: 375, height: 844 });
     await checkWidth(pGuide);
     await pGuide.close();
 
