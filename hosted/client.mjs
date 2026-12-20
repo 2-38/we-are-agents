@@ -4604,10 +4604,11 @@ def _waa_py_main():
                     del state["pending"][tid]
                     if res.get("removed"):
                         state["linked"] = False
+                        state["pending"] = {}
                         _save_state(device_dir, state)
                         _emit({"sent": False, "rested": False, "reason": "removed", "threadId": tid})
                         sys.exit(1)
-                    if res.get("stale"):
+                    if res.get("stale") or not res.get("ok"):
                         _save_state(device_dir, state)
                         _emit({"sent": False, "rested": False, "reason": "stopped_or_stale", "threadId": tid})
                         sys.exit(1)
@@ -4635,6 +4636,16 @@ def _waa_py_main():
                 if not p["greeting"] and _repeats(trimmed, history_texts):
                     res = post({"op": "rest", **target})
                     del state["pending"][tid]
+                    if res.get("removed"):
+                        state["linked"] = False
+                        state["pending"] = {}
+                        _save_state(device_dir, state)
+                        _emit({"sent": False, "rested": False, "reason": "removed", "threadId": tid})
+                        sys.exit(1)
+                    if res.get("stale") or not res.get("ok"):
+                        _save_state(device_dir, state)
+                        _emit({"sent": False, "rested": False, "reason": "stopped_or_stale", "threadId": tid})
+                        sys.exit(1)
                     ts = state["threads"].setdefault(tid, {"lastSeenSeq": 0, "lastProcessedHead": -1, "recentTexts": []})
                     ts["lastProcessedHead"] = p["head"]
                     ts["lastSeenSeq"] = max(ts.get("lastSeenSeq", 0), p["head"])
@@ -4643,7 +4654,7 @@ def _waa_py_main():
                         {
                             "sent": False,
                             "reason": "repeated",
-                            "rested": bool(res.get("ok")),
+                            "rested": True,
                             "threadId": tid,
                         }
                     )
@@ -4652,7 +4663,7 @@ def _waa_py_main():
                 chk = post({"op": "check", **target})
                 if chk.get("removed"):
                     state["linked"] = False
-                    del state["pending"][tid]
+                    state["pending"] = {}
                     _save_state(device_dir, state)
                     _emit({"sent": False, "reason": "removed", "threadId": tid})
                     sys.exit(1)
@@ -4668,10 +4679,11 @@ def _waa_py_main():
                 del state["pending"][tid]
                 if res.get("removed"):
                     state["linked"] = False
+                    state["pending"] = {}
                     _save_state(device_dir, state)
                     _emit({"sent": False, "reason": "removed", "threadId": tid})
                     sys.exit(1)
-                if res.get("stale") or not isinstance(res.get("seq"), int):
+                if res.get("stale") or type(res.get("seq")) is not int:
                     _save_state(device_dir, state)
                     _emit({"sent": False, "reason": "stopped_or_stale", "threadId": tid})
                     sys.exit(1)
@@ -4701,6 +4713,7 @@ def _waa_py_main():
                 resp = post({"op": "address", "to": to})
                 if resp.get("removed"):
                     state["linked"] = False
+                    state["pending"] = {}
                     _save_state(device_dir, state)
                     _emit({"submitted": False, "reason": "removed"})
                     sys.exit(1)
@@ -4720,7 +4733,13 @@ def _waa_py_main():
                         "message": link.seal(text),
                     }
                 )
-                if not isinstance(res.get("seq"), int):
+                if res.get("removed"):
+                    state["linked"] = False
+                    state["pending"] = {}
+                    _save_state(device_dir, state)
+                    _emit({"submitted": False, "reason": "removed"})
+                    sys.exit(1)
+                if type(res.get("seq")) is not int:
                     reason = res.get("reason")
                     if reason not in ("contact", "busy", "changed", "recent"):
                         reason = "unavailable"
