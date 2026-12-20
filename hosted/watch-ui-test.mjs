@@ -653,3 +653,412 @@ test(
     await ctx.close();
   },
 );
+
+// Each case owns the loopback server. Bound the deliberate network stalls too.
+function chatTest(name, body) {
+  test(name, { timeout: 60000 }, async (t) => body(await chatPair(t)));
+}
+async function chatPair(t) {
+  const dir = mkdtempSync(tmpdir() + "/waa-compose-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 667 },
+    locale: "ja-JP",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await addVirtualAuth(cdp);
+  await page.goto(origin);
+  await page.fill("#display", "試験");
+  await page.click("#register");
+  await page.waitForSelector("#navigation");
+  const first = await registerAgent(page, "Alpha");
+  const second = await registerAgent(page, "Beta");
+  await page.click('nav a[href="#devices"]');
+  await page.click("#selfConnect");
+  const input = page.locator("#chatComposer textarea");
+  await input.waitFor();
+  const back = async () => {
+    await page.click(".chatBackCompact");
+    await page.waitForSelector("#cloudIndex button.cloudRow");
+  };
+  async function open(group) {
+    await page.click(
+      group
+        ? "#cloudIndex .groupRow"
+        : "#cloudIndex button.cloudRow:not(.groupRow)",
+    );
+    await input.waitFor();
+  }
+  await back();
+  await page.click('nav a[href="#devices"]');
+  await page.click("#openCreateGroup");
+  await page.fill("#groupCreateName", "Team");
+  await page.click("#groupCreateSubmit");
+  await input.waitFor();
+  return { page, input, open, back, first, second };
+}
+
+chatTest(
+  "drafts stay in their chat, and locking clears active and inactive drafts",
+  async ({ page, input, open, back }) => {
+    await input.fill("group\n🌱");
+    await back();
+    await open(false);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("individual");
+    await back();
+    await open(true);
+    assert.equal(await input.inputValue(), "group\n🌱");
+    await back();
+    await open(false);
+    assert.equal(await input.inputValue(), "individual");
+    await page.evaluate(() => document.getElementById("lock").click());
+    await page.waitForFunction(
+      () => !document.querySelector("#chatComposer textarea")?.value,
+    );
+    await back();
+    await open(true);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("sign out");
+    await back();
+    await page.click("#watchLogout");
+    await page.waitForSelector("#entry");
+    await page.click("#login");
+    await open(true);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("reload");
+    await page.reload();
+    await open(true);
+    assert.equal(await input.inputValue(), "");
+  },
+);
+
+chatTest(
+  "UTF-8 limits persist across polls without truncation, and IME Enter never submits",
+  async ({ page, input, open, back }) => {
+    for (const group of [true, false]) {
+      if (!group) {
+        await back();
+        await open(false);
+      }
+      const send = page.locator("#chatSend");
+      const limit = page.locator("#chatLimit");
+      const exact = "あ".repeat(1364) + "🌱";
+      await input.fill(exact + "a");
+      await send.evaluate((b) => b.click());
+      await delay(3900);
+      assert.ok(await limit.isVisible());
+      assert.ok(await send.isDisabled());
+      assert.match(await limit.innerText(), /4097/);
+      await input.fill("x".repeat(5000));
+      assert.equal((await input.inputValue()).length, 5000);
+      for (const width of [375, 1280]) {
+        await page.setViewportSize({
+          width,
+          height: width === 375 ? 667 : 800,
+        });
+        for (const locale of ["ja", "en"]) {
+          await setLanguage(page, locale);
+          assert.match(
+            await limit.innerText(),
+            locale === "ja" ? /バイト/ : /bytes/,
+          );
+          await assertNoOverflow(page, "long draft");
+        }
+      }
+      await input.fill(exact);
+      assert.ok(await send.isEnabled());
+      await input.fill("確定");
+      await input.dispatchEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        isComposing: true,
+      });
+      await input.press("End");
+      await input.press("Enter");
+      assert.equal(await input.inputValue(), "確定\n");
+      assert.equal(await page.locator("#chatLog .message").count(), 0);
+      await input.fill(exact);
+      await send.click();
+      await page.waitForSelector("#chatLog .message p");
+      assert.ok((await page.innerText("#chatLog .message p")) === exact);
+    }
+  },
+);
+
+chatTest(
+  "a delayed send can finish after switching chats without overwriting new typing",
+  async ({ page, input, open, back }) => {
+    const release = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    await page.route("**/api/group", async (route) => {
+      if (route.request().postDataJSON().op !== "send") return route.continue();
+      started.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    const response = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/group") &&
+        r.request().postDataJSON().op === "send",
+    );
+    await input.fill("first");
+    await input.press("Control+Enter");
+    await started.promise;
+    try {
+      assert.ok(await input.isEditable());
+      await input.fill("next");
+      await back();
+      await open(false);
+      await input.fill("other");
+    } finally {
+      release.resolve();
+    }
+    await response;
+    assert.equal(await input.inputValue(), "other");
+    await back();
+    await open(true);
+    await page.waitForSelector("#chatLog .message:has-text('first')");
+    assert.equal(await input.inputValue(), "next");
+    assert.ok(await page.isEnabled("#chatSend"));
+  },
+);
+
+chatTest(
+  "late failure keeps both drafts and reuses the original packet on manual retry",
+  async ({ page, input, back, open }) => {
+    const release = Promise.withResolvers();
+    let attempt;
+    await page.route("**/api/group", async (route) => {
+      const data = route.request().postDataJSON();
+      if (data.op !== "send") return route.continue();
+      if (!attempt) {
+        attempt = data.mid;
+        await release.promise;
+        return route.abort();
+      }
+      assert.ok(data.mid === attempt);
+      return route.continue();
+    });
+    await input.fill("first");
+    await page.click("#chatSend");
+    await input.fill("second");
+    release.resolve();
+    await page.waitForSelector("#chatPrevious p");
+    await back();
+    await open(true);
+    assert.equal(await page.innerText("#chatPrevious p"), "first");
+    assert.equal(await input.inputValue(), "second");
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: width === 375 ? 667 : 800 });
+      for (const locale of ["ja", "en"]) {
+        await setLanguage(page, locale);
+        await assertNoOverflow(page, "previous message");
+      }
+    }
+    await page.locator("#chatPrevious button").first().click();
+    await page.waitForSelector("#chatLog .message");
+    assert.equal(await page.locator("#chatLog .message").count(), 1);
+    assert.equal(await input.inputValue(), "second");
+    assert.ok(await page.isHidden("#chatPrevious"));
+  },
+);
+
+chatTest(
+  "browser Back returns to the source list and stale reads cannot replace another chat",
+  async ({ page, input, back, open }) => {
+    await back();
+    await open(true);
+    await input.fill("saved");
+    await page.goBack();
+    await page.waitForSelector("#cloudIndex button.cloudRow");
+    await open(true);
+    assert.equal(await input.inputValue(), "saved");
+    await back();
+    await page.click('nav a[href="#history"]');
+    await page.click("#cloudHistory button.cloudRow:not(.groupRow)");
+    await input.waitFor();
+    await page.goBack();
+    await page.waitForSelector("#cloudHistory button.cloudRow");
+    await page.click('nav a[href="#watch"]');
+    const release = Promise.withResolvers(),
+      started = Promise.withResolvers();
+    await page.route("**/api/group", async (route) => {
+      if (route.request().postDataJSON().op !== "read") return route.continue();
+      const response = await route.fetch();
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.click("#cloudIndex .groupRow");
+    await started.promise;
+    await page.click(".backChat:visible");
+    await open(false);
+    await input.fill("unrelated");
+    release.resolve();
+    await delay(300);
+    assert.equal(await input.inputValue(), "unrelated");
+    assert.match(await page.innerText("#chatName"), /Alpha/);
+  },
+);
+
+chatTest(
+  "incoming messages stay unread while reviewing earlier text",
+  async ({ page, back, open, first, second }) => {
+    await back();
+    await open(false);
+    await runOneAgentTurn(first, "はじめに\n" + "長文です。".repeat(230));
+    const log = page.locator("#chatLog");
+    await log.locator(".message").waitFor();
+    await log.evaluate((el) => (el.scrollTop = 0));
+    assert.ok(
+      await log.evaluate((el) => el.scrollHeight > el.clientHeight * 2),
+    );
+    await runOneAgentTurn(second, "新しい返信");
+    await page.waitForSelector("#chatLog .message:has-text('新しい返信')");
+    assert.equal(await log.evaluate((el) => el.scrollTop), 0);
+    await page.waitForSelector("#chatLatest");
+    await back();
+    await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention", {
+      timeout: 4500,
+    });
+    await open(false);
+    await page.waitForSelector("#chatLog .message:has-text('新しい返信')");
+    await page.waitForFunction(() => {
+      const el = document.querySelector("#chatLog");
+      return el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+    });
+    await back();
+    await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention", {
+      state: "hidden",
+    });
+  },
+);
+
+chatTest(
+  "older history click during an in-flight group poll keeps the first visible row anchored",
+  async ({ page, input, back, open }) => {
+    for (let n = 0; n < 52; n++) {
+      await input.fill("entry " + n);
+      await input.press("Control+Enter");
+      await page.waitForSelector("#chatSend:enabled");
+    }
+    await back();
+    await open(true);
+    await page.waitForSelector("#chatOlder");
+    const log = page.locator("#chatLog");
+    assert.equal(await log.locator(".message").count(), 50);
+    await log.evaluate((el) => (el.scrollTop = 0));
+    const position = () =>
+      page
+        .getByText("entry 2", { exact: true })
+        .evaluate((el) => el.getBoundingClientRect().top);
+    const top = await position();
+    const release = Promise.withResolvers(),
+      started = Promise.withResolvers();
+    await page.route("**/api/group", async (route) => {
+      const data = route.request().postDataJSON();
+      if (data.op === "read" && data.after) {
+        started.resolve();
+        await release.promise;
+      }
+      await route.continue();
+    });
+    await started.promise;
+    await page.click("#chatOlder");
+    release.resolve();
+    await page.waitForSelector("#chatLog .message:has-text('entry 0')", {
+      timeout: 4000,
+    });
+    assert.equal(await log.locator(".message").count(), 52);
+    assert.ok(Math.abs((await position()) - top) < 2);
+  },
+);
+
+chatTest(
+  "logout with delayed rejection and fresh account",
+  async ({ page, input, open, back }) => {
+    const marker = "storage-proof-501";
+    await input.fill(marker);
+    await back();
+    await open(false);
+    await input.fill(marker);
+    const started = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    await page.route("**/api/dialog", async (route) => {
+      if (route.request().postDataJSON().op !== "send") return route.continue();
+      started.resolve();
+      await release.promise;
+      await route.abort();
+    });
+    await page.click("#chatSend");
+    await started.promise;
+    await input.fill(marker + "-new");
+    await back();
+    await page.click("#watchLogout");
+    await page.waitForSelector("#entry");
+    release.resolve();
+    await page.fill("#display", "別の参加者");
+    await page.click("#register");
+    await page.waitForSelector("#navigation");
+    assert.equal(await page.locator("#cloudIndex button.cloudRow").count(), 0);
+    await page.click("#watchCreateGroup");
+    await page.fill("#groupCreateName", "Team");
+    await page.click("#groupCreateSubmit");
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.ok(
+      await page.evaluate(
+        (str) =>
+          ![
+            document.body.textContent,
+            JSON.stringify(localStorage),
+            JSON.stringify(sessionStorage),
+            JSON.stringify(history.state),
+          ].some((s) => s.includes(str)),
+        marker,
+      ),
+    );
+  },
+);
+chatTest(
+  "a second tab cannot inherit a draft and hiding the original clears it",
+  async ({ page, input, back, open }) => {
+    await input.fill("memory check");
+    const tab = await page.context().newPage();
+    tab.setDefaultTimeout(9000);
+    await tab.goto(origin);
+    await tab.click("#cloudIndex .groupRow");
+    await tab.waitForSelector(
+      "#chatComposer textarea:visible,#chatKeyPanel:visible",
+    );
+    assert.ok(
+      await tab.evaluate(
+        () => !document.querySelector("#chatComposer textarea")?.value,
+      ),
+    );
+    await tab.close();
+    await page.bringToFront();
+    await input.fill("lock check");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    await back();
+    await open(true);
+    assert.equal(await input.inputValue(), "");
+  },
+);

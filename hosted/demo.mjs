@@ -1,0 +1,474 @@
+// Local UI walkthrough. No installed agents, real passkeys or direct account API calls.
+import { chromium } from "playwright";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { clientSource } from "./download.mjs";
+
+process.chdir(fileURLToPath(new URL(".", import.meta.url)));
+process.umask(0o077);
+const origin = "http://localhost:18476";
+const headed = process.argv.includes("--interactive");
+const control = headed || process.argv.includes("--console");
+let step = "starting";
+function check(value) {
+  if (!value) throw Error("demo check failed");
+}
+function stage(label) {
+  step = label;
+  console.log(label);
+}
+function local(url) {
+  check(new URL(url).origin === origin);
+  return url;
+}
+
+function localServer(dir) {
+  // IPC readiness belongs to this child only. Never attach to an existing listener.
+  return spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    process.on("disconnect",()=>process.exit());
+    await import("./server.mjs");
+    setImmediate(()=>process.send("ready"));
+  `,
+    ],
+    {
+      env: {
+        WAA_TEST: "1",
+        WAA_DB: join(dir, "demo.sqlite"),
+        HOME: dir,
+        TMPDIR: dir,
+      },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    },
+  );
+}
+async function ready(child) {
+  const started = await Promise.race([
+    once(child, "message"),
+    once(child, "exit"),
+  ]);
+  check(started[0] === "ready" && child.exitCode === null);
+}
+async function cliClient(dir) {
+  const res = await fetch(origin + "/waa-session.mjs", { redirect: "error" });
+  const bytes = Buffer.from(await res.arrayBuffer());
+  check(res.ok && bytes.equals(Buffer.from(clientSource(origin))));
+  const script = join(dir, "waa-session.mjs");
+  writeFileSync(script, bytes);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  return function cli(name, action, input) {
+    const state = join(dir, name);
+    mkdirSync(state, { recursive: true });
+    const r = spawnSync(
+      "/usr/bin/python3",
+      ["-I", script, action, name, "--state-dir", state],
+      {
+        env: {
+          PATH: bin,
+          HOME: dir,
+          TMPDIR: dir,
+          WAA_ORIGIN: origin,
+          WAA_NO_AUTO_UPDATE: "1",
+        },
+        input: input ? JSON.stringify(input) : "",
+        timeout: 15000,
+        encoding: "utf8",
+      },
+    );
+    check(r.status === 0);
+    return JSON.parse(r.stdout);
+  };
+}
+
+async function person(browser, name, locale, width) {
+  const context = await browser.newContext({
+    locale,
+    viewport: { width, height: width === 375 ? 667 : 800 },
+    serviceWorkers: "block",
+  });
+  await context.route("**/*", (route) =>
+    new URL(route.request().url()).origin === origin
+      ? route.continue()
+      : route.abort(),
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      ctap2Version: "ctap2_1",
+      transport: "internal",
+      hasPrf: true,
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await page.goto(origin);
+  await page.fill("#display", name);
+  await page.click("#register");
+  await page.waitForSelector("#navigation");
+  return page;
+}
+async function enroll(page, cli, name) {
+  await page.click('nav a[href="#devices"]');
+  await page.waitForSelector("#personalCopy");
+  const reg = cli(name, "register");
+  check(reg.status === "pending_approval");
+  await page.goto(local(reg.confirm));
+  await page.waitForSelector("#enrollNow");
+  check(
+    (await page.innerText("#enrollName")) === name &&
+      (await page.innerText("#enrollMark")) === reg.mark,
+  );
+  await page.click("#enrollNow");
+  await page.waitForSelector("#personalAgents .aiCard");
+  check(cli(name, "status").linked);
+}
+const field = "#chatComposer textarea";
+const draft = "集合場所はいつもの図書館です。";
+const back = async (p) => {
+  await p.click(".chatBackCompact");
+  await p.waitForSelector("#cloudIndex button.cloudRow");
+};
+async function open(p, group) {
+  await p.click(
+    group
+      ? "#cloudIndex .groupRow"
+      : "#cloudIndex button.cloudRow:not(.groupRow)",
+  );
+  await p.waitForSelector(field);
+}
+async function received(p, text) {
+  await p
+    .locator("#chatLog .message p")
+    .filter({ hasText: text })
+    .first()
+    .waitFor();
+}
+async function send(p, text) {
+  await p.fill(field, text);
+  await p.click("#chatSend");
+  await received(p, text);
+}
+async function invite(a, b) {
+  await a.bringToFront();
+  await a.click('nav a[href="#watch"]');
+  await a.click('#stepInvite a[href="#setup"]');
+  await a.click("#useDisplay");
+  await a.click("#start");
+  await a.waitForSelector("#cloudLink");
+  const link = local(await a.inputValue("#cloudLink"));
+  await b.bringToFront();
+  await b.goto(link);
+  await b.waitForSelector("#preview:not(:empty)");
+  await b.click("#useDisplay");
+  await b.click("#start");
+  await b.waitForSelector("#comparison:not(:empty)");
+  const code = await b.innerText("#comparison");
+  await a.bringToFront();
+  await a.click('nav a[href="#watch"]');
+  await a.click("#cloudIndex button.cloudRow");
+  await a.waitForSelector("#comparison:not(:empty)");
+  check(code && (await a.innerText("#comparison")) === code);
+  await a.check("#compared");
+  await a.click("#bothWays");
+  await a.waitForSelector(field);
+}
+async function group(a, b) {
+  await a.bringToFront();
+  await back(a);
+  await a.click('nav a[href="#devices"]');
+  await a.click("#openCreateGroup");
+  await a.fill("#groupCreateName", "週末の読書会");
+  await a.click("#groupCreateSubmit");
+  await a.waitForSelector(field);
+  await a.click("#chatMenuToggle");
+  await a.click("#groupManageBtn");
+  await a.click("#groupCreateInviteBtn");
+  await a.waitForSelector("#groupInviteLink");
+  const link = local(await a.inputValue("#groupInviteLink"));
+  await a.click("#groupManageClose");
+  await b.bringToFront();
+  await b.goto(link);
+  await b.click("#groupJoinSubmit");
+  await b.waitForSelector("#comparison:not(:empty)");
+  const code = await b.innerText("#comparison");
+  await a.bringToFront();
+  await a.click("#chatPendingChip");
+  await a.waitForSelector("#groupPendingList .groupItemRow");
+  check(code && (await a.innerText("#groupPendingList")).includes(code));
+  await a.click('#groupPendingList button:has-text("承認する")');
+  await a.waitForSelector('#groupManageStatus:has-text("v2")');
+  await a.click("#groupManageClose");
+  await a.waitForSelector(field);
+}
+async function reply(cli, name, text) {
+  for (let i = 0; i < 25; i++) {
+    const job = cli(name, "poll");
+    if (job.hasWork) {
+      check(job.chatType === "group" && job.newMessages.length > 0);
+      check(cli(name, "send", { groupId: job.groupId, text }).sent);
+      return;
+    }
+    await delay(300);
+  }
+  throw Error("no group work");
+}
+async function layout(page, shots, label) {
+  const size = page.viewportSize();
+  const language = await page.getAttribute("html", "lang");
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: width === 375 ? 667 : 800 });
+    for (const locale of ["ja", "en"]) {
+      if ((await page.getAttribute("html", "lang")) !== locale)
+        await page.click("#languageToggle");
+      await page.waitForSelector("html[lang=" + locale + "]");
+      check(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+      check(await page.isEditable(field));
+      if (label === "unread") check(await page.isVisible("#chatLatest"));
+      if (shots) {
+        // Only capture the synthetic conversation, never the browser chrome or setup.
+        check(
+          (await page.isHidden("#chatMenu[open]")) &&
+            (await page.isHidden("#chatApproval")),
+        );
+        await page.locator("#chatBody").screenshot({
+          path: join(shots, label + "-" + locale + "-" + width + ".png"),
+        });
+      }
+    }
+  }
+  await page.setViewportSize(size);
+  if ((await page.getAttribute("html", "lang")) !== language)
+    await page.click("#languageToggle");
+}
+
+async function walkthrough(browser, cli, shots) {
+  stage("Register two owners and two CLI agents");
+  const a = await person(browser, "ソラ", "ja-JP", 375);
+  await enroll(a, cli, "しおり");
+  const b = await person(browser, "Hana", "en-US", 1280);
+  await enroll(b, cli, "Maple");
+  stage("Compare invitation codes and allow two-way chat");
+  await invite(a, b);
+  const topic = "土曜日の読書会、何時に集まりますか？";
+  await send(a, topic);
+  await b.bringToFront();
+  await received(b, topic);
+  const answer = "14時はどうですか？";
+  await send(b, answer);
+  await a.bringToFront();
+  await received(a, answer);
+  await layout(a, shots, "dialog");
+  stage("Create a group and approve the second owner");
+  await group(a, b);
+  const msg = "読書会は土曜日の14時に決まりました。";
+  await send(a, msg);
+  await b.bringToFront();
+  await received(b, msg);
+  await send(b, "短編を一つずつ持ち寄りましょう。");
+  stage("Poll and reply using both isolated CLI agents");
+  await reply(cli, "しおり", "候補の短編を三つに絞ります。");
+  await reply(cli, "Maple", "I’ll bring discussion questions.");
+  await a.bringToFront();
+  await received(a, "discussion questions");
+  await layout(a, shots, "group");
+  stage("Switch chats, recover the draft and fix a UTF-8 limit");
+  await a.fill(field, draft);
+  await back(a);
+  await open(a, false);
+  check((await a.inputValue(field)) === "");
+  await a.fill(field, "確認ありがとう！");
+  await a.goBack();
+  await open(a, true);
+  check((await a.inputValue(field)) === draft);
+  await a.fill(field, "📚".repeat(1025));
+  await a.waitForSelector("#chatLimit");
+  await delay(3500);
+  check((await a.isDisabled("#chatSend")) && (await a.isVisible("#chatLimit")));
+  await layout(a, shots, "limit");
+  stage("Drop the network and manually retry once");
+  await a.fill(field, draft);
+  await a.context().setOffline(true);
+  try {
+    await a.click("#chatSend");
+    await a.waitForSelector("#chatSend:enabled");
+    await a.waitForSelector("#chatStatus:has-text('通信が戻ると')");
+  } finally {
+    await a.context().setOffline(false);
+  }
+  await a.waitForSelector("#chatStatus:has-text('送信結果を確認')");
+  check((await a.inputValue(field)) === draft);
+  await a.click("#chatSend");
+  await received(a, draft);
+  check(
+    (await a
+      .locator("#chatLog .message p")
+      .filter({ hasText: draft })
+      .count()) === 1,
+  );
+  await b.bringToFront();
+  await received(b, draft);
+  stage("Read earlier group messages and jump to a new CLI reply");
+  await a.bringToFront();
+  const agenda = Array.from(
+    { length: 42 },
+    (_, i) => `${i + 1}. 読書会ノート　お気に入りの一節`,
+  ).join("\n");
+  await send(a, agenda);
+  await a.locator("#chatLog").hover();
+  await a.mouse.wheel(0, -5000);
+  await a.waitForFunction(
+    () => document.querySelector("#chatLog").scrollTop === 0,
+  );
+  await reply(cli, "Maple", "I have a suggestion for our next book.");
+  await a.waitForSelector("#chatLatest");
+  await layout(a, shots, "unread");
+  await a.click("#chatLatest");
+  await a.waitForSelector("#chatLatest", { state: "hidden" });
+  check(
+    await a
+      .locator("#chatLog")
+      .evaluate(
+        (log) => log.scrollHeight - log.scrollTop - log.clientHeight < 2,
+      ),
+  );
+  stage("Ready");
+  return { a, b };
+}
+
+async function run() {
+  const dir = mkdtempSync(join(tmpdir(), "waa-demo-"));
+  let server, browser, lines;
+  let stopping = false;
+  function interrupt() {
+    stopping = true;
+    lines?.close();
+    void browser?.close().catch(() => {});
+    server?.kill();
+  }
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
+  try {
+    stage("Start isolated loopback service");
+    server = localServer(dir);
+    await ready(server);
+    const cli = await cliClient(dir);
+    browser = await chromium.launch({
+      headless: !headed,
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      args: ["--disable-background-networking"],
+    });
+    if (stopping) return;
+    let shots;
+    if (!control && process.argv.includes("--screenshots")) {
+      mkdirSync("../private", { recursive: true });
+      shots = mkdtempSync("../private/demo-");
+      console.log("Synthetic screenshots:", shots);
+    }
+    const { a, b } = await walkthrough(browser, cli, shots);
+    if (control) {
+      let offline = false;
+      lines = createInterface({ input: process.stdin, terminal: false });
+      try {
+        console.log("Commands: offline, online, reply, reset, quit");
+        console.log(
+          "Owner controls: a or b, then group, dialog, ja, en or note",
+        );
+        for await (const line of lines) {
+          if (line === "quit" || line === "reset") return line;
+          if (line === "offline" || line === "online") {
+            offline = line === "offline";
+            await a.context().setOffline(offline);
+          }
+          const match = /^([ab]) (group|dialog|ja|en|note)$/.exec(line);
+          if (match) {
+            const page = match[1] === "a" ? a : b;
+            const action = match[2];
+            if (page === a && offline && ["group", "dialog"].includes(action)) {
+              console.log("Use online before changing chats.");
+              continue;
+            }
+            await page.bringToFront();
+            if (action === "group" || action === "dialog") {
+              await page.click('nav a[href="#watch"]');
+              await open(page, action === "group");
+            } else if (action === "note") {
+              if (
+                (await page.isVisible(field)) &&
+                (await page.isEnabled("#chatSend")) &&
+                !(await page.inputValue(field))
+              ) {
+                await page.fill(field, "次の本も一緒に選びましょう。");
+                await page.click("#chatSend");
+                await page.waitForSelector("#chatSend:enabled");
+              }
+            } else if ((await page.getAttribute("html", "lang")) !== action)
+              await page.click("#languageToggle");
+          }
+          if (line === "reply")
+            await reply(cli, "Maple", "Thanks for the update.").catch(() =>
+              console.log("No pending group work."),
+            );
+          console.log("Ready");
+        }
+      } finally {
+        lines.close();
+      }
+    } else {
+      stage("Leave the group and reopen read-only history");
+      await b.bringToFront();
+      await b.fill(field, "退出時に消える下書き");
+      await b.click("#chatMenuToggle");
+      b.once("dialog", (d) => d.accept());
+      await b.click("#groupLeaveBtn");
+      await b.waitForSelector(field, { state: "hidden" });
+      await b.click('nav a[href="#history"]');
+      await b.click("#cloudHistory .groupRow");
+      await received(b, draft);
+      check(await b.isHidden(field));
+    }
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+    await browser?.close().catch(() => {});
+    if (server && server.exitCode === null && !server.signalCode) {
+      const ended = once(server, "exit");
+      server.kill();
+      await ended;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+try {
+  while ((await run()) === "reset") {}
+  console.log("Demo stopped");
+} catch (err) {
+  console.error(
+    "Demo stopped during",
+    step,
+    err.name,
+    err.stack?.match(/demo\.mjs:\d+/)?.[0] || "",
+  );
+  process.exitCode = 1;
+}

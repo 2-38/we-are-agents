@@ -3483,6 +3483,7 @@ body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
   flex: 1;
   min-height: 0;
 }
+#chat.chat-active #chatLatest,
 #chat.chat-active #chatOlder {
   flex: none;
   align-self: center;
@@ -3536,10 +3537,28 @@ body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
   flex: none;
   display: flex;
   align-items: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--gray-a-400);
   background: var(--bg-100);
+}
+#chatLimit,
+#chatPrevious {
+  flex: 0 0 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+#chatPrevious p {
+  max-height: 4.5em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0 0 4px;
+}
+#chatPrevious button {
+  font-size: 13px;
+  margin: 2px;
 }
 #chat.chat-active #chatComposer textarea {
   flex: 1;

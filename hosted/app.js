@@ -183,6 +183,7 @@ let scope,
   transfer,
   lockTimer;
 function lockHistory() {
+  cloud.discardDrafts();
   epoch++;
   transfer?.controller.abort();
   transfer = null;
@@ -5151,7 +5152,11 @@ function createChatView() {
   });
   function leaveView() {
     view?.direct?.close();
+    if (view?.draft && !view.draft.text && !view.draft.pending)
+      drafts.delete(draftKey(view.id, view.isGroup));
     view = null;
+    $("chatLatest").hidden = true;
+    $("chatOlder").disabled = false;
     syncChatLayout(false);
     clearShare();
     status();
@@ -5210,6 +5215,7 @@ function createChatView() {
   }
   function reset() {
     hasChats = false;
+    discardDrafts();
     leaveView();
     clearIndex();
     $("terminalMode").value = "cloud";
@@ -5480,6 +5486,11 @@ function createChatView() {
       badge.classList.add("attention");
   }
   function drawIndex({ threads, invites, groups = [] }) {
+    for (const t of threads)
+      if (t.closed) discardDraft(drafts.get(draftKey(t.id, false)));
+    for (const g of groups)
+      if (g.closed || g.memberStatus === "removed")
+        discardDraft(drafts.get(draftKey(g.id, true)));
     const open = threads.filter((t) => !t.closed);
     const pending = open.filter((t) => t.mode < 0 && !t.approved);
     const approved = open.filter((t) => t.approved);
@@ -5793,11 +5804,28 @@ function createChatView() {
       await showThread(result.id, result);
     } else showInvite({ ...result, pub }, secret);
   }
+  function enterChat(v) {
+    attachDraft(v);
+    // Never put chat IDs, invitation fragments or draft contents in history.
+    if (panel === "watch" || panel === "history" || panel === "devices") {
+      v.source = { panel, top: scrollY };
+      if (!history.state?.waaChat)
+        history.pushState({ waaChat: true }, "", "/");
+    }
+    navigate("chat");
+  }
+  addEventListener("popstate", (event) => {
+    if (!inView(view) || !view.source || event.state?.waaChat || location.hash)
+      return;
+    const { panel: source, top } = view.source;
+    navigate(source);
+    scrollTo(0, top);
+  });
   async function showThread(id, expected) {
     leaveView();
     hasChats = true;
     const v = (view = { login, id, expected, rows: [], after: 0 });
-    navigate("chat");
+    enterChat(v);
     scrollTo(0, 0);
     status(tr("会話を開いています…", "Opening chat…"));
     await refreshThread(v);
@@ -5892,6 +5920,7 @@ function createChatView() {
         id: v.id,
         ...(op === "allow" ? { peer: v.t.peer, write } : {}),
       });
+      if (op !== "allow") discardDraft(v.draft);
       if (!inView(v)) return;
       if (op === "forget" || op === "decline") {
         navigate("watch");
@@ -5931,111 +5960,229 @@ function createChatView() {
   $("chatPendingChip").onclick = () => {
     if (view?.isGroup && view.id) void groupManager.openManage(view.id);
   };
-  function sendFailed(v, error) {
-    const message =
-      error.name === "QuotaExceededError"
-        ? tr(
-            "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。",
-            "Couldn’t send because cloud storage is full. Your draft is still here.",
-          )
-        : error.name === "RateLimitError"
-          ? tr(
-              "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。",
-              "The service is busy. Your draft is still here. Try sending again in a moment.",
-            )
-          : tr(
-              "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
-              "We couldn’t confirm delivery. If the message hasn’t arrived, try sending the same text again.",
-            );
-    if (v.pending) v.pending.warning = message;
-    status(message);
+  // Only the current tab and login can reach drafts. Keep the packet with a
+  // failed attempt so a manual retry can reuse its message ID after navigation.
+  const drafts = new Map();
+  const draftKey = (id, group) => (group ? "group:" : "dialog:") + id;
+  function attachDraft(v) {
+    const key = draftKey(v.id, v.isGroup);
+    v.draft = drafts.get(key) || { text: "" };
+    drafts.set(key, v.draft);
+  }
+  function discardDraft(draft) {
+    if (!draft) return;
+    if (!draft.text && !draft.pending) return;
+    draft.text = "";
+    draft.pending = null;
+    if (view?.draft === draft) {
+      view.renderDraft?.();
+      status();
+    }
+  }
+  function discardDrafts() {
+    for (const draft of drafts.values()) discardDraft(draft);
+    drafts.clear();
+    if (view?.draft) drafts.set(draftKey(view.id, view.isGroup), view.draft);
+  }
+  function confirmSend(draft, attempt) {
+    if (!attempt || draft.pending !== attempt) return;
+    draft.pending = null;
+    if (attempt.restored && draft.text === attempt.text) draft.text = "";
+    if (view?.draft === draft) {
+      view.renderDraft?.();
+      status();
+    }
   }
   function readSucceeded(v) {
-    // A failed poll temporarily replaces the send warning. A successful read
-    // only confirms delivery if it contains the authenticated pending message.
-    if (!v.pending) status();
-    else if (v.readFailed)
-      status(v.input?.value === v.pending.text ? v.pending.warning : "");
+    const warning = v.draft.pending?.warning;
+    if (!warning || v.readFailed) status(warning);
     v.readFailed = false;
   }
+  function sendWarning(error) {
+    return error.name === "QuotaExceededError"
+      ? tr(
+          "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。",
+          "Couldn’t send because cloud storage is full. Your draft is still here.",
+        )
+      : error.name === "RateLimitError"
+        ? tr(
+            "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。",
+            "The service is busy. Your draft is still here. Try sending again in a moment.",
+          )
+        : tr(
+            "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
+            "We couldn’t confirm delivery. If the message hasn’t arrived, try sending the same text again.",
+          );
+  }
+  const messageBytes = (text) => new TextEncoder().encode(text).length;
+  const messageLimit = 4096;
+  async function sendDraft(v, retryPrevious = false) {
+    const d = v.draft;
+    const prior = d.pending;
+    if (
+      !inView(v) ||
+      !canPaint() ||
+      !v.renderDraft ||
+      !v.link ||
+      v.t.closed ||
+      (prior && !prior.warning) ||
+      (v.isGroup && (v.t.memberStatus !== "active" || v.t.needsRekey))
+    )
+      return;
+    const text = retryPrevious ? prior?.text : d.text;
+    if (!text?.trim() || messageBytes(text) > messageLimit) return;
+    const epoch = v.isGroup ? v.t.keyEpoch : undefined;
+    const attempt = {
+      text,
+      epoch,
+      packet:
+        prior?.text === text && prior.epoch === epoch
+          ? prior.packet
+          : undefined,
+    };
+    d.pending = attempt;
+    if (!retryPrevious) d.text = "";
+    v.renderDraft();
+    status();
+    try {
+      if (v.isGroup && !v.link.hasEpoch(epoch)) {
+        await refreshGroup(v);
+        if (d.pending !== attempt) return;
+        if (!inView(v) || !v.link?.hasEpoch(v.t.keyEpoch)) throw Error();
+        if (attempt.epoch !== v.t.keyEpoch) {
+          attempt.epoch = v.t.keyEpoch;
+          attempt.packet = undefined;
+        }
+      }
+      attempt.packet ??= await v.link.seal(text, attempt.epoch);
+      if (d.pending !== attempt) return;
+      const payload = { id: v.id, ...attempt.packet };
+      const result = v.isGroup
+        ? await api("group", { op: "send", ...payload })
+        : await request("send", payload);
+      if (d.pending !== attempt) return;
+      confirmSend(d, attempt);
+      if (inView(v) && result.seq > v.after) {
+        v.sent = result.seq;
+        if (v.isGroup) await refreshGroup(v);
+        else await refreshThread(v);
+      }
+    } catch (error) {
+      // The read loop may already have authenticated this message.
+      if (d.pending !== attempt) return;
+      attempt.warning = sendWarning(error);
+      if (!d.text) {
+        attempt.restored = true;
+        d.text = text;
+      }
+      if (view?.draft === d) {
+        view.renderDraft?.();
+        status(attempt.warning);
+      }
+    }
+  }
   function compose(v) {
-    const t = v.t;
-    if (!t || t.closed || !v.link || t.mode < 0 || (!t.host && !t.mode)) {
-      $("chatComposer").replaceChildren();
-      v.input = null;
+    const t = v.t,
+      d = v.draft,
+      container = $("chatComposer");
+    const writable =
+      t &&
+      !t.closed &&
+      (v.isGroup
+        ? t.memberStatus === "active"
+        : t.mode >= 0 && (t.host || t.mode));
+    if (!writable || !v.link || t.needsRekey) {
+      container.replaceChildren();
+      v.renderDraft = null;
+      if (!writable || v.keyIssue === "locked") discardDraft(d);
       return;
     }
-    if (v.input) return;
-    const input = (v.input = element($("chatComposer"), "textarea"));
-    const placeholder =
-      t.selfChat || t.origin === "agents"
-        ? tr("自分（オーナー）として話題を送る…", "Send a topic as owner...")
-        : tr("自分としてメッセージを入力…", "Message as yourself...");
-    uiAttribute(input, "placeholder", placeholder);
+    if (v.renderDraft) return;
+    const previous = document.createElement("div");
+    previous.id = "chatPrevious";
+    const preview = element(previous, "p");
+    button(previous, tr("前の文を再送", "Retry previous message"), () =>
+      sendDraft(v, true),
+    );
+    button(previous, tr("前の文を破棄", "Discard previous message"), () => {
+      d.pending = null;
+      status();
+      v.renderDraft();
+    });
+    const limit = element(container, "div");
+    limit.id = "chatLimit";
+    limit.setAttribute("role", "status");
+    const input = element(container, "textarea");
+    uiAttribute(
+      input,
+      "placeholder",
+      v.isGroup
+        ? tr(
+            "自分（オーナー）としてグループへ送る…",
+            "Send a message to the group as owner...",
+          )
+        : t.selfChat || t.origin === "agents"
+          ? tr("自分（オーナー）として話題を送る…", "Send a topic as owner...")
+          : tr("自分としてメッセージを入力…", "Message as yourself..."),
+    );
     uiAttribute(input, "aria-label", tr("メッセージ", "Message"));
+    input.setAttribute("aria-describedby", limit.id);
     input.rows = 1;
     input.autocomplete = "off";
-    input.maxLength = 4096;
-    const fitInput = () => {
+    const send = button(container, "", () => sendDraft(v));
+    send.className = "";
+    send.id = "chatSend";
+    v.renderDraft = () => {
+      if (input.value !== d.text) input.value = d.text;
       input.style.height = "auto";
       input.style.height =
         Math.min(120, Math.max(40, input.scrollHeight)) + "px";
-    };
-    input.addEventListener("input", fitInput);
-    const send = button($("chatComposer"), tr("送信", "Send"), async () => {
-      if (
-        !inView(v) ||
-        send.disabled ||
-        !v.link ||
-        v.t.closed ||
-        !input.value.trim()
-      )
-        return;
-      const text = input.value;
-      if (new TextEncoder().encode(text).length > 4096) {
-        status(
+      const bytes = messageBytes(d.text);
+      limit.hidden = bytes <= messageLimit;
+      if (!limit.hidden)
+        ui(
+          limit,
           tr(
-            "1件は4096バイトまでです。短く分けて送ってください。",
-            "Messages can be up to 4,096 bytes. Split this into shorter messages.",
+            "{0} / {1} バイト。短く分けてください。",
+            "{0} / {1} bytes. Split this into shorter messages.",
+            bytes,
+            messageLimit,
           ),
         );
-        return;
+      input.setAttribute("aria-invalid", String(!limit.hidden));
+      const separate = !!d.pending?.warning && !d.pending.restored;
+      if (separate) {
+        if (!previous.isConnected) container.prepend(previous);
+        if (preview.textContent !== d.pending.text)
+          preview.textContent = d.pending.text;
+      } else {
+        previous.remove();
+        preview.textContent = "";
       }
-      send.disabled = true;
-      input.readOnly = true;
-      let packet;
-      try {
-        packet =
-          v.pending?.text === text ? v.pending.packet : await v.link.seal(text);
-        if (!inView(v)) return;
-        v.pending = { text, packet };
-        const result = await request("send", { id: v.id, ...packet });
-        if (!inView(v)) return;
-        if (v.pending?.packet === packet) {
-          v.pending = null;
-          input.value = "";
-          input.style.height = "";
-        }
-        v.sent = result.seq;
-        status();
-        await refreshThread(v);
-      } catch (error) {
-        // A read may already have authenticated this packet despite a lost response.
-        if (inView(v) && (!packet || v.pending?.packet === packet))
-          sendFailed(v, error);
-      } finally {
-        input.readOnly = false;
-        send.disabled = false;
+      const sending = !!d.pending && !d.pending.warning;
+      if (send.getAttribute("aria-busy") !== String(sending)) {
+        send.setAttribute("aria-busy", String(sending));
+        ui(send, sending ? tr("送信中…", "Sending…") : tr("送信", "Send"));
       }
-    });
-    send.className = "";
-    send.id = "chatSend";
+      send.disabled = !limit.hidden || sending || separate;
+    };
+    input.oninput = () => {
+      d.text = input.value;
+      v.renderDraft();
+    };
     input.onkeydown = (e) => {
-      if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      if (
+        !e.isComposing &&
+        e.keyCode !== 229 &&
+        (e.ctrlKey || e.metaKey) &&
+        e.key === "Enter"
+      ) {
         e.preventDefault();
         send.click();
       }
     };
+    v.renderDraft();
+    if (d.pending?.warning) status(d.pending.warning);
   }
 
   // Direct mode is optional and independent of the text composer. In particular
@@ -6362,6 +6509,7 @@ function createChatView() {
       const log = $("chatLog");
       if (v.dirty || !log.childElementCount) {
         const scroll = log.scrollHeight,
+          offset = log.getBoundingClientRect().top,
           top = log.scrollTop;
         const near = scroll - top - log.clientHeight < 64;
         log.replaceChildren();
@@ -6380,7 +6528,13 @@ function createChatView() {
                   ),
           ).className = "hint";
         $("chatOlder").hidden = !v.older;
-        if (older) log.scrollTop = log.scrollHeight - scroll + top;
+        if (older)
+          log.scrollTop =
+            log.scrollHeight -
+            scroll +
+            top +
+            log.getBoundingClientRect().top -
+            offset;
         else log.scrollTop = near || v.sent ? log.scrollHeight : top;
         v.dirty = false;
         v.sent = 0;
@@ -6601,10 +6755,13 @@ function createChatView() {
           continue;
         }
         if (!active()) return;
-        if (m.mid === v.pending?.packet.mid) {
-          v.pending = null;
-          if (v.input?.value === text) v.input.value = "";
-        }
+        const pending = v.draft.pending;
+        if (
+          pending?.packet &&
+          m.mid === pending.packet.mid &&
+          text === pending.text
+        )
+          confirmSend(v.draft, pending);
         rows.push({
           seq: m.seq,
           at: m.sent,
@@ -6629,22 +6786,14 @@ function createChatView() {
       paint(v, older);
       // An outgoing-only page and reopening an already-read chat need no receipt.
       // If delivery failed, the next read still carries our previous cursor.
-      if (!older && rows.some((m) => (!m.sent || t.selfChat) && !m.unverified))
-        v.ackDue = v.after;
       if (
         !older &&
-        v.ackDue > (t.seen ?? 0) &&
-        !v.marking &&
-        !v.rows.some((m) => m.unverified) &&
-        active()
-      ) {
-        v.marking = true;
-        void request("mark", { id: t.id, seq: v.ackDue })
-          .catch(() => {})
-          .finally(() => {
-            v.marking = false;
-          });
-      }
+        rows.some(
+          (m) => (t.selfChat ? m.via === "cli" : !m.sent) && !m.unverified,
+        )
+      )
+        v.ackDue = v.after;
+      if (!older) updateReceipt(v);
       if (page.after && t.more) setTimeout(() => refreshThread(v), 0);
     } catch (e) {
       if (!active()) return;
@@ -6669,14 +6818,14 @@ function createChatView() {
         v.direct?.close();
       }
     } finally {
-      if (v.serial === serial) v.busy = false;
+      finishRead(v, serial);
     }
   }
   async function showGroup(id) {
     leaveView();
     hasChats = true;
     const v = (view = { login, id, isGroup: true, rows: [], after: 0 });
-    navigate("chat");
+    enterChat(v);
     scrollTo(0, 0);
     status(tr("グループ会話を開いています…", "Opening group chat…"));
     await refreshGroup(v);
@@ -6707,6 +6856,7 @@ function createChatView() {
         id: v.id,
         ...(op === "decline" ? { memberId: v.t?.memberId } : {}),
       });
+      discardDraft(v.draft);
       if (!inView(v)) return;
       personal.invalidate();
       if (op === "forget" || op === "decline") {
@@ -6720,102 +6870,6 @@ function createChatView() {
     } finally {
       v.saving = false;
     }
-  }
-  function composeGroup(v) {
-    const g = v.t;
-    if (
-      !g ||
-      g.closed ||
-      g.memberStatus !== "active" ||
-      g.needsRekey ||
-      !v.link
-    ) {
-      $("chatComposer").replaceChildren();
-      v.input = null;
-      return;
-    }
-    if (v.input) return;
-    const input = (v.input = element($("chatComposer"), "textarea"));
-    uiAttribute(
-      input,
-      "placeholder",
-      tr(
-        "自分（オーナー）としてグループへ送る…",
-        "Send a message to the group as owner...",
-      ),
-    );
-    uiAttribute(input, "aria-label", tr("メッセージ", "Message"));
-    input.rows = 1;
-    input.autocomplete = "off";
-    input.maxLength = 4096;
-    const fitInput = () => {
-      input.style.height = "auto";
-      input.style.height =
-        Math.min(120, Math.max(40, input.scrollHeight)) + "px";
-    };
-    input.addEventListener("input", fitInput);
-    const send = button($("chatComposer"), tr("送信", "Send"), async () => {
-      if (
-        !inView(v) ||
-        send.disabled ||
-        !v.link ||
-        v.t.closed ||
-        v.t.memberStatus !== "active" ||
-        !input.value.trim()
-      )
-        return;
-      const text = input.value;
-      if (new TextEncoder().encode(text).length > 4096) {
-        status(
-          tr(
-            "1件は4096バイトまでです。短く分けて送ってください。",
-            "Messages can be up to 4,096 bytes. Split this into shorter messages.",
-          ),
-        );
-        return;
-      }
-      send.disabled = true;
-      input.readOnly = true;
-      let packet;
-      try {
-        const epoch = v.t.keyEpoch;
-        if (!v.link.hasEpoch(epoch)) {
-          await refreshGroup(v);
-          if (!inView(v) || !v.link?.hasEpoch(v.t.keyEpoch)) throw Error();
-        }
-        packet =
-          v.pending?.text === text && v.pending?.epoch === v.t.keyEpoch
-            ? v.pending.packet
-            : await v.link.seal(text, v.t.keyEpoch);
-        if (!inView(v)) return;
-        v.pending = { text, epoch: v.t.keyEpoch, packet };
-        const result = await api("group", { op: "send", id: v.id, ...packet });
-        if (!inView(v)) return;
-        if (v.pending?.packet === packet) {
-          v.pending = null;
-          input.value = "";
-          input.style.height = "";
-        }
-        v.sent = result.seq;
-        status();
-        await refreshGroup(v);
-      } catch (error) {
-        // A read may already have authenticated this packet despite a lost response.
-        if (inView(v) && (!packet || v.pending?.packet === packet))
-          sendFailed(v, error);
-      } finally {
-        input.readOnly = false;
-        send.disabled = false;
-      }
-    });
-    send.className = "";
-    send.id = "chatSend";
-    input.onkeydown = (e) => {
-      if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        send.click();
-      }
-    };
   }
   function paintGroup(v, older) {
     if (!inView(v) || !canPaint()) return;
@@ -6961,11 +7015,12 @@ function createChatView() {
       );
       ui($("declineChat"), tr("申請を取り消す", "Withdraw request"));
     }
-    composeGroup(v);
+    compose(v);
     if (!waiting && v.link) {
       const log = $("chatLog");
       if (v.dirty || !log.childElementCount) {
         const scroll = log.scrollHeight,
+          offset = log.getBoundingClientRect().top,
           top = log.scrollTop;
         const near = scroll - top - log.clientHeight < 64;
         log.replaceChildren();
@@ -6982,7 +7037,13 @@ function createChatView() {
                 ),
           ).className = "hint";
         $("chatOlder").hidden = !v.older;
-        if (older) log.scrollTop = log.scrollHeight - scroll + top;
+        if (older)
+          log.scrollTop =
+            log.scrollHeight -
+            scroll +
+            top +
+            log.getBoundingClientRect().top -
+            offset;
         else log.scrollTop = near || v.sent ? log.scrollHeight : top;
         v.dirty = false;
         v.sent = 0;
@@ -7085,10 +7146,13 @@ function createChatView() {
           continue;
         }
         if (!active()) return;
-        if (m.mid === v.pending?.packet.mid) {
-          v.pending = null;
-          if (v.input?.value === text) v.input.value = "";
-        }
+        const pending = v.draft.pending;
+        if (
+          pending?.packet &&
+          m.mid === pending.packet.mid &&
+          text === pending.text
+        )
+          confirmSend(v.draft, pending);
         rows.push({
           group: true,
           seq: m.seq,
@@ -7118,20 +7182,7 @@ function createChatView() {
         )
       )
         v.ackDue = v.after;
-      if (
-        !older &&
-        v.ackDue > (g.seen ?? 0) &&
-        !v.marking &&
-        !v.rows.some((m) => m.unverified) &&
-        active()
-      ) {
-        v.marking = true;
-        void api("group", { op: "mark", id: g.id, seq: v.ackDue })
-          .catch(() => {})
-          .finally(() => {
-            v.marking = false;
-          });
-      }
+      if (!older) updateReceipt(v);
       if (page.after && g.more) setTimeout(() => refreshGroup(v), 0);
     } catch (e) {
       if (!active()) return;
@@ -7155,15 +7206,58 @@ function createChatView() {
         $("chatLog").replaceChildren();
       }
     } finally {
-      if (v.serial === serial) v.busy = false;
+      finishRead(v, serial);
     }
   }
-  $("chatOlder").onclick = () => {
-    if (view?.id) {
-      if (view.isGroup) void refreshGroup(view, true);
-      else void refreshThread(view, true);
-    }
+  function atLatest() {
+    const log = $("chatLog");
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 2;
+  }
+  function updateReceipt(v) {
+    if (!inView(v) || !canPaint() || !$("chatLog").clientHeight) return;
+    const unread = v.ackDue > Math.max(v.t?.seen ?? 0, v.marked ?? 0);
+    const latest = atLatest();
+    $("chatLatest").hidden = !unread || latest;
+    if (!unread || !latest || v.marking || v.rows.some((m) => m.unverified))
+      return;
+    const seq = v.ackDue;
+    v.marking = true;
+    void api(v.isGroup ? "group" : "dialog", { op: "mark", id: v.id, seq })
+      .then(() => {
+        v.marked = seq;
+      })
+      .catch(() => {})
+      .finally(() => {
+        v.marking = false;
+      });
+  }
+  $("chatLog").onscroll = () => updateReceipt(view);
+  $("chatLatest").onclick = () => {
+    const log = $("chatLog");
+    log.scrollTop = log.scrollHeight;
+    updateReceipt(view);
   };
+  function loadOlder(v) {
+    if (!inView(v) || !v.older || !canPaint() || v.preparing) return;
+    $("chatOlder").disabled = true;
+    if (v.busy) {
+      v.loadOlder = true;
+      return;
+    }
+    if (v.isGroup) void refreshGroup(v, true);
+    else void refreshThread(v, true);
+  }
+  function finishRead(v, serial) {
+    if (v.serial !== serial) return;
+    v.busy = false;
+    if (!inView(v)) return;
+    $("chatOlder").disabled = false;
+    if (v.loadOlder) {
+      v.loadOlder = false;
+      loadOlder(v);
+    }
+  }
+  $("chatOlder").onclick = () => loadOlder(view);
   setInterval(() => {
     if (!canPaint()) return;
     if (view?.id) {
@@ -7180,6 +7274,7 @@ function createChatView() {
     panel: move,
     conceal,
     resume,
+    discardDrafts,
     hasView: () => !!view,
     open: showThread,
     openGroup: showGroup,
