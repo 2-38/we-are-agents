@@ -1140,4 +1140,63 @@ test("Group review follows incoming and withdrawn requests without losing an ope
   await confirmTarget(owner, decline, true);
   await row.waitFor({ state: "hidden" });
   await guest.waitForSelector("#chatStatus:has-text('有効な招待')");
+  await guest.goto(link);
+  await guest.waitForSelector("#groupJoinDialog[open]");
+});
+
+test("Group exit explains re-entry limits before leaving and in history", async (t) => {
+  const { owner, account } = await ownerWithInvites(t);
+  const link = await issueInvite(owner);
+  await owner.click("#groupManageClose");
+  const guest = await account("Ren");
+  await guest.goto(link);
+  await guest.click("#groupJoinSubmit");
+  await owner.click("#chatPendingChip");
+  await owner.click("#groupPendingList button:not(.quiet)");
+  await owner.waitForSelector("#groupManageStatus:has-text('v2')");
+  await owner.click("#groupManageClose");
+  await guest.click("#chatMenuToggle");
+  guest.removeAllListeners("dialog");
+  const leave = guest.locator("#groupLeaveBtn");
+  const question = await confirmTarget(guest, leave, false);
+  assert.ok(
+    question.includes("再参加できません") &&
+      question.includes("新しいグループ"),
+  );
+  await guest.click("#chatMenuToggle");
+  await confirmTarget(guest, leave, true);
+  await guest.waitForSelector("#chatState:has-text('退出済み')");
+  await guest.click('nav a[href="#history"]');
+  await guest.click("#cloudHistory .groupRow");
+  await guest.waitForSelector("#chatStatus:has-text('再参加できません')");
+  assert.ok(await guest.isHidden("#chatComposer textarea"));
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  const fresh = await issueInvite(owner);
+  await guest.goto(fresh);
+  await guest.waitForSelector("#notice:has-text('退出')");
+  assert.ok(await guest.isHidden("#groupJoinDialog"));
+});
+
+test("Group invite preview can retry after reconnect without resubmitting", async (t) => {
+  const { owner, account } = await ownerWithInvites(t);
+  const guest = await account("Ren");
+  const link = await issueInvite(owner);
+  await guest.context().setOffline(true);
+  try {
+    await guest.goto(link);
+    await guest.waitForSelector("#notice:not(:empty)");
+    assert.ok(await guest.isVisible("#notice button"));
+  } finally {
+    await guest.context().setOffline(false);
+  }
+  await guest.click("#notice button");
+  await guest.waitForSelector("#groupJoinDialog[open]");
+  assert.ok(await guest.isHidden("#notice"));
+  await guest.click("#groupJoinSubmit");
+  await guest.waitForSelector("#chatApproval:not([hidden])");
+  await guest.goto(link);
+  await delay(500);
+  assert.ok(await guest.isHidden("#notice"));
+  assert.ok(await guest.isVisible("#chatApproval"));
 });

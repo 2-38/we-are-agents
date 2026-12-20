@@ -2853,8 +2853,8 @@ if (joining || pendingGroupInvite)
     $("intro"),
     pendingGroupInvite
       ? tr(
-          "グループ会話の招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
-          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite before you request to join.",
+          "グループ会話の招待が届いています。このタブで登録またはログインしてから参加を申請できます。再読み込みした場合は元の招待を開き直してください。",
+          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite. If you reload, reopen the original invite.",
         )
       : tr(
           "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
@@ -3846,8 +3846,8 @@ addEventListener("hashchange", () => {
       ui(
         $("intro"),
         tr(
-          "グループ会話の招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
-          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite before you request to join.",
+          "グループ会話の招待が届いています。このタブで登録またはログインしてから参加を申請できます。再読み込みした場合は元の招待を開き直してください。",
+          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite. If you reload, reopen the original invite.",
         ),
       );
     }
@@ -5453,7 +5453,8 @@ function createChatView() {
     if (g.closed) return tr("終了", "Ended");
     if (g.memberStatus === "pending")
       return tr("承認待ち", "Awaiting approval");
-    if (g.memberStatus === "removed") return tr("退出済み", "Left");
+    if (g.memberStatus === "removed")
+      return tr("退出済み · 再参加不可", "Left · Cannot rejoin");
     if (g.pendingCount > 0)
       return tr("参加申請 {0}", "{0} request", g.pendingCount);
     if (g.unread) return tr("未読", "Unread");
@@ -6840,8 +6841,9 @@ function createChatView() {
         "End this group chat? Everyone will only be able to read history, and all participating AIs will stop.",
       ),
       leave: tr(
-        "このグループから退出しますか？　参加させている自分の AI も外れ、残りのメンバーが鍵を更新します。",
-        "Leave this group? Your participating AIs will also be removed, and remaining members will rotate the group key.",
+        "「{0}」から退出しますか？ このアカウントは新しい招待でも再参加できません。再び話すには新しいグループが必要です。自分の AI も外れ、残ったメンバーが鍵を更新します。",
+        "Leave “{0}”? This account cannot rejoin, even with a new invite. Start a new group to talk again. Your AIs will leave too, and remaining members will rotate the key.",
+        v.t.displayName,
       ),
       forget: tr(
         "自分の履歴からこのグループを削除しますか？　元に戻せません。",
@@ -7177,6 +7179,13 @@ function createChatView() {
         v.after = rows.at(-1).seq;
       }
       readSucceeded(v);
+      if (g.memberStatus === "removed")
+        status(
+          tr(
+            "退出後は新しい招待でも再参加できません。もう一度話すには新しいグループを作ってください。",
+            "You can’t rejoin after leaving, even with a new invite. Create a new group to talk again.",
+          ),
+        );
       paintGroup(v, older);
       if (
         !older &&
@@ -7289,6 +7298,11 @@ function createChatView() {
     hasView: () => !!view,
     open: showThread,
     openGroup: showGroup,
+    reviewingInvite: (id) =>
+      view?.isGroup &&
+      !view.readFailed &&
+      view.t?.memberStatus === "pending" &&
+      view.t.inviteId === id,
     refreshActiveGroup() {
       if (view?.isGroup && view.id) void refreshGroup(view);
     },
@@ -7451,19 +7465,28 @@ function createGroupManager() {
     );
   }
 
+  let previewSerial = 0;
   async function openJoin(frag) {
     if (!login || joinBusy || !groupInviteFormat.test(frag)) return;
     const [, inviteId, secret, hostPub] = frag.split(".");
+    const serial = ++previewSerial;
+    const started = generation;
+    const current = () =>
+      serial === previewSerial && started === generation && !!login;
+    joinState = null;
+    ui($("notice"), "");
     ui($("groupJoinStatus"), "");
     $("groupJoinSubmit").disabled = true;
     try {
       const ticket = await ticketHash(secret);
+      if (!current()) return;
       const preview = await api("group", {
         op: "previewInvite",
         inviteId,
         ticket,
         hostPub,
       });
+      if (!current()) return;
       joinState = { inviteId, ticket, hostPub, preview };
       ui(
         $("groupJoinSummary"),
@@ -7489,17 +7512,37 @@ function createGroupManager() {
       updateJoinButtonLabel();
       $("groupJoinSubmit").disabled = false;
       if (!joinDlg.open) joinDlg.showModal();
-    } catch {
+    } catch (error) {
+      // A declined request can still be on screen. Always check the link first.
+      if (!current() || cloud.reviewingInvite(inviteId)) return;
+      if (
+        ["TypeError", "TimeoutError", "RateLimitError"].includes(error.name)
+      ) {
+        ui(
+          $("notice"),
+          tr(
+            "招待を確認できません。通信が戻ったらもう一度お試しください。",
+            "Couldn’t check the invite. Try again when you’re back online.",
+          ),
+        );
+        button($("notice"), tr("招待を再確認", "Retry preview"), () => {
+          if (current()) return openJoin(frag);
+        });
+        return;
+      }
       ui(
         $("notice"),
         tr(
-          "このグループ招待は使えません。期限切れか、すでに参加済みです。",
-          "This group invite is unavailable, expired, or you’re already a member.",
+          "申請中・参加中なら会話一覧を確認してください。退出後は再参加できません。初めて参加する場合は作成者に新しい招待を依頼してください。",
+          "Check Chats for an existing request or membership. You can’t rejoin after leaving. If you’re new to this group, ask the creator for a new invite.",
         ),
       );
     }
   }
 
+  joinDlg.onclose = () => {
+    if (!joinDlg.open) joinState = null;
+  };
   $("groupJoinCancel").onclick = () => {
     if (!joinBusy && joinDlg.open) joinDlg.close();
   };
@@ -7563,8 +7606,8 @@ function createGroupManager() {
               "Confirmation cancelled. You can try again.",
             )
           : tr(
-              "参加を申請できませんでした。招待の期限を確認してください。",
-              "Couldn’t submit the join request. Check if the invite is still valid.",
+              "申請を確認できません。通信が戻ったら会話一覧を確認し、申請がなければもう一度お試しください。",
+              "Couldn’t confirm your request. Check Chats when you’re back online and try again if the request isn’t there.",
             ),
       );
     } finally {
@@ -8220,6 +8263,7 @@ function createGroupManager() {
     if (manageBusy) e.preventDefault();
   };
   function reset() {
+    previewSerial++;
     if (manageDlg.open) manageDlg.close();
     if (joinDlg.open) joinDlg.close();
     if (createDlg.open) createDlg.close();
