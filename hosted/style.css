@@ -6228,3 +6228,144 @@ body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
 #groupManageBody {
   min-height: 0;
 }
+#chatRecovery {
+  display: inline-block;
+  padding: 12px 0;
+}
+#chatLog:focus-visible,
+#approvalSummary:focus-visible,
+#groupPendingSection:focus-visible {
+  outline-offset: -2px;
+}
+#groupManageDialog,
+#groupJoinDialog,
+#groupCreateDialog {
+  background: var(--kan-surface);
+  color: var(--kan-ink);
+  border: 1px solid var(--kan-line-strong);
+  border-radius: 12px;
+  box-shadow: var(--kan-shadow-dialog);
+  overflow-wrap: anywhere;
+}
+#groupManageDialog .dialog-actions,
+#groupCreateDialog .dialog-actions,
+#groupJoinDialog .dialog-actions {
+  flex-wrap: wrap;
+}
+#groupManageBody,
+#approvalSummary {
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+}
+#stepUp button,
+#groupManageDialog button,
+#groupCreateDialog button,
+#groupJoinDialog button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  max-width: 100%;
+}
+#groupManageStatus:empty {
+  display: none;
+}
+#groupManageStatus {
+  max-height: 20dvh;
+  overflow-y: auto;
+}
+#chatMenuToggle,
+#chat.chat-active .chatBackCompact {
+  min-width: 40px;
+  min-height: 40px;
+}
+@media (max-height: 480px) {
+  #stepUp,
+  #groupManageDialog,
+  #groupCreateDialog,
+  #groupJoinDialog {
+    max-height: calc(100dvh - 12px);
+    padding: 10px;
+  }
+  #stepUp[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(76px, 1fr) auto auto;
+    gap: 4px 8px;
+  }
+  #stepUpTitle,
+  #approvalSummary,
+  #stepIssue {
+    grid-column: 1 / -1;
+  }
+  #stepUp button {
+    grid-row: 4;
+    padding: 6px;
+  }
+  #stepUpTitle,
+  #groupManageDialog .boundaryHead h2 {
+    font-size: 17px;
+    line-height: 1.3;
+    margin: 0;
+  }
+  #groupManageDialog .boundaryHead,
+  #groupManageDialog .dialog-actions,
+  #groupManageSubtitle,
+  #groupManageStatus,
+  #stepIssue {
+    margin: 0;
+  }
+  #groupManageBody {
+    margin: 6px 0;
+    min-height: 76px;
+  }
+  #groupCreateForm .dialog-actions,
+  #groupJoinForm .dialog-actions {
+    margin-top: 8px;
+  }
+  #chat.chat-active #chatComposer textarea {
+    max-height: max(44px, 24dvh);
+  }
+  #chat.chat-active #chatComposer {
+    max-height: 48dvh;
+    overflow-y: auto;
+    padding-block: 4px;
+  }
+  .chatMenuPanel {
+    max-height: min(60dvh, calc(100dvh - 100px));
+  }
+}
+/* Let the logo yield space to the language and sign-out controls. */
+header.app .brand .logo {
+  flex-shrink: 1;
+  min-width: 0;
+}
+body.in-chat > header.app .bar,
+body.in-chat > header.app #languageToggle {
+  height: auto;
+}
+body.in-chat > header.app .bar {
+  min-height: 34px;
+}
+#chat.chat-active .chatHeadRow {
+  flex-wrap: wrap;
+}
+#chat.chat-active #chatName {
+  flex: 1 1 4em;
+}
+#chat.chat-active #chatState {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#chat.chat-active #chatLog time {
+  white-space: nowrap;
+}
+@media (min-height: 481px) {
+  #groupManageBody,
+  #approvalSummary {
+    min-height: min(8rem, 28dvh);
+  }
+}
+#passkeyStatus:empty {
+  display: none;
+}

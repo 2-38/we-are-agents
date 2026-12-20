@@ -219,10 +219,14 @@ async function summaryFor(box, approval, remote = false) {
   };
   const { title, fields } = approval.summary;
   if (!Object.hasOwn(labels, title)) throw Error();
-  element(box, "strong", labels[title]);
+  const identity = element(box, "div");
+  identity.id = remote
+    ? "queuedTarget" + box.parentNode.childElementCount
+    : "approvalTarget";
+  element(identity, "strong", labels[title]);
   const targets = await approvalTarget(approval.summary);
   for (const value of targets)
-    element(box, "p", value).className = "approvalContext";
+    element(identity, "p", value).className = "approvalContext";
   element(
     box,
     "p",
@@ -538,7 +542,7 @@ $("pendingApprovals").onclick = run(async () => {
               ),
             );
         }
-      });
+      }).setAttribute("aria-describedby", box.firstElementChild.id);
   }
 });
 const supportsPush =
@@ -2375,6 +2379,15 @@ for (const mode of ["register", "login"])
         options.challenge !== $("rootMandate").dataset.challenge
       )
         throw Error();
+      const progress = $("passkeyStatus");
+      $(mode).after(progress);
+      ui(
+        progress,
+        tr(
+          "パスキーの確認待ちです。ブラウザーの案内に従ってください。やり直すには確認画面でキャンセルしてください。",
+          "Waiting for your passkey. Follow the browser prompt or cancel it to try again.",
+        ),
+      );
       const { response, prf } =
         mode === "login"
           ? await runPasskeyGet(options)
@@ -2415,7 +2428,15 @@ for (const mode of ["register", "login"])
         ),
       );
     } finally {
+      $("passkeyStatus").textContent = "";
       $("register").disabled = $("login").disabled = false;
+      if (
+        !login &&
+        ref === enrollment &&
+        document.activeElement === document.body &&
+        !$("entry").hidden
+      )
+        $(mode).focus();
       if (ref)
         $("reconnectChoice").disabled = $("enrollCancel").disabled = false;
     }
@@ -3625,14 +3646,18 @@ function drawStart() {
         : "",
   );
 }
-function drawMessages(feed, items, limit) {
+function avatar(line, text) {
+  const el = element(line, "span", text);
+  el.className = "avatar";
+  el.setAttribute("aria-hidden", "true");
+}
+function drawMessages(feed, items, limit, date) {
   if (items.length > limit)
     button(feed, tr("前の発言を表示", "Show earlier messages"), () => {
       watchPage.limit += 60;
       drawWatch();
       feed.scrollTop = 0;
     });
-  let date;
   for (const m of items.slice(-limit)) {
     const day = new Date(m.at).toDateString();
     if (day !== date) {
@@ -3683,7 +3708,7 @@ function drawMessages(feed, items, limit) {
               Array.from(author.ja)[0] || "?",
               Array.from(author.en)[0] || "?",
             );
-      element(line, "span", avatarChar).className = "avatar";
+      avatar(line, avatarChar);
       element(line, "strong", author);
       element(
         line,
@@ -3716,7 +3741,7 @@ function drawMessages(feed, items, limit) {
       typeof author === "string"
         ? Array.from(author)[0] || "?"
         : tr(Array.from(author.ja)[0] || "?", Array.from(author.en)[0] || "?");
-    element(line, "span", avatarChar).className = "avatar";
+    avatar(line, avatarChar);
     element(
       line,
       "strong",
@@ -5631,8 +5656,59 @@ function createChatView() {
     priorIndex,
     receiving,
     refreshing = false;
-  function status(message = "") {
-    ui($("chatStatus"), message);
+  function status(message = "", recover = false) {
+    $("chatRecovery").hidden = !recover;
+    announce($("chatStatus"), message);
+  }
+  function announce(node, message) {
+    if (node.textContent !== String(message)) ui(node, message);
+  }
+  // Preserve earlier nodes in the live region. Appending a new message
+  // must not announce the entire conversation again.
+  function updateLog(v, older, emptyText) {
+    const log = $("chatLog");
+    if (!v.dirty && log.childElementCount) return;
+    const scroll = log.scrollHeight,
+      offset = log.getBoundingClientRect().top,
+      top = log.scrollTop;
+    const near = scroll - top - log.clientHeight < 64;
+    const count = v.displayed || 0;
+    if (!v.rows.length) {
+      let hint = log.querySelector(":scope > .hint");
+      if (!hint) {
+        log.replaceChildren();
+        hint = element(log, "p");
+        hint.className = "hint";
+      }
+      announce(hint, emptyText);
+    } else if (
+      !older &&
+      log.childElementCount &&
+      count &&
+      v.rows.length >= count
+    ) {
+      drawMessages(
+        log,
+        v.rows.slice(count),
+        v.rows.length + 1,
+        new Date(v.rows[count - 1].at).toDateString(),
+      );
+    } else {
+      log.replaceChildren();
+      drawMessages(log, v.rows, v.rows.length + 1);
+    }
+    v.displayed = v.rows.length;
+    $("chatOlder").hidden = !v.older;
+    if (older)
+      log.scrollTop =
+        log.scrollHeight -
+        scroll +
+        top +
+        log.getBoundingClientRect().top -
+        offset;
+    else log.scrollTop = near || v.sent ? log.scrollHeight : top;
+    v.dirty = false;
+    v.sent = 0;
   }
   function clearShare() {
     sharing.clear();
@@ -5648,8 +5724,19 @@ function createChatView() {
     const menu = $("chatMenu");
     if (menu?.open && !e.target.closest("#chatMenu")) menu.open = false;
   });
+  $("chatMenu").addEventListener("focusout", (e) => {
+    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget))
+      e.currentTarget.open = false;
+  });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && $("chatMenu")?.open) $("chatMenu").open = false;
+    if (
+      e.key === "Escape" &&
+      $("chatMenu")?.open &&
+      !document.querySelector("dialog[open]")
+    ) {
+      $("chatMenu").open = false;
+      $("chatMenuToggle").focus();
+    }
   });
   function leaveView() {
     view?.direct?.close();
@@ -6459,10 +6546,16 @@ function createChatView() {
   });
   $("groupManageBtn").onclick = () => {
     $("chatMenu").open = false;
+    // The action inside the collapsed menu cannot receive focus on close.
+    $("chatMenuToggle").focus();
     if (view?.isGroup && view.id) void groupManager.openManage(view.id);
   };
   $("chatPendingChip").onclick = () => {
-    if (view?.isGroup && view.id) void groupManager.openManage(view.id);
+    // This shortcut disappears when the final request has been handled.
+    if (view?.isGroup && view.id) {
+      $("chatMenuToggle").focus();
+      void groupManager.openManage(view.id);
+    }
   };
   // Only the current tab and login can reach drafts. Keep the packet with a
   // failed attempt so a manual retry can reuse its message ID after navigation.
@@ -6829,7 +6922,10 @@ function createChatView() {
         : "",
     );
     ui($("chatSource"), sourceText);
-    ui($("chatMenuMeta"), sourceText);
+    ui(
+      $("chatMenuMeta"),
+      tr("{0} · {1}", "{0} · {1}", $("chatName").textContent, sourceText),
+    );
     $("chatApproval").hidden = !waiting;
     $("chatMenu").hidden = waiting;
     $("chatActions").hidden = waiting;
@@ -6848,7 +6944,7 @@ function createChatView() {
     $("chatDirect").hidden = automatic || !v.link || t.closed || t.mode !== 1;
     $("automaticNote").hidden = !automatic || t.closed || !v.link;
     if (!$("automaticNote").hidden)
-      ui($("automaticNote"), personal.shortActivity(t.automatic));
+      announce($("automaticNote"), personal.shortActivity(t.automatic));
     const bm = automatic && !t.closed ? t.boundaryMeta : null;
     $("chatBoundaryBar").hidden = !bm;
     const chipEl = $("chatBoundaryChip");
@@ -7009,41 +7105,19 @@ function createChatView() {
       );
     }
     compose(v);
-    if (!waiting && v.link) {
-      const log = $("chatLog");
-      if (v.dirty || !log.childElementCount) {
-        const scroll = log.scrollHeight,
-          offset = log.getBoundingClientRect().top,
-          top = log.scrollTop;
-        const near = scroll - top - log.clientHeight < 64;
-        log.replaceChildren();
-        drawMessages(log, v.rows, v.rows.length + 1);
-        if (!v.rows.length)
-          element(
-            log,
-            "p",
-            t.closed
-              ? tr("発言はありません。", "No messages.")
-              : t.host || t.mode
-                ? tr("会話を始めましょう。", "Start the conversation.")
-                : tr(
-                    "相手のメッセージをここに表示します。",
-                    "Messages from the other person will appear here.",
-                  ),
-          ).className = "hint";
-        $("chatOlder").hidden = !v.older;
-        if (older)
-          log.scrollTop =
-            log.scrollHeight -
-            scroll +
-            top +
-            log.getBoundingClientRect().top -
-            offset;
-        else log.scrollTop = near || v.sent ? log.scrollHeight : top;
-        v.dirty = false;
-        v.sent = 0;
-      }
-    }
+    if (!waiting && v.link)
+      updateLog(
+        v,
+        older,
+        t.closed
+          ? tr("発言はありません。", "No messages.")
+          : t.host || t.mode
+            ? tr("会話を始めましょう。", "Start the conversation.")
+            : tr(
+                "相手のメッセージをここに表示します。",
+                "Messages from the other person will appear here.",
+              ),
+      );
   }
   async function unlockThreadKey(v) {
     if (!inView(v) || v.keyBusy || !canPaint()) return;
@@ -7383,7 +7457,16 @@ function createChatView() {
     const removed = g.memberStatus === "removed";
     syncChatLayout(!waiting && !!v.link);
     $("cloudChat").hidden = false;
-    $("chatName").textContent = g.displayName;
+    if ($("chatName").textContent !== g.displayName)
+      $("chatName").textContent = g.displayName;
+    if (
+      v.wasPending &&
+      !waiting &&
+      (document.activeElement === document.body ||
+        $("chatApproval").contains(document.activeElement))
+    )
+      $("chatName").focus({ preventScroll: true });
+    v.wasPending = waiting;
     ui(
       $("chatState"),
       g.closed
@@ -7404,7 +7487,10 @@ function createChatView() {
         : tr(" · 本文の保存期限なし", " · Messages kept indefinitely"),
     );
     ui($("chatSource"), metaText);
-    ui($("chatMenuMeta"), metaText);
+    ui(
+      $("chatMenuMeta"),
+      tr("{0} · {1}", "{0} · {1}", g.displayName, metaText),
+    );
     $("chatApproval").hidden = !waiting;
     $("chatMenu").hidden = waiting;
     $("groupMenuBar").hidden = waiting || removed;
@@ -7420,7 +7506,7 @@ function createChatView() {
     $("talkTogether").hidden = true;
     $("automaticNote").hidden = waiting || !v.link;
     if (!$("automaticNote").hidden) {
-      ui(
+      announce(
         $("automaticNote"),
         g.needsRekey
           ? tr(
@@ -7437,7 +7523,10 @@ function createChatView() {
     }
     const pendingCnt = g.pendingMembers?.length || 0;
     const pendChip = $("chatPendingChip");
-    pendChip.hidden = !pendingCnt || g.closed || g.role !== "owner";
+    const hidePending = !pendingCnt || g.closed || g.role !== "owner";
+    if (hidePending && document.activeElement === pendChip)
+      $("chatMenuToggle").focus();
+    pendChip.hidden = hidePending;
     if (!pendChip.hidden) {
       ui(
         pendChip,
@@ -7521,39 +7610,17 @@ function createChatView() {
       ui($("declineChat"), tr("申請を取り消す", "Withdraw request"));
     }
     compose(v);
-    if (!waiting && v.link) {
-      const log = $("chatLog");
-      if (v.dirty || !log.childElementCount) {
-        const scroll = log.scrollHeight,
-          offset = log.getBoundingClientRect().top,
-          top = log.scrollTop;
-        const near = scroll - top - log.clientHeight < 64;
-        log.replaceChildren();
-        drawMessages(log, v.rows, v.rows.length + 1);
-        if (!v.rows.length)
-          element(
-            log,
-            "p",
-            g.closed || removed
-              ? tr("発言はありません。", "No messages.")
-              : tr(
-                  "最初の話題を送るか、メンバーや AI を追加しましょう。",
-                  "Send the first topic or invite members and AIs from the menu.",
-                ),
-          ).className = "hint";
-        $("chatOlder").hidden = !v.older;
-        if (older)
-          log.scrollTop =
-            log.scrollHeight -
-            scroll +
-            top +
-            log.getBoundingClientRect().top -
-            offset;
-        else log.scrollTop = near || v.sent ? log.scrollHeight : top;
-        v.dirty = false;
-        v.sent = 0;
-      }
-    }
+    if (!waiting && v.link)
+      updateLog(
+        v,
+        older,
+        g.closed || removed
+          ? tr("発言はありません。", "No messages.")
+          : tr(
+              "最初の話題を送るか、メンバーや AI を追加しましょう。",
+              "Send the first topic or invite members and AIs from the menu.",
+            ),
+      );
   }
   async function refreshGroup(v, older = false) {
     if (!inView(v) || v.busy || !canPaint()) return;
@@ -7712,13 +7779,14 @@ function createChatView() {
             )
           : v.t?.memberStatus === "pending"
             ? tr(
-                "申請を確認できません。会話一覧にない場合は、有効な招待をもう一度開くか、作成者に新しい招待を依頼してください。",
-                "Can’t find your request. If it’s missing from Chats, reopen a valid invite or ask the creator for a new one.",
+                "参加申請を確認できません。申請を取り消したか、作成者が断った可能性があります。会話一覧にない場合は、有効な招待を開いて再申請してください。使えない場合は作成者に新しい招待を頼んでください。",
+                "Your request may have been withdrawn or declined. Check Chats first. If the group is missing, reopen a valid invite to apply again. If the invite no longer works, ask the creator for a new one.",
               )
             : tr(
                 "グループ会話を確認できませんでした。会話一覧から開き直してください。",
                 "We couldn’t open this group chat. Return to Chats and try again.",
               ),
+        !offline && v.t?.memberStatus === "pending",
       );
       if (!offline) {
         $("cloudChat").hidden = true;
@@ -8243,13 +8311,22 @@ function createGroupManager() {
       ),
     );
 
+    const restoreFocus = $("groupManageBody").contains(document.activeElement);
     pendingRows.clear();
     $("groupPendingList").replaceChildren();
     renderPending(g);
 
     renderRoster(g, myRegistered);
+    if (restoreFocus && manageDlg.open) focusReview();
   }
 
+  function focusReview() {
+    ($("groupReviewPending").hidden
+      ? $("groupManageClose")
+      : $("groupReviewPending")
+    ).focus();
+  }
+  let requestNumber = 0;
   const pendingRows = new Map();
   function renderPending(g) {
     const pendSec = $("groupPendingSection");
@@ -8258,6 +8335,10 @@ function createGroupManager() {
     const pending = g.pendingMembers || [];
     pendSec.hidden = g.role !== "owner" || g.closed || !pending.length;
     const review = $("groupReviewPending");
+    let lostFocus =
+      pendSec.hidden &&
+      (review === document.activeElement ||
+        pendSec.contains(document.activeElement));
     review.hidden = pendSec.hidden;
     ui(review, tr("参加申請 {0} 件", "Requests ({0})", pending.length));
     review.onclick = () => {
@@ -8267,6 +8348,7 @@ function createGroupManager() {
     // Keep the focused row and verification text intact as others arrive.
     for (const [id, row] of pendingRows) {
       if (!pending.some((pm) => pm.id === id)) {
+        if (row.contains(document.activeElement)) lostFocus = true;
         row.remove();
         pendingRows.delete(id);
       }
@@ -8278,7 +8360,8 @@ function createGroupManager() {
       row.className = "groupItemRow";
       const info = element(row, "div");
       info.className = "groupItemInfo";
-      element(info, "strong", groupMemberName(pm));
+      const applicant = element(info, "strong", groupMemberName(pm));
+      applicant.id = "applicant" + ++requestNumber;
       const reqAgents = (pm.agents || []).map(groupAgentName).join(", ");
       if (reqAgents)
         element(
@@ -8305,8 +8388,8 @@ function createGroupManager() {
           ui(
             $("groupManageStatus"),
             tr(
-              "新しいグループ鍵を生成して配布しています…",
-              "Rotating and distributing a new group key…",
+              "参加申請の確認を準備しています。鍵の更新は承認後です。",
+              "Preparing the request for review. The key will change only after approval.",
             ),
           );
           try {
@@ -8401,7 +8484,10 @@ function createGroupManager() {
         }
       });
       declineBtn.className = "quiet small";
+      for (const control of [approveBtn, declineBtn])
+        control.setAttribute("aria-describedby", applicant.id);
     }
+    if (lostFocus && manageDlg.open) focusReview();
   }
 
   function renderRoster(g, myRegistered) {

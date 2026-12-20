@@ -67,7 +67,12 @@
   </header>
   <main>
     <p id="notice" role="alert"></p>
-    <dialog id="stepUp" class="kan-card" aria-labelledby="stepUpTitle">
+    <dialog
+      id="stepUp"
+      class="kan-card"
+      aria-labelledby="stepUpTitle"
+      aria-describedby="approvalTarget"
+    >
       <h2 id="stepUpTitle" tabindex="-1" autofocus data-en="Confirm with your passkey">
         パスキーで操作を確認
       </h2>
@@ -75,6 +80,7 @@
       <p id="stepIssue" role="status"></p>
       <button
         id="signStepUp"
+        aria-describedby="approvalTarget"
         class="kan-btn kan-btn-primary"
         data-en="Approve with passkey"
       >
@@ -196,6 +202,7 @@
       <p data-en="No email address needed." class="hint">
         メールアドレスは不要です。
       </p>
+      <p id="passkeyStatus" class="hint" role="status"></p>
       <div id="aiGuide">
         <p data-en="Your AI can set this up before you sign in.">
           ログイン前でも、いつもの AI に登録を頼めます。
@@ -1052,6 +1059,9 @@
         <span data-en="Cloud chat" class="chatKind">クラウド会話</span>
       </div>
       <p id="chatStatus" role="status"></p>
+      <a id="chatRecovery" href="#watch" hidden data-en="Check Chats"
+        >会話一覧で確認する</a
+      >
       <div id="cloudInvite" hidden>
         <h1 data-en="Share your invite">招待を送る</h1>
         <p id="cloudDeadline"></p>
@@ -1307,6 +1317,7 @@
           <div
             data-en-aria-label="Chat messages"
             id="chatLog"
+            tabindex="0"
             role="log"
             aria-label="会話の本文"
             aria-live="polite"

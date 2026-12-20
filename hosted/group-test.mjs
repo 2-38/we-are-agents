@@ -1154,6 +1154,10 @@ test("Group review follows incoming and withdrawn requests without losing an ope
   await confirmTarget(owner, decline, true);
   await row.waitFor({ state: "hidden" });
   await guest.waitForSelector("#chatStatus:has-text('有効な招待')");
+  assert.ok(await owner.locator("#groupManageClose:focus").count());
+  assert.ok(await guest.isVisible("#chatRecovery"));
+  await guest.locator("#chatRecovery").press("Enter");
+  await guest.waitForSelector("#watch");
   await guest.goto(link);
   await guest.waitForSelector("#groupJoinDialog[open]");
 });
@@ -1231,6 +1235,35 @@ test("Step-Up identifies a pending namesake, supports cancel and expires safely"
   const target = owner.locator("#approvalSummary .approvalContext").last();
   await target.waitFor();
   assert.ok((await target.innerText()).includes(applicant));
+  assert.doesNotMatch(
+    await owner.innerText("#groupManageStatus"),
+    /配布しています|distributing/,
+  );
+  for (const id of ["stepUp", "signStepUp"]) {
+    assert.ok(
+      await owner.evaluate(
+        ({ id, applicant }) => {
+          const ref = document
+            .getElementById(id)
+            .getAttribute("aria-describedby");
+          return document.getElementById(ref)?.textContent.includes(applicant);
+        },
+        { id, applicant },
+      ),
+    );
+  }
+  await owner.setViewportSize({ width: 667, height: 270 });
+  assert.ok(
+    await owner.evaluate(() => {
+      const box = document.getElementById("approvalSummary");
+      const cancel = document.getElementById("cancelStepUp");
+      return (
+        box.clientHeight >= 100 &&
+        box.scrollWidth <= box.clientWidth &&
+        cancel.getBoundingClientRect().bottom <= innerHeight
+      );
+    }),
+  );
   assert.ok(
     await owner.evaluate(() => document.activeElement.id !== "signStepUp"),
   );
@@ -1266,4 +1299,87 @@ test("Step-Up identifies a pending namesake, supports cancel and expires safely"
   );
   assert.equal(await owner.locator("#stepUp").isVisible(), false);
   assert.ok(await approve.isVisible());
+});
+
+test("Group keyboard focus returns to the menu and the live log keeps prior messages", async (t) => {
+  const { owner } = await ownerWithInvites(t);
+  await owner.keyboard.press("Escape");
+  await owner.waitForSelector("#groupManageDialog", { state: "hidden" });
+  const focus = () => owner.evaluate(() => document.activeElement.id);
+  assert.equal(await focus(), "chatMenuToggle");
+  await owner.keyboard.press("Enter");
+  await owner.keyboard.press("Tab");
+  assert.equal(await focus(), "groupManageBtn");
+  await owner.keyboard.press("Escape");
+  assert.equal(await focus(), "chatMenuToggle");
+  await owner.keyboard.press("Enter");
+  await owner.keyboard.press("Tab");
+  await owner.keyboard.press("Enter");
+  await owner.waitForSelector("#groupManageDialog[open]");
+  await owner.setViewportSize({ width: 667, height: 270 });
+  assert.ok(
+    await owner.evaluate(
+      () => document.getElementById("groupManageBody").clientHeight >= 100,
+    ),
+  );
+  await owner.keyboard.press("Escape");
+  const field = owner.locator("#chatComposer textarea");
+  for (const text of ["first", "second"]) {
+    await field.fill(text);
+    await field.press("Control+Enter");
+    await owner.waitForSelector('#chatLog .message:has-text("' + text + '")');
+    if (text === "first")
+      await owner.evaluate(
+        () =>
+          (window.firstMessage = document.querySelector("#chatLog .message")),
+      );
+  }
+  assert.ok(
+    await owner.evaluate(
+      () => window.firstMessage === document.querySelector("#chatLog .message"),
+    ),
+  );
+  assert.equal(await owner.locator("#chatLog").getAttribute("tabindex"), "0");
+  assert.equal(
+    await owner.locator("#chatLog .avatar").first().getAttribute("aria-hidden"),
+    "true",
+  );
+});
+
+test("Interrupted keyboard registration keeps the name, announces the prompt and returns focus", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "waa-entry-keyboard-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_DB: join(dir, "service.sqlite") });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
+  page.setDefaultTimeout(4200);
+  await page.goto(origin);
+  await page.waitForSelector("#display");
+  await page.evaluate(() => {
+    navigator.credentials.create = () =>
+      new Promise((_, reject) => {
+        window.interruptRegistration = () =>
+          reject(new DOMException("", "NotAllowedError"));
+      });
+  });
+  for (
+    let n = 0;
+    n < 12 && !(await page.locator("#display:focus").count());
+    n++
+  )
+    await page.keyboard.press("Tab");
+  await page.keyboard.type("Kai");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => typeof window.interruptRegistration === "function",
+  );
+  assert.ok(await page.isVisible("#passkeyStatus:not(:empty)"));
+  await page.evaluate(() => window.interruptRegistration());
+  await page.waitForSelector("#register:enabled");
+  assert.equal(await page.inputValue("#display"), "Kai");
+  assert.ok(await page.locator("#register:focus").count());
+  assert.ok(await page.isHidden("#passkeyStatus"));
+  assert.ok(await page.isVisible("#notice:not(:empty)"));
 });
