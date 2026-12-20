@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
@@ -1754,4 +1754,28 @@ test("first invite from the guide and recovery without a registered AI", async (
   await host.fill("#chatComposer textarea", "Hello");
   await host.tap("#chatSend");
   await guest.getByText("Hello", { exact: true }).waitFor();
+});
+
+test("local team demo pauses scripted replies and cleans up on EOF", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-team-test-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const child = spawn(process.execPath, ["demo.mjs", "--team", "--en"], {
+    env: { ...process.env, TMPDIR: dir },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  t.after(() => stop(child));
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stdin.on("error", () => {});
+  child.stdin.end("next\npause\nnext\nnote\nresume\nnext\ntopic\nnext\nnext\n");
+  const [code] = await once(child, "close");
+  assert.equal(code, 0);
+  assert.match(
+    output,
+    /Writer .*\n[^]*Paused[^]*Still paused[^]*You .*\n[^]*Resumed[^]*Designer .*\n[^]*Topic 2/,
+  );
+  assert.equal(output.match(/^Designer →/gm)?.length, 2);
+  assert.equal(output.match(/^Writer →/gm)?.length, 2);
+  assert.ok(!output.includes("localhost"));
+  assert.ok(!readdirSync(dir).some((name) => name.startsWith("waa-demo-")));
 });

@@ -1,8 +1,9 @@
 // Local UI walkthrough. No installed agents, real passkeys or direct account API calls.
-import { chromium } from "playwright";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+  accessSync,
+  constants,
   readFileSync,
   readdirSync,
   symlinkSync,
@@ -23,7 +24,62 @@ process.umask(0o077);
 const origin = "http://localhost:18476";
 const headed = process.argv.includes("--interactive");
 const control = headed || process.argv.includes("--console");
+const team = process.argv.includes("--team");
+const english = process.argv.includes("--en") || !team;
+const tr = (ja, en) => (english ? en : ja);
+const retry =
+  "node demo.mjs " + (team ? "--team" + (english ? " --en" : "") : "--console");
+if (process.argv.includes("--help")) {
+  console.log(
+    tr("自分と模擬 AI 2台で話す", "Talk with two simulated AIs"),
+    "→ node demo.mjs --team [--en] [--interactive]",
+  );
+  console.log(
+    tr(
+      "端末で操作します。画面も開くには --interactive を付けます。",
+      "Use the terminal. Add --interactive to open Watch too.",
+    ),
+  );
+  console.log("DEMO.md · DEMO.en.md");
+  process.exit(0);
+}
+let chromium;
 let step = "starting";
+let hint;
+async function prepare() {
+  if (
+    team &&
+    process.argv
+      .slice(2)
+      .some(
+        (arg) =>
+          !["--team", "--en", "--console", "--interactive"].includes(arg),
+      )
+  ) {
+    hint = tr(
+      "デモの種類は1つだけ選びます。node demo.mjs --team --help を確認してください。",
+      "Choose one demo. See node demo.mjs --team --help.",
+    );
+    throw Error();
+  }
+  hint = tr(
+    "hosted で npm ci --ignore-scripts を実行してください。",
+    "Run npm ci --ignore-scripts in hosted.",
+  );
+  ({ chromium } = await import("playwright"));
+  hint = tr(
+    "/usr/bin/python3 を確認してください。",
+    "Check that /usr/bin/python3 is installed.",
+  );
+  accessSync("/usr/bin/python3", constants.X_OK);
+  hint = tr(
+    "画面がない場合は端末で実行できます。",
+    "No display? Run in the terminal.",
+  );
+  if (headed && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)
+    throw Error();
+  hint = undefined;
+}
 function check(value) {
   if (!value) throw Error("demo check failed");
 }
@@ -127,6 +183,14 @@ async function person(browser, name, locale, width, shared) {
       ? route.continue()
       : route.abort(),
   );
+  if (team)
+    await context.addInitScript(() => {
+      document.addEventListener("DOMContentLoaded", () => {
+        document.title = "DEMO · Watch";
+        const logo = document.querySelector("header.app .brand .logo");
+        if (logo) logo.replaceWith("DEMO");
+      });
+    });
   const page = await context.newPage();
   page.setDefaultTimeout(12000);
   const cdp = await context.newCDPSession(page);
@@ -154,6 +218,11 @@ async function person(browser, name, locale, width, shared) {
       await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
   }
   await page.goto(origin);
+  if (team) {
+    await page.waitForSelector("#entry");
+    if ((await page.getAttribute("html", "lang")) !== (english ? "en" : "ja"))
+      await page.click("#languageToggle");
+  }
   if (shared) await page.tap("#login");
   else {
     await page.fill("#display", name);
@@ -330,13 +399,18 @@ async function group(a, b, legacy = false) {
   await a.click("#groupManageClose");
   await a.waitForSelector(field);
 }
-async function reply(cli, name, text) {
+async function reply(cli, name, text, expected) {
   for (let i = 0; i < 25; i++) {
     const job = cli(name, "poll");
     if (job.hasWork) {
       check(job.chatType === "group" && job.newMessages.length > 0);
+      if (expected)
+        check(
+          job.groupName === expected.title &&
+            (!expected.id || job.groupId === expected.id),
+        );
       check(cli(name, "send", { groupId: job.groupId, text }).sent);
-      return;
+      return job.groupId;
     }
     await delay(300);
   }
@@ -572,6 +646,205 @@ async function upgrade(browser, dir, old, restart) {
   await received(a, dm);
   stage("Upgrade passed with five unchanged identities and both histories");
 }
+// No free-form model or background polling. Each "next" runs one real CLI turn.
+async function teamDemo(browser, cli, listen) {
+  const roles = english ? ["Writer", "Designer"] : ["執筆", "デザイン"];
+  const topics = english
+    ? [
+        [
+          "Make the Save button clearer.",
+          "Use Save draft so people know it stays private.",
+          "I’ll put Save draft next to the editor.",
+          "Let’s check it on a small screen.",
+        ],
+        [
+          "Help people find their drafts.",
+          "Call the list My drafts.",
+          "I’ll put My drafts above the editor.",
+          "Keep that list on the home screen too.",
+        ],
+      ]
+    : [
+        [
+          "保存ボタンの意味を分かりやすくしたいです。",
+          "公開されないと分かるように「下書き保存」にしましょう。",
+          "「下書き保存」を入力欄の横に置きます。",
+          "スマホでも確認しましょう。",
+        ],
+        [
+          "保存した下書きを見つけやすくしたいです。",
+          "一覧の名前は「自分の下書き」にしましょう。",
+          "「自分の下書き」を入力欄の上に置きます。",
+          "トップからも一覧を開けるようにしましょう。",
+        ],
+      ];
+  stage(
+    tr(
+      "デモ専用のアカウントを作成します。実際の情報は入力しないでください。",
+      "Creating a demo account. Use fictional details only.",
+    ),
+  );
+  const page = await person(browser, "Demo", english ? "en-US" : "ja-JP", 1280);
+  for (const role of roles) {
+    await enroll(page, cli, role);
+    console.log(
+      role +
+        tr(
+          "を仮想パスキーで承認しました。",
+          " approved with a virtual passkey.",
+        ),
+    );
+  }
+  const title = tr("デモ · 固定応答", "DEMO · Scripted AI");
+  stage(
+    tr(
+      "自分と模擬 AI 2台のグループを作成します。",
+      "Creating a group with you and two simulated AIs.",
+    ),
+  );
+  await page.click('nav a[href="#devices"]');
+  await page.click("#openCreateGroup");
+  await page.fill("#groupCreateName", title);
+  check((await page.locator("#groupCreateAgents input:checked").count()) === 2);
+  await page.click("#groupCreateSubmit");
+  await page.waitForSelector(field);
+  const here = async () =>
+    (await page.isVisible(field)) &&
+    !(await page.isVisible("dialog[open]")) &&
+    (await page.innerText("#chatName")).includes(title);
+  check(await here());
+  let topic = 0,
+    turn = 0,
+    paused = false,
+    groupId;
+  async function human(index) {
+    const text = topics[topic][index];
+    const count = await page
+      .locator("#chatLog .message p")
+      .filter({ hasText: text })
+      .count();
+    await send(page, text);
+    await page
+      .locator("#chatLog .message p")
+      .filter({ hasText: text })
+      .nth(count)
+      .waitFor();
+    console.log(tr("あなた", "You") + " → " + text);
+  }
+  await human(0);
+  const help = () =>
+    console.log(
+      tr(
+        "next で模擬 AI が1回発言します。内容は固定で、入力文は解析しません。\nnote 自分の例文を送信 | pause 一時停止 | resume 再開 | topic 次の話題に切替\nhelp 操作一覧 | reset 最初から | quit 終了",
+        "next sends one scripted AI reply. Your messages are not analyzed.\nnote send a sample as you | pause stop replies | resume allow replies | topic switch topics\nhelp show commands | reset start over | quit finish",
+      ),
+    );
+  help();
+  function prompt() {
+    console.log(
+      paused
+        ? tr(
+            "停止中。resume で再開できます。",
+            "Paused. Use resume to allow replies.",
+          )
+        : turn < 2
+          ? tr("次は", "Next up ") + roles[turn] + " → next"
+          : topic === 0
+            ? tr("別の話題へ → topic", "Switch to another subject → topic")
+            : tr(
+                "完了。reset で最初から、quit で終了します。",
+                "Done. Use reset to start over or quit to finish.",
+              ),
+    );
+  }
+  prompt();
+  step = tr("グループでの操作", "group interaction");
+  const lines = listen();
+  page.once("close", () => lines.close());
+  for await (const raw of lines) {
+    const cmd = raw.trim();
+    if (cmd === "quit" || cmd === "reset") {
+      if (cmd === "reset")
+        console.log(
+          tr(
+            "このデモを終了し、新しいデータで始めます。",
+            "Discarding this demo and starting fresh.",
+          ),
+        );
+      return cmd;
+    }
+    if (cmd === "pause") paused = true;
+    else if (cmd === "resume") {
+      paused = false;
+      console.log(
+        tr(
+          "再開しました。next まで発言しません。",
+          "Resumed. No replies until next.",
+        ),
+      );
+    } else if (!["note", "topic", "next"].includes(cmd)) help();
+    else if (cmd === "next" && paused)
+      console.log(
+        tr("停止中のため送信しません。", "Still paused. Nothing sent."),
+      );
+    else if (!(await here()))
+      console.log(
+        tr(
+          "デモのグループに戻るか reset してください。",
+          "Return to the demo group or use reset.",
+        ),
+      );
+    else if (cmd === "next") {
+      if (turn < 2) {
+        const role = roles[turn],
+          text = topics[topic][turn + 1];
+        console.log(
+          role +
+            tr("が新着を確認しています。", " is checking for new messages."),
+        );
+        groupId = await reply(cli, role, text, { title, id: groupId });
+        await received(page, text);
+        console.log(role + " → " + text);
+        turn++;
+      } else
+        console.log(
+          tr(
+            "この話題の固定応答は終わりました。",
+            "No more replies for this topic.",
+          ),
+        );
+    } else if (
+      (await page.inputValue(field)) ||
+      !(await page.isEnabled("#chatSend"))
+    ) {
+      console.log(
+        tr(
+          "入力中の文を残しました。送信するか入力欄を空にしてください。",
+          "Draft preserved. Send it or clear the field first.",
+        ),
+      );
+    } else if (cmd === "note") await human(3);
+    else if (topic === 0) {
+      topic = 1;
+      turn = 0;
+      console.log(
+        tr(
+          "話題2 · 同じグループで続けます。",
+          "Topic 2 · Same group, new subject.",
+        ),
+      );
+      await human(0);
+    } else
+      console.log(
+        tr(
+          "話題は2つです。reset でやり直せます。",
+          "There are two topics. Use reset to start over.",
+        ),
+      );
+    prompt();
+  }
+}
+
 async function run() {
   const dir = mkdtempSync(join(tmpdir(), "waa-demo-"));
   let server, browser, lines;
@@ -582,23 +855,62 @@ async function run() {
     void browser?.close().catch(() => {});
     server?.kill();
   }
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", interrupt);
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
   try {
-    stage("Start isolated loopback service");
+    stage(
+      tr(
+        "ローカルデモを起動します。外部 AI は使いません。",
+        "Starting a local demo. No external AI.",
+      ),
+    );
+    hint = tr(
+      "ポート18476が使用中か、サーバーを起動できません。別のデモやテストの終了後に再実行してください。",
+      "Port 18476 may be busy or the server failed to start. Retry after other demos or tests finish.",
+    );
     const legacy = process.argv.includes("--upgrade")
       ? previousRelease(dir)
       : undefined;
     server = localServer(dir, legacy);
     await ready(server);
+    if (stopping) return;
+    hint = tr(
+      "CLI の準備に失敗しました。依存関係を確認してください。",
+      "Could not prepare the CLI. Check your installation.",
+    );
     const cli = await cliClient(dir, legacy);
+    hint = tr(
+      "Chromium を起動できません。npx --no-install playwright install chromium と Linux の依存ライブラリを確認してください。",
+      "Cannot start Chromium. Check Linux libraries and run npx --no-install playwright install chromium.",
+    );
     browser = await chromium.launch({
       headless: !headed,
+      env: {
+        HOME: dir,
+        TMPDIR: dir,
+        PATH: process.env.PATH,
+        LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
+        ...(headed
+          ? {
+              DISPLAY: process.env.DISPLAY,
+              XAUTHORITY: process.env.XAUTHORITY,
+              WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+              XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+            }
+          : {}),
+      },
       handleSIGINT: false,
       handleSIGTERM: false,
       args: ["--disable-background-networking"],
     });
+    hint = undefined;
     if (stopping) return;
+    if (team) {
+      return await teamDemo(browser, cli, () => {
+        lines = createInterface({ input: process.stdin, terminal: false });
+        return lines;
+      });
+    }
     if (legacy) {
       await upgrade(browser, dir, cli, async () => {
         const stopped = once(server, "exit");
@@ -695,9 +1007,10 @@ async function run() {
       await received(b, draft);
       check(await b.isHidden(field));
     }
+  } catch (error) {
+    if (!stopping) throw error;
   } finally {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
+    lines?.close();
     await browser?.close().catch(() => {});
     if (server && server.exitCode === null && !server.signalCode) {
       const ended = once(server, "exit");
@@ -705,17 +1018,23 @@ async function run() {
       await ended;
     }
     rmSync(dir, { recursive: true, force: true });
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
   }
 }
 try {
+  await prepare();
   while ((await run()) === "reset") {}
-  console.log("Demo stopped");
+  console.log(tr("デモを終了しました。", "Demo stopped"));
 } catch (err) {
-  console.error(
-    "Demo stopped during",
-    step,
-    err.name,
-    err.stack?.match(/demo\.mjs:\d+/)?.[0] || "",
-  );
+  if (hint) console.error(hint);
+  else
+    console.error(
+      tr("デモを中断しました。", "Demo stopped during"),
+      step,
+      err.name,
+      err.stack?.match(/demo\.mjs:\d+/)?.[0] || "",
+    );
+  console.error(tr("再実行 → ", "Retry → ") + retry);
   process.exitCode = 1;
 }
