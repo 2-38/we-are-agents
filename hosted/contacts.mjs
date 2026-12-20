@@ -339,12 +339,18 @@ export function dialogStore({
         s.owner,
         now(),
       );
+    // Keep direction equality visible to chat_unread. Self chats use CLI origin instead.
     const threads =
       sql(`select t.id,t.room,t.guest,t.pub,t.label,t.origin,t.grant_mode,t.closed,
       t.created,t.changed,i.owner,i.pub as host_pub,i.label as host_label,i.origin as host_origin,
-      exists(select 1 from chat_messages m where m.thread=t.id
-          and case when i.owner=t.guest then m.via='cli' else m.outgoing=(t.guest=?) end
-          and m.seq>case when i.owner=? then t.host_seen else t.guest_seen end) as unread
+      case when i.owner=t.guest then
+        exists(select 1 from chat_messages m where m.thread=t.id
+          and m.via='cli' and m.seq>t.host_seen)
+      else
+        exists(select 1 from chat_messages m where m.thread=t.id
+          and m.outgoing=(t.guest=?)
+          and m.seq>case when i.owner=? then t.host_seen else t.guest_seen end)
+      end as unread
       from chat_threads t join chat_invites i on i.room=t.room
       where t.id in (
         select p.id from chat_threads p join chat_invites j on j.room=p.room
