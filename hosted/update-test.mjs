@@ -1380,6 +1380,7 @@ test("Mode A (Node.js): signed update, fail-closed tamper rejection, and resume.
       env: {
         ...process.env,
         HOME: residentHome,
+        XDG_CONFIG_HOME: join(residentHome, ".config"),
         WAA_AI_ENGINE: "local",
         WAA_AI_MODEL: "test-model",
         WAA_AI_PORT: dummyPort,
@@ -1408,6 +1409,7 @@ test("Mode A (Node.js): signed update, fail-closed tamper rejection, and resume.
     env: {
       ...process.env,
       HOME: residentHome,
+      XDG_CONFIG_HOME: join(residentHome, ".config"),
       WAA_TEST_TRUST_ROOT: trustPath,
       WAA_AUTO_UPDATE_EXIT: "1",
     },
@@ -1421,23 +1423,35 @@ test("Server clientSha256 hint, /SKILL.md docs, and 375px/1280px JA/EN layout ha
   const dir = mkdtempSync(join(tmpdir(), "waa-upd-ui-"));
   const server = spawn(process.execPath, ["server.mjs"], {
     env: { WAA_TEST: "1" },
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  let serverErr = "";
+  server.stderr.on("data", (d) => (serverErr += d.toString("utf8")));
+  server.stdout.on("data", (d) => (serverErr += d.toString("utf8")));
   t.after(() => {
     server.kill();
     rmSync(dir, { recursive: true, force: true });
   });
   let ready = false;
+  let lastFetchErr = "";
   for (let i = 0; i < 120; i++) {
     if (server.exitCode !== null)
-      throw Error("server exited " + server.exitCode);
-    if (await fetch(LOOPBACK_ORIGIN).catch(() => null)) {
-      ready = true;
-      break;
+      throw Error("server exited " + server.exitCode + ": " + serverErr);
+    try {
+      const r = await fetch(LOOPBACK_ORIGIN);
+      if (r) {
+        ready = true;
+        break;
+      }
+    } catch (e) {
+      lastFetchErr = String(e?.cause || e);
     }
     await delay(100);
   }
-  assert.ok(ready, "server failed to become ready");
+  assert.ok(
+    ready,
+    "server failed to become ready: " + lastFetchErr + " | " + serverErr,
+  );
 
   // Verify /SKILL.md documents update & WAA_NO_AUTO_UPDATE=1
   const files = publicFiles(LOOPBACK_ORIGIN);
