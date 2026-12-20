@@ -45,7 +45,12 @@ export function rooms({
       for (const wake of state.listeners) if (wake.receipts) wake();
       return;
     }
-    state.previous = state.revision;
+    // On a slow connection several writes can land before the next wait.
+    // Keep a bounded run for just the latest conversation. A change of
+    // conversation (or an older cursor) requires resyncing both surfaces.
+    if (id !== state.id) state.recent.length = 0;
+    state.recent.push(state.revision);
+    if (state.recent.length > 8) state.recent.shift();
     state.revision = token();
     state.id = id;
     for (const wake of state.listeners) wake();
@@ -55,7 +60,12 @@ export function rooms({
     let state = activity.get(s.owner);
     if (!state) {
       if (activity.size >= 5000) return { retry: true };
-      state = { revision: token(), receipt: token(), listeners: new Set() };
+      state = {
+        revision: token(),
+        receipt: token(),
+        recent: [],
+        listeners: new Set(),
+      };
       activity.set(s.owner, state);
     }
     state.last = now();
@@ -79,12 +89,12 @@ export function rooms({
       check(authorized(s));
     }
     // After a gap (including server restarts), resync both surfaces.
-    const single = !!b.revision && b.revision === state.previous;
+    const singleChat = state.recent.includes(b.revision);
     return {
       revision: state.revision,
       receipt: state.receipt,
-      current: !single || b.id === state.id,
-      list: !single || b.id !== state.id,
+      current: !singleChat || b.id === state.id,
+      list: !singleChat || b.id !== state.id,
     };
   }
   const dialogs = dialogStore({

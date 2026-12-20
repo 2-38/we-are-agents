@@ -5957,6 +5957,7 @@ function createChatView() {
   }
   function move() {
     if (panel !== "chat") leaveView();
+    lastList = -Infinity;
     syncChanges();
     if (!login || !canPaint()) return;
     if (hasChats && (panel === "watch" || panel === "history"))
@@ -7995,7 +7996,7 @@ function createChatView() {
     void api(v.isGroup ? "group" : "dialog", { op: "mark", id: v.id, seq })
       .then(() => {
         v.marked = seq;
-        if (inView(v) && !$("newChat").hidden) changedList(true);
+        if (inView(v) && !$("newChat").hidden) changedList();
       })
       .catch(() => {})
       .finally(() => {
@@ -8048,11 +8049,11 @@ function createChatView() {
     lastList = -Infinity,
     lastSync = 0,
     retryAt = 0;
-  function changedList(immediate = false) {
+  function changedList() {
     // Show the first badge promptly. While unread activity is already
     // visible, coalesce full-list reads, including a final trailing update.
     const remaining = lastList + 3000 - performance.now();
-    if (!immediate && !$("newChat").hidden && remaining > 0) {
+    if (!$("newChat").hidden && remaining > 0) {
       listTimer ??= setTimeout(() => {
         listTimer = undefined;
         changedList();
@@ -8102,13 +8103,13 @@ function createChatView() {
         if (!hint.revision) throw Error();
         const switched = id !== view?.id;
         const incoming = revision !== hint.revision;
-        const marked = track && track !== hint.receipt;
+        const marked = track && track !== hint.receipt && !$("newChat").hidden;
         receipt = hint.receipt;
         revision = hint.revision;
         if (incoming && view?.id && (switched || hint.current))
           refreshCurrent();
         if (marked || (incoming && (!view?.id || switched || hint.list)))
-          changedList(marked);
+          changedList();
       } catch {
         if (controller === subscription) {
           subscription = undefined;

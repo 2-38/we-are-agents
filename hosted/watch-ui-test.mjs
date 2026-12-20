@@ -1280,3 +1280,49 @@ for (const kind of ["group", "dialog"])
       }
     },
   );
+
+chatTest(
+  "a single-chat burst needs no list read, but a gap across chats resyncs both",
+  async ({ page, input, first, back, open }) => {
+    await back();
+    // Hold a separate observer's cursor in this browser. Keep all identifiers
+    // and the login in the page, and check only the invalidation flags.
+    const observer = await page.evaluateHandle(async () => {
+      const post = async (action, body) =>
+        (
+          await fetch("/api/" + action, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          })
+        ).json();
+      const { login } = await post("me", {});
+      const id = document.querySelector("#cloudIndex .groupRow").dataset
+        .groupId;
+      const { revision } = await post("changes", { login, id });
+      return async () => {
+        const hint = await post("changes", { login, id, revision });
+        return [hint.current, hint.list, Object.keys(hint).sort().join()];
+      };
+    });
+    await open(true);
+    for (let i = 0; i < 3; i++) {
+      const text = "burst " + i;
+      await input.fill(text);
+      await input.press("Control+Enter");
+      await page.getByText(text, { exact: true }).waitFor();
+    }
+    const keys = "current,list,receipt,revision";
+    assert.deepEqual(await observer.evaluate((read) => read()), [
+      true,
+      false,
+      keys,
+    ]);
+    await runOneAgentTurn(first, "also elsewhere");
+    assert.deepEqual(await observer.evaluate((read) => read()), [
+      true,
+      true,
+      keys,
+    ]);
+  },
+);
