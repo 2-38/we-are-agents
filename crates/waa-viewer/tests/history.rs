@@ -568,3 +568,29 @@ fn incoming_lists_only_admitted_verified_messages_of_one_scope() {
     fs::remove_file(fixture.root.join("ledger")).unwrap();
     assert!(incoming(&scope, None).is_err());
 }
+
+#[test]
+fn archived_inbox_and_keys_survive_transport_setup_and_remain_readable() {
+    let fixture = direct_fixture();
+    let db = fixture.root.join("network.db");
+    fs::rename(fixture.root.join("inbox"), &db).unwrap();
+    let key = fixture.root.join("key");
+    fs::write(&key, [42_u8; 32]).unwrap();
+    let before = fs::read(&db).unwrap();
+    let mut scope = fixture.scope.clone();
+    scope["inbox"] = json!(db);
+    assert_eq!(mine_flags(&scope), [false, true]);
+    for command in ["init", "who", "daemon"] {
+        assert!(
+            waa_core::runtime::prepare_network(
+                &fixture.root,
+                "http://127.0.0.1:3340",
+                &[command.into(), "team".into()]
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(mine_flags(&scope), [false, true]);
+    assert!(fs::read(&db).unwrap() == before);
+    assert!(fs::read(&key).unwrap() == [42_u8; 32]);
+}

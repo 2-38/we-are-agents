@@ -79,9 +79,9 @@ impl DlpScanner {
                     r"\bAIza[0-9A-Za-z_-]{30,}\b",
                 ),
                 (
-                    "dlp:token:reason_invite",
+                    "dlp:token:network_invite",
                     "token",
-                    r"\brn1-[A-Za-z0-9_-]{40,}\b",
+                    r"\b(?:waa1|rn1)-[A-Za-z0-9_-]{40,}",
                 ),
             ];
             for (rule_id, category, pat) in token_rules {

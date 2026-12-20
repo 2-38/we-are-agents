@@ -1,4 +1,4 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::future::Future;
 use std::io::Cursor;
 use std::net::{TcpListener as StdTcpListener, TcpStream};
@@ -20,8 +20,8 @@ use waa_adapters::orca::{
     daemon_poll_once, run_init, run_policy_check,
 };
 use waa_core::bootstrap::{ensure_tools, find_root};
-use waa_core::runtime::{ReservedRefusingPort, create_dir_0700, isolated_env};
-use waa_core::{ReasonClient, ReasonError, ReasonTransport};
+
+use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 use waa_identity::{IdentityGate, initialize_identity};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
 use waa_policy::config::SecretString;
@@ -70,11 +70,11 @@ impl LlmDriver for SpyLlm {
 
 type RecordedCalls = Arc<Mutex<Vec<(String, Map<String, Value>)>>>;
 
-struct FakeReason {
+struct FakeNetwork {
     calls: RecordedCalls,
 }
 
-impl FakeReason {
+impl FakeNetwork {
     fn new() -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
@@ -82,8 +82,8 @@ impl FakeReason {
     }
 }
 
-impl ReasonTransport for FakeReason {
-    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+impl NetworkTransport for FakeNetwork {
+    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, NetworkError> {
         self.calls.lock().unwrap().push((op.to_string(), fields));
         match op {
             "register" => Ok(json!({"address": "kan/orca-main"})),
@@ -142,7 +142,7 @@ fn orca_init_policy_check_mcp_anti_self_approval_and_non_tty_refusal() {
 
     let binding = MailboxBinding {
         path: root.join("orca-binding.json"),
-        reason_state: root.join("reason"),
+        network_state: root.join("reason"),
         workspace: root.clone(),
         identity: Some(own_dir.join("profile.json")),
     };
@@ -150,7 +150,7 @@ fn orca_init_policy_check_mcp_anti_self_approval_and_non_tty_refusal() {
         AgentMailbox::new(
             binding,
             DEFAULT_ORCA_SESSION,
-            FakeReason::new(),
+            FakeNetwork::new(),
             AdapterKind::Orca,
         )
         .unwrap(),
@@ -304,7 +304,7 @@ async fn local_pull_mode_e1_writes_0600_status_without_raw_body() {
     assert_eq!(saved["approval_id"], "apr_0123456789abcdef");
 }
 
-// --- Full E2E Daemon Loopback Test Helpers (real iroh-relay + 2 real reason-network daemons) ---
+// --- Full E2E Daemon Loopback Test Helpers (real iroh-relay + 2 real WAA daemons) ---
 
 struct ManagedChild(Option<Child>);
 impl Drop for ManagedChild {
@@ -328,84 +328,6 @@ fn wait_until<T, F: FnMut() -> Option<T>>(timeout: Duration, mut f: F) -> T {
         );
         thread::sleep(Duration::from_millis(100));
     }
-}
-
-fn spawn_reason_daemon(
-    binary: &Path,
-    state: &Path,
-    machine: &str,
-    rejected_proxy: &str,
-) -> ManagedChild {
-    let mut env = isolated_env(state, machine).unwrap();
-    for k in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        env.insert(k.to_string(), rejected_proxy.to_string());
-    }
-    env.insert(
-        "NO_PROXY".to_string(),
-        "localhost,127.0.0.1,::1".to_string(),
-    );
-    env.insert(
-        "no_proxy".to_string(),
-        "localhost,127.0.0.1,::1".to_string(),
-    );
-    create_dir_0700(state).unwrap();
-    fs::write(
-        state.join("config.toml"),
-        "share_unmanaged = false\nlan = false\ntray = false\nreason = false\nauto_update = false\n",
-    )
-    .unwrap();
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.join("process.log"))
-        .unwrap();
-    let log_err = log.try_clone().unwrap();
-    let child = Command::new(binary)
-        .arg("daemon")
-        .current_dir(state)
-        .env_clear()
-        .envs(&env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(log_err))
-        .spawn()
-        .unwrap();
-    wait_until(Duration::from_secs(20), || {
-        let mut client = ReasonClient::connect(state).ok()?;
-        let mut req = Map::new();
-        req.insert("all".into(), Value::Bool(true));
-        client.request("who", req).ok()?;
-        Some(())
-    });
-    ManagedChild(Some(child))
-}
-
-fn restart_after_membership(
-    mut old: ManagedChild,
-    binary: &Path,
-    state: &Path,
-    machine: &str,
-    proxy: &str,
-) -> ManagedChild {
-    if let Some(mut c) = old.0.take() {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if matches!(c.try_wait(), Ok(Some(_))) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    spawn_reason_daemon(binary, state, machine, proxy)
 }
 
 #[tokio::test]
@@ -458,21 +380,15 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
         .ok()
     });
 
-    // 2. Start two real reason-network daemons (Alice peer & Bob Orca owner) and form a team.
-    let proxy_guard = ReservedRefusingPort::bind().unwrap();
-    let proxy_url = proxy_guard.proxy_url();
-    let alice_state = tmp.join("alice-reason");
-    let bob_state = tmp.join("bob-reason");
-    let alice_d = spawn_reason_daemon(
-        &tools["reason-network"],
-        &alice_state,
-        "alice-e2e",
-        &proxy_url,
-    );
-    let bob_d = spawn_reason_daemon(&tools["reason-network"], &bob_state, "bob-e2e", &proxy_url);
+    // 2. Start two real WAA daemons (Alice peer & Bob Orca owner) and form a team.
+    let relay = format!("http://127.0.0.1:{relay_port}");
+    let alice_state = tmp.join("alice");
+    let bob_state = tmp.join("bob");
+    let _alice_d = waa_network::Running::start(&alice_state, &relay).unwrap();
+    let _bob_d = waa_network::Running::start(&bob_state, &relay).unwrap();
 
     {
-        let mut c = ReasonClient::connect(&alice_state).unwrap();
+        let mut c = NetworkClient::connect(&alice_state).unwrap();
         let mut req = Map::new();
         req.insert("name".into(), Value::from("orca-e2e-team"));
         req.insert("person".into(), Value::from("alice"));
@@ -482,16 +398,9 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
         );
         c.request("create_team", req).unwrap();
     }
-    let _alice_d = restart_after_membership(
-        alice_d,
-        &tools["reason-network"],
-        &alice_state,
-        "alice-e2e",
-        &proxy_url,
-    );
 
     let ticket = {
-        let mut c = ReasonClient::connect(&alice_state).unwrap();
+        let mut c = NetworkClient::connect(&alice_state).unwrap();
         let mut req = Map::new();
         req.insert("new".into(), Value::Bool(false));
         c.request("link", req).unwrap()["ticket"]
@@ -500,19 +409,12 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
             .to_string()
     };
     {
-        let mut c = ReasonClient::connect(&bob_state).unwrap();
+        let mut c = NetworkClient::connect(&bob_state).unwrap();
         let mut req = Map::new();
         req.insert("ticket".into(), Value::from(ticket));
         req.insert("person".into(), Value::from("bob"));
         c.request("join", req).unwrap();
     }
-    let _bob_d = restart_after_membership(
-        bob_d,
-        &tools["reason-network"],
-        &bob_state,
-        "bob-e2e",
-        &proxy_url,
-    );
 
     // 3. Create enrolled Ed25519 identities for Alice and Bob.
     let alice_id_dir = tmp.join("alice-id");
@@ -559,7 +461,7 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
     write_0600(&policy_path, &pol_text);
     let policy = PolicyConfig::load(&policy_path).unwrap();
 
-    // 6. Register Alice (MCP mailbox) & Bob (Orca mailbox) on their real Reason daemons.
+    // 6. Register Alice (MCP mailbox) & Bob (Orca mailbox) on their real WAA daemons.
     let alice_ws = tmp.join("alice-ws");
     let bob_ws = tmp.join("bob-ws");
     fs::create_dir(&alice_ws).unwrap();
@@ -568,12 +470,12 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
     let alice_mb = AgentMailbox::new(
         MailboxBinding {
             path: tmp.join("alice.json"),
-            reason_state: alice_state.clone(),
+            network_state: alice_state.clone(),
             workspace: alice_ws,
             identity: Some(alice_id_dir.join("profile.json")),
         },
         "alice-sess",
-        ReasonClient::connect(&alice_state).unwrap(),
+        NetworkClient::connect(&alice_state).unwrap(),
         AdapterKind::Mcp,
     )
     .unwrap();
@@ -581,14 +483,14 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
 
     let bob_binding = MailboxBinding {
         path: tmp.join("bob-orca.json"),
-        reason_state: bob_state.clone(),
+        network_state: bob_state.clone(),
         workspace: bob_ws,
         identity: Some(bob_id_dir.join("profile.json")),
     };
     let bob_mb = AgentMailbox::new(
         bob_binding.clone(),
         DEFAULT_ORCA_SESSION,
-        ReasonClient::connect(&bob_state).unwrap(),
+        NetworkClient::connect(&bob_state).unwrap(),
         AdapterKind::Orca,
     )
     .unwrap();
@@ -617,9 +519,9 @@ async fn e2e_loopback_peer_to_orca_daemon_webhook_approve_signed_reply() {
     let sent_res = alice_mb.call("send_message", &send_args).unwrap();
     let orig_msg_id = sent_res["ids"][0].as_str().unwrap().to_string();
 
-    // Wait until Bob's Reason daemon receives Alice's signed message.
+    // Wait until Bob's WAA daemon receives Alice's signed message.
     wait_until(Duration::from_secs(20), || {
-        let mut c = ReasonClient::connect(&bob_state).ok()?;
+        let mut c = NetworkClient::connect(&bob_state).ok()?;
         let mut req = Map::new();
         req.insert("key".into(), Value::from(bob_mb.key()));
         req.insert("peek".into(), Value::Bool(true));

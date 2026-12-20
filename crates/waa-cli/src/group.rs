@@ -95,7 +95,7 @@ pub(super) enum GroupCommands {
         no_sync: bool,
     },
 
-    /// Rebroadcast the current owner-signed manifest to group peers over Reason
+    /// Rebroadcast the current owner-signed manifest to group peers over WAA
     Sync {
         #[arg(long)]
         group: String,

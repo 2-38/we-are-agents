@@ -4,7 +4,7 @@ use super::{OrcaError, notice, orca_journal_digest};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use waa_core::{ReasonClient, ReasonTransport};
+use waa_core::{NetworkClient, NetworkTransport};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, McpServer, McpToolDef};
 use waa_policy::{
     AuditEntry, AuditLog, DlpScanner, EvaluationKind, GroupGuardStore, GroupHistoryStore,
@@ -33,7 +33,7 @@ struct JudgedTool {
     rt: tokio::runtime::Handle,
 }
 
-pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
+pub fn create_orca_mcp_server<R: NetworkTransport + 'static>(
     mailbox: Arc<AgentMailbox<R>>,
     policy_path: std::path::PathBuf,
     driver: Arc<dyn LlmDriver>,
@@ -115,7 +115,7 @@ pub fn create_orca_mcp_server<R: ReasonTransport + 'static>(
     Ok(server)
 }
 
-fn register_directory<R: ReasonTransport + 'static>(
+fn register_directory<R: NetworkTransport + 'static>(
     server: &mut McpServer,
     mailbox: &Arc<AgentMailbox<R>>,
 ) {
@@ -143,7 +143,7 @@ fn register_directory<R: ReasonTransport + 'static>(
     }
 }
 
-fn register_pending<R: ReasonTransport + 'static>(
+fn register_pending<R: NetworkTransport + 'static>(
     server: &mut McpServer,
     mb: Arc<AgentMailbox<R>>,
     path: PathBuf,
@@ -251,7 +251,7 @@ fn register_projection(server: &mut McpServer, judge: JudgedTool) {
         });
 }
 
-fn register_reply<R: ReasonTransport + 'static>(
+fn register_reply<R: NetworkTransport + 'static>(
     server: &mut McpServer,
     mb: Arc<AgentMailbox<R>>,
     ob: Arc<Mutex<OutboxStore>>,
@@ -278,7 +278,7 @@ fn register_reply<R: ReasonTransport + 'static>(
  });
 }
 
-fn propose_reply<R: ReasonTransport>(
+fn propose_reply<R: NetworkTransport>(
     args: &Map<String, Value>,
     mb: &AgentMailbox<R>,
     ob: &Mutex<OutboxStore>,
@@ -450,7 +450,7 @@ fn propose_reply<R: ReasonTransport>(
     }
 }
 
-fn register_group_reads<R: ReasonTransport + 'static>(
+fn register_group_reads<R: NetworkTransport + 'static>(
     server: &mut McpServer,
     mailbox: &Arc<AgentMailbox<R>>,
     policy_path: &Path,
@@ -568,7 +568,7 @@ fn register_group_reads<R: ReasonTransport + 'static>(
     }
 }
 
-fn register_group_post<R: ReasonTransport + 'static>(
+fn register_group_post<R: NetworkTransport + 'static>(
     server: &mut McpServer,
     mb: Arc<AgentMailbox<R>>,
     ob: Arc<Mutex<OutboxStore>>,
@@ -597,7 +597,7 @@ fn register_group_post<R: ReasonTransport + 'static>(
  });
 }
 
-fn propose_group_post<R: ReasonTransport>(
+fn propose_group_post<R: NetworkTransport>(
     args: &Map<String, Value>,
     mb: &AgentMailbox<R>,
     ob: &Mutex<OutboxStore>,
@@ -881,7 +881,7 @@ pub fn run_mcp(binding_path: &Path, policy_path: &Path, session: &str) -> Result
     } else {
         build_driver_from_policy(&policy)?
     });
-    let reason = ReasonClient::connect(&binding.reason_state)?;
+    let reason = NetworkClient::connect(&binding.network_state)?;
     let mut mb = AgentMailbox::new(binding, session, reason, AdapterKind::Orca)?;
     if policy.groups_dir().exists() || !policy.groups.is_empty() {
         mb = mb.with_groups_dir(policy.groups_dir());

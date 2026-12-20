@@ -34,7 +34,7 @@ pub fn is_valid_group_id(value: &str) -> bool {
             .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
-/// Validates that a member address is an explicit Reason mailbox address (no wildcards, no empty machine).
+/// Validates that a member address is an explicit WAA mailbox address (no wildcards, no empty machine).
 pub fn is_explicit_member_address(address: &str) -> bool {
     if !is_valid_address(address) {
         return false;

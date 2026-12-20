@@ -23,5 +23,6 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+waa-core.workspace = true
 tempfile.workspace = true
 waa-mailbox.workspace = true

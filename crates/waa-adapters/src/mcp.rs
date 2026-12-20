@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use waa_core::{ReasonClient, ReasonTransport};
+use waa_core::{NetworkClient, NetworkTransport};
 use waa_mailbox::{
     AdapterKind, AgentMailbox, MailboxBinding, MailboxError, McpServer,
     SIGNED_MAILBOX_INSTRUCTIONS, build_signed_mailbox_server,
@@ -14,7 +14,7 @@ pub const DEFAULT_MCP_SESSION: &str = "default";
 ///
 /// Enforces mandatory Ed25519 signing, local `team.json` verification, replay ledger admission,
 /// explicit `offered`-ID acknowledgment, and quarantine framing without leaking quarantined bodies.
-pub fn create_signed_mcp_server<R: ReasonTransport + 'static>(
+pub fn create_signed_mcp_server<R: NetworkTransport + 'static>(
     binding: MailboxBinding,
     session: &str,
     reason: R,
@@ -49,7 +49,7 @@ pub fn run_mcp(binding_path: &Path, session: &str) -> Result<(), MailboxError> {
             "Signed MCP server requires a local signed identity profile",
         ));
     }
-    let reason = ReasonClient::connect(&binding.reason_state)?;
+    let reason = NetworkClient::connect(&binding.network_state)?;
     let (mailbox, server) = create_signed_mcp_server(binding, session, reason)?;
     mailbox.register()?;
     server.run_stdio()

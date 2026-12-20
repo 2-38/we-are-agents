@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use waa_core::{ReasonError, ReasonTransport};
+use waa_core::{NetworkError, NetworkTransport};
 use waa_identity::{IdentityGate, PREFIX, initialize_identity};
 use waa_mailbox::{
     AdapterKind, AgentMailbox, MailboxBinding, SIGNED_MAILBOX_INSTRUCTIONS, WakeJournal,
@@ -14,7 +14,7 @@ use waa_mailbox::{
 };
 
 #[derive(Clone, Default)]
-struct FakeReasonState {
+struct FakeNetworkState {
     calls: Vec<(String, Map<String, Value>)>,
     messages: Vec<Value>,
     text: String,
@@ -24,15 +24,15 @@ struct FakeReasonState {
 }
 
 #[derive(Clone)]
-struct FakeReason {
-    state: Arc<Mutex<FakeReasonState>>,
+struct FakeNetwork {
+    state: Arc<Mutex<FakeNetworkState>>,
     delay: Duration,
 }
 
-impl FakeReason {
+impl FakeNetwork {
     fn new() -> Self {
         Self {
-            state: Arc::new(Mutex::new(FakeReasonState {
+            state: Arc::new(Mutex::new(FakeNetworkState {
                 text: "REJECTED ENGINE AGGREGATE".to_string(),
                 ..Default::default()
             })),
@@ -41,8 +41,8 @@ impl FakeReason {
     }
 }
 
-impl ReasonTransport for FakeReason {
-    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+impl NetworkTransport for FakeNetwork {
+    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, NetworkError> {
         {
             let mut st = self.state.lock().unwrap();
             st.active += 1;
@@ -72,9 +72,9 @@ impl ReasonTransport for FakeReason {
                 "text": st.text,
             })),
             "who" => Ok(json!({ "machine": "workstation", "sessions": [] })),
-            "delivered" if st.fail_delivery => {
-                Err(ReasonError::Protocol("PRIVATE TRANSPORT ERROR".to_string()))
-            }
+            "delivered" if st.fail_delivery => Err(NetworkError::Protocol(
+                "PRIVATE TRANSPORT ERROR".to_string(),
+            )),
             _ => Ok(json!({ "ok": true })),
         }
     }
@@ -105,7 +105,7 @@ fn setup_signed_env() -> (tempfile::TempDir, MailboxBinding, IdentityGate) {
     std::fs::write(
         &binding_path,
         json!({
-            "reason_state": "reason",
+            "network_state": "reason",
             "workspace": ".",
             "identity": "own/profile.json",
         })
@@ -122,11 +122,11 @@ fn pi_and_openclaw_golden_session_key_and_idempotency_bytes() {
     let (_dir, binding, _peer) = setup_signed_env();
     let compat_binding = MailboxBinding {
         path: binding.path.clone(),
-        reason_state: PathBuf::from("/tmp/waa-compat-state"),
+        network_state: PathBuf::from("/tmp/waa-compat-state"),
         workspace: PathBuf::from("/tmp/waa-compat-workspace"),
         identity: binding.identity.clone(),
     };
-    let reason = FakeReason::new();
+    let reason = FakeNetwork::new();
     let state = Arc::clone(&reason.state);
     let pi = AgentMailbox::new(
         compat_binding.clone(),
@@ -180,7 +180,7 @@ fn pi_and_openclaw_golden_session_key_and_idempotency_bytes() {
 #[test]
 fn offered_id_enforcement_mixed_ack_retry_and_quarantine() {
     let (_dir, binding, peer) = setup_signed_env();
-    let reason = FakeReason::new();
+    let reason = FakeNetwork::new();
     let st = Arc::clone(&reason.state);
 
     let good_env = peer
@@ -263,7 +263,7 @@ fn offered_id_enforcement_mixed_ack_retry_and_quarantine() {
 #[test]
 fn parallel_calls_serialize_transport_and_ack_admission() {
     let (_dir, binding, peer) = setup_signed_env();
-    let mut reason = FakeReason::new();
+    let mut reason = FakeNetwork::new();
     reason.delay = Duration::from_millis(5);
     let st = Arc::clone(&reason.state);
     st.lock().unwrap().messages = (0..2)
@@ -313,7 +313,7 @@ fn parallel_calls_serialize_transport_and_ack_admission() {
 fn jsonl_bridge_sanitizes_errors_and_mcp_server_exposes_signed_tools() {
     let (_dir, binding, _peer) = setup_signed_env();
     let mailbox = Arc::new(
-        AgentMailbox::new(binding, "main", FakeReason::new(), AdapterKind::OpenClaw).unwrap(),
+        AgentMailbox::new(binding, "main", FakeNetwork::new(), AdapterKind::OpenClaw).unwrap(),
     );
 
     let input = concat!(
@@ -397,7 +397,7 @@ fn wake_journal_deduplicates_across_reopen() {
 #[test]
 fn caches_registration_and_machine_across_steady_state_calls_and_supports_check_inbox_wait_secs() {
     let (_dir, binding, peer) = setup_signed_env();
-    let reason = FakeReason::new();
+    let reason = FakeNetwork::new();
     let st = Arc::clone(&reason.state);
     let body = peer
         .sign(
@@ -451,7 +451,7 @@ fn caches_registration_and_machine_across_steady_state_calls_and_supports_check_
     assert_eq!(who_count, 1, "steady-state calls should cache machine once");
     assert_eq!(inbox_waits, vec![5, 0]);
 
-    // Invalid wait_secs values are rejected without touching Reason transport.
+    // Invalid wait_secs values are rejected without touching WAA transport.
     for bad in [json!(11), json!(-1), json!("5"), json!(1.5)] {
         let mut bad_args = Map::new();
         bad_args.insert("wait_secs".into(), bad);
@@ -461,12 +461,16 @@ fn caches_registration_and_machine_across_steady_state_calls_and_supports_check_
 
 #[test]
 fn reregisters_automatically_when_engine_reports_unregistered_session() {
-    struct ExpiringReason {
+    struct ExpiringNetwork {
         calls: Arc<Mutex<Vec<String>>>,
         expired_once: bool,
     }
-    impl ReasonTransport for ExpiringReason {
-        fn request(&mut self, op: &str, _fields: Map<String, Value>) -> Result<Value, ReasonError> {
+    impl NetworkTransport for ExpiringNetwork {
+        fn request(
+            &mut self,
+            op: &str,
+            _fields: Map<String, Value>,
+        ) -> Result<Value, NetworkError> {
             self.calls.lock().unwrap().push(op.to_string());
             match op {
                 "register" => Ok(json!({ "address": "fukumoto/openclaw-main" })),
@@ -474,7 +478,7 @@ fn reregisters_automatically_when_engine_reports_unregistered_session() {
                 "inbox" => {
                     if !self.expired_once {
                         self.expired_once = true;
-                        return Err(ReasonError::Protocol("unknown session".to_string()));
+                        return Err(NetworkError::Protocol("unknown session".to_string()));
                     }
                     Ok(json!({ "text": "", "messages": [] }))
                 }
@@ -485,7 +489,7 @@ fn reregisters_automatically_when_engine_reports_unregistered_session() {
 
     let (_dir, binding, _peer) = setup_signed_env();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let reason = ExpiringReason {
+    let reason = ExpiringNetwork {
         calls: Arc::clone(&calls),
         expired_once: false,
     };
@@ -503,17 +507,17 @@ fn reregisters_automatically_when_engine_reports_unregistered_session() {
 #[test]
 fn receiver_recovers_after_same_address_owner_console_exits() {
     struct Handoff(Arc<Mutex<Vec<String>>>);
-    impl ReasonTransport for Handoff {
-        fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+    impl NetworkTransport for Handoff {
+        fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, NetworkError> {
             let mut calls = self.0.lock().unwrap();
             calls.push(op.into());
             match op {
-                "register"=>Ok(json!({"address":"owner/one"})),
-                "inbox" if calls.len()>2=>{
-                    assert_eq!(fields["peek"],true);
+                "register" => Ok(json!({"address":"owner/one"})),
+                "inbox" if calls.len() > 2 => {
+                    assert_eq!(fields["peek"], true);
                     Ok(json!({"messages":[],"text":""}))
-                },
-                _=>Err(ReasonError::Protocol("this session isn't registered with Reason Network; restart the agent session, or use the reason-network tools".into()))
+                }
+                _ => Err(NetworkError::Protocol("session not registered".into())),
             }
         }
     }

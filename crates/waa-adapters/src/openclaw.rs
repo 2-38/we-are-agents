@@ -12,7 +12,7 @@ use thiserror::Error;
 use url::Url;
 
 use waa_core::validation::{dedup_message_ids, expand_tilde, resolve_local_path, resolve_path};
-use waa_core::{ReasonClient, ReasonError, ReasonTransport};
+use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 use waa_mailbox::{
     AdapterKind, AgentMailbox, MailboxBinding, MailboxError, SIGNED_MAILBOX_INSTRUCTIONS,
     WakeJournal, build_signed_mailbox_server, python_json_string_array,
@@ -48,27 +48,27 @@ impl OpenClawError {
 impl From<MailboxError> for OpenClawError {
     fn from(err: MailboxError) -> Self {
         match err {
-            MailboxError::Reason(re) => Self::from(re),
+            MailboxError::Network(re) => Self::from(re),
             other => Self::Fatal(other.to_string()),
         }
     }
 }
 
-impl From<ReasonError> for OpenClawError {
-    fn from(err: ReasonError) -> Self {
+impl From<NetworkError> for OpenClawError {
+    fn from(err: NetworkError) -> Self {
         if err.is_recoverable_transport() {
             Self::Recoverable("OpenClaw mailbox transport interrupted".to_string())
         } else {
             match err {
-                ReasonError::Protocol(_) => Self::Fatal(
+                NetworkError::Protocol(_) => Self::Fatal(
                     "OpenClaw mailbox protocol failed; inspect local configuration; response omitted"
                         .to_string(),
                 ),
-                ReasonError::Io(_) => Self::Fatal(
+                NetworkError::Io(_) => Self::Fatal(
                     "OpenClaw mailbox transport configuration failed; inspect local paths and permissions; response omitted"
                         .to_string(),
                 ),
-                ReasonError::Disconnected(_) => {
+                NetworkError::Disconnected(_) => {
                     Self::Recoverable("OpenClaw mailbox transport interrupted".to_string())
                 }
             }
@@ -175,7 +175,7 @@ impl OpenClawBinding {
     }
 
     pub fn digest(&self) -> String {
-        let state = self.mailbox.reason_state.to_string_lossy();
+        let state = self.mailbox.network_state.to_string_lossy();
         let ws = self.mailbox.workspace.to_string_lossy();
         let id = self
             .mailbox
@@ -335,7 +335,7 @@ pub async fn wake_once<R, H>(
     journal: &mut WakeJournal,
 ) -> Result<&'static str, OpenClawError>
 where
-    R: ReasonTransport,
+    R: NetworkTransport,
     H: HookTransport,
 {
     let result = mailbox.call("poll", &Map::new())?;
@@ -440,7 +440,7 @@ pub async fn run_wake_with_timings(
 
     loop {
         let cycle: Result<bool, OpenClawError> = async {
-            let reason = ReasonClient::connect(&binding.mailbox.reason_state)?;
+            let reason = NetworkClient::connect(&binding.mailbox.network_state)?;
             let mailbox = AgentMailbox::new(
                 binding.mailbox.clone(),
                 binding.session.clone(),
@@ -494,7 +494,7 @@ pub async fn run_wake_with_timings(
 pub fn run_inbox(binding_path: &Path, session: &str) -> Result<(), OpenClawError> {
     let binding = MailboxBinding::load(binding_path, "OpenClaw")
         .map_err(|e| OpenClawError::fatal(e.to_string()))?;
-    let reason = ReasonClient::connect(&binding.reason_state)?;
+    let reason = NetworkClient::connect(&binding.network_state)?;
     let mailbox = Arc::new(AgentMailbox::new(
         binding,
         session,

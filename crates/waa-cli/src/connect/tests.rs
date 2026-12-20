@@ -15,7 +15,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, Link) {
     save(
         &root,
         "binding.json",
-        &json!({"reason_state":root,"workspace":root,"identity":local.join("profile.json")}),
+        &json!({"network_state":root,"workspace":root,"identity":local.join("profile.json")}),
     )
     .unwrap();
     let policy = root.join("policy.toml");
@@ -136,11 +136,11 @@ fn expired_permission_cannot_revive_when_wall_clock_rolls_back() {
 
 #[test]
 fn watch_only_matches_a_fresh_purpose_bound_signed_reply() {
-    use waa_core::{ReasonError, ReasonTransport};
+    use waa_core::{NetworkError, NetworkTransport};
     type Fields = serde_json::Map<String, Value>;
     struct Relay(&'static str, &'static str, Arc<Mutex<Value>>);
-    impl ReasonTransport for Relay {
-        fn request(&mut self, op: &str, args: Fields) -> std::result::Result<Value, ReasonError> {
+    impl NetworkTransport for Relay {
+        fn request(&mut self, op: &str, args: Fields) -> std::result::Result<Value, NetworkError> {
             Ok(match op {
                 "register" => json!({"address":self.0}),
                 "who" => json!({"machine":self.1,"sessions":[]}),

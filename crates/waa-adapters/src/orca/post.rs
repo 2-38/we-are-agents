@@ -1,4 +1,4 @@
-use waa_core::ReasonTransport;
+use waa_core::NetworkTransport;
 use waa_identity::GroupManifest;
 use waa_mailbox::{AgentMailbox, GroupFanoutResult, MailboxError};
 use waa_policy::{AutonomyMode, GroupHistoryEntry, JudgeConfidence, JudgeVerdict, utc_now_iso8601};
@@ -26,7 +26,7 @@ pub(super) struct GroupPost<'a> {
 }
 
 impl GroupPost<'_> {
-    pub fn send<R: ReasonTransport>(
+    pub fn send<R: NetworkTransport>(
         &self,
         mailbox: &AgentMailbox<R>,
         manifest: &GroupManifest,

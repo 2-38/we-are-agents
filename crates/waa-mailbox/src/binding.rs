@@ -9,7 +9,7 @@ use crate::error::MailboxError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailboxBinding {
     pub path: PathBuf,
-    pub reason_state: PathBuf,
+    pub network_state: PathBuf,
     pub workspace: PathBuf,
     pub identity: Option<PathBuf>,
 }
@@ -23,20 +23,26 @@ impl MailboxBinding {
         let data: Value = serde_json::from_str(&text)
             .map_err(|_| MailboxError::msg(format!("Cannot read {label} binding JSON")))?;
 
-        let obj = data.as_object().ok_or_else(|| {
+        let mut obj = data.as_object().cloned().ok_or_else(|| {
             MailboxError::msg(format!(
-                "{label} binding requires reason_state, workspace, and optional identity"
+                "{label} binding requires network_state, workspace, and optional identity"
             ))
         })?;
+        // Existing private bindings keep their session identity. Reject ambiguous paths.
+        if !obj.contains_key("network_state")
+            && let Some(path) = obj.remove("reason_state")
+        {
+            obj.insert("network_state".into(), path);
+        }
 
-        if !obj.contains_key("reason_state")
+        if !obj.contains_key("network_state")
             || !obj.contains_key("workspace")
             || obj
                 .keys()
-                .any(|k| !matches!(k.as_str(), "reason_state" | "workspace" | "identity"))
+                .any(|k| !matches!(k.as_str(), "network_state" | "workspace" | "identity"))
         {
             return Err(MailboxError::msg(format!(
-                "{label} binding requires reason_state, workspace, and optional identity"
+                "{label} binding requires network_state, workspace, and optional identity"
             )));
         }
 
@@ -64,7 +70,7 @@ impl MailboxBinding {
                 "{label} workspace must be an existing local directory"
             )));
         }
-        let reason_state = local("reason_state")?;
+        let network_state = local("network_state")?;
         let identity = if obj.contains_key("identity") {
             Some(local("identity")?)
         } else {
@@ -73,7 +79,7 @@ impl MailboxBinding {
 
         Ok(Self {
             path: resolved,
-            reason_state,
+            network_state,
             workspace,
             identity,
         })

@@ -15,7 +15,7 @@ use waa_adapters::orca::{
     WorkerDispatchTransport, approve_outbox_item, create_orca_mcp_server,
     daemon_poll_once_with_collab, run_audit_filtered, run_init_with_mode, run_policy_check,
 };
-use waa_core::{ReasonError, ReasonTransport};
+use waa_core::{NetworkError, NetworkTransport};
 use waa_identity::{
     GroupManifest, GroupMember, GroupRole, GroupSignParams, IdentityGate, initialize_identity,
 };
@@ -101,7 +101,7 @@ impl WorkerDispatchTransport for SpyWorkerDispatcher {
 }
 
 #[derive(Clone, Default)]
-struct InMemoryReasonState {
+struct InMemoryNetworkState {
     address: String,
     machine: String,
     inbox: Vec<Value>,
@@ -112,14 +112,14 @@ struct InMemoryReasonState {
 }
 
 #[derive(Clone)]
-struct InMemoryReason {
-    state: Arc<Mutex<InMemoryReasonState>>,
+struct InMemoryNetwork {
+    state: Arc<Mutex<InMemoryNetworkState>>,
 }
 
-impl InMemoryReason {
+impl InMemoryNetwork {
     fn new(address: &str, machine: &str) -> Self {
         Self {
-            state: Arc::new(Mutex::new(InMemoryReasonState {
+            state: Arc::new(Mutex::new(InMemoryNetworkState {
                 address: address.to_string(),
                 machine: machine.to_string(),
                 ..Default::default()
@@ -136,8 +136,8 @@ impl InMemoryReason {
     }
 }
 
-impl ReasonTransport for InMemoryReason {
-    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+impl NetworkTransport for InMemoryNetwork {
+    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, NetworkError> {
         let mut st = self.state.lock().unwrap();
         match op {
             "register" => Ok(json!({ "address": st.address })),
@@ -158,7 +158,7 @@ impl ReasonTransport for InMemoryReason {
             "send" => {
                 let to = fields["to"].as_str().unwrap().to_string();
                 if st.fail_targets.contains(&to) {
-                    return Err(ReasonError::Disconnected(format!(
+                    return Err(NetworkError::Disconnected(format!(
                         "simulated send failure to {to}"
                     )));
                 }
@@ -168,8 +168,8 @@ impl ReasonTransport for InMemoryReason {
                     .get("idempotency_key")
                     .and_then(Value::as_str)
                     .map(ToString::to_string);
-                // Enforce Reason's idempotency invariant in-memory: same (to, idem) with a
-                // different payload MUST be rejected just like the real Reason daemon.
+                // Enforce WAA's idempotency invariant in-memory: same (to, idem) with a
+                // different payload MUST be rejected just like the real WAA daemon.
                 if let Some(ref k) = idem
                     && let Some((_, prev_body, _)) =
                         st.sent_idempotency.iter().find(|(prev_to, _, prev_k)| {
@@ -177,7 +177,7 @@ impl ReasonTransport for InMemoryReason {
                         })
                 {
                     if prev_body != &body {
-                        return Err(ReasonError::Protocol(
+                        return Err(NetworkError::Protocol(
                             "idempotency key reused with different payload".to_string(),
                         ));
                     }
@@ -489,7 +489,7 @@ fn assert_scoped_audit(audit: &AuditLog, policy_path: &Path) {
 }
 
 fn assert_superseded_during_prompt(
-    mailbox: &AgentMailbox<InMemoryReason>,
+    mailbox: &AgentMailbox<InMemoryNetwork>,
     policy: &PolicyConfig,
     outbox: &mut OutboxStore,
     audit: &AuditLog,
@@ -634,10 +634,10 @@ fn project_scenario(change: Option<DuringTriage>) {
         m3,
     } = create_test_group(&root, &policy);
     // Set up project_bot's mailbox & daemon dependencies.
-    let reason = InMemoryReason::new("kan/orca-koujo", "mbp");
+    let reason = InMemoryNetwork::new("kan/orca-koujo", "mbp");
     let binding = MailboxBinding {
         path: cfg_dir.join("orca-binding.json"),
-        reason_state: root.join("reason"),
+        network_state: root.join("reason"),
         workspace: root.clone(),
         identity: Some(root.join("pbot/profile.json")),
     };
@@ -1461,10 +1461,10 @@ fn group_post_idempotency_retry_reuses_turn_seq_and_rejects_conflicting_payload(
     )
     .unwrap();
 
-    let reason = InMemoryReason::new("kan/owner@host", "host");
+    let reason = InMemoryNetwork::new("kan/owner@host", "host");
     let binding = MailboxBinding {
         path: root.join("binding.json"),
-        reason_state: root.join("rn"),
+        network_state: root.join("rn"),
         workspace: root.join("ws"),
         identity: Some(owner_dir.join("profile.json")),
     };
@@ -1672,10 +1672,10 @@ fn quarantine_rollback_audit_deduplicated_same_batch_sync_and_wake_false() {
     partner_gate.set_groups_dir(root.join("partner-groups"));
     partner_gate.import_group(&export_file, &owner_pub).unwrap();
 
-    let reason = InMemoryReason::new("kan/orca-bot@host", "host");
+    let reason = InMemoryNetwork::new("kan/orca-bot@host", "host");
     let binding = MailboxBinding {
         path: orca_dir.join("orca-binding.json"),
-        reason_state: root.join("rn"),
+        network_state: root.join("rn"),
         workspace: root.join("ws"),
         identity: Some(bot_dir.join("profile.json")),
     };
@@ -2023,10 +2023,10 @@ fn group_post_partial_failure_interleaved_post_and_retry_no_duplicate() {
     peer_b_gate.set_groups_dir(root.join("groups-b"));
     peer_b_gate.import_group(&export_file, &owner_pub).unwrap();
 
-    let sender_reason = InMemoryReason::new("kan/owner@host", "host");
+    let sender_reason = InMemoryNetwork::new("kan/owner@host", "host");
     let sender_binding = MailboxBinding {
         path: root.join("owner-binding.json"),
-        reason_state: root.join("rn"),
+        network_state: root.join("rn"),
         workspace: root.join("ws"),
         identity: Some(owner_dir.join("profile.json")),
     };

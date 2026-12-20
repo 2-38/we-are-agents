@@ -19,20 +19,20 @@ use waa_adapters::t3::{
     T3Binding, T3Bridge, T3Error, T3Inbox, T3McpClient, T3Transport, create_inbox_server,
     serve_t3_bridge_io, wake_once as t3_wake_once,
 };
-use waa_core::{ReasonError, ReasonTransport};
+use waa_core::{NetworkError, NetworkTransport};
 use waa_identity::{IdentityGate, initialize_identity};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
 
 type RecordedCalls = Arc<Mutex<Vec<(String, Map<String, Value>)>>>;
 
 #[derive(Clone)]
-struct FakeReason {
+struct FakeNetwork {
     calls: RecordedCalls,
     messages: Arc<Mutex<Vec<Value>>>,
     address: String,
 }
 
-impl FakeReason {
+impl FakeNetwork {
     fn new(address: &str) -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
@@ -42,8 +42,8 @@ impl FakeReason {
     }
 }
 
-impl ReasonTransport for FakeReason {
-    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+impl NetworkTransport for FakeNetwork {
+    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, NetworkError> {
         self.calls.lock().unwrap().push((op.to_string(), fields));
         match op {
             "register" => Ok(json!({ "address": self.address })),
@@ -91,7 +91,7 @@ fn signed_waa_mcp_full_stdio_round_trip() {
     // Unsigned binding is strictly rejected by `waa mcp`.
     let unsigned_binding = MailboxBinding {
         path: root.join("unsigned.json"),
-        reason_state: root.join("reason"),
+        network_state: root.join("reason"),
         workspace: root.clone(),
         identity: None,
     };
@@ -99,18 +99,18 @@ fn signed_waa_mcp_full_stdio_round_trip() {
         create_signed_mcp_server(
             unsigned_binding,
             DEFAULT_MCP_SESSION,
-            FakeReason::new("alice/mcp")
+            FakeNetwork::new("alice/mcp")
         )
         .is_err()
     );
 
     let signed_binding = MailboxBinding {
         path: root.join("mcp.json"),
-        reason_state: root.join("reason"),
+        network_state: root.join("reason"),
         workspace: root.clone(),
         identity: Some(own_profile),
     };
-    let reason = FakeReason::new("alice/mcp-default");
+    let reason = FakeNetwork::new("alice/mcp-default");
     let calls = Arc::clone(&reason.calls);
 
     let signed_msg = peer_gate
@@ -401,7 +401,7 @@ async fn t3_wake_and_streamable_http_sse_client() {
     fs::write(
         &binding_path,
         json!({
-            "reason_state": "reason",
+            "network_state": "reason",
             "environment_id": "env-1",
             "project_id": "project-1",
             "thread_id": "thread-1",
@@ -415,7 +415,7 @@ async fn t3_wake_and_streamable_http_sse_client() {
     .unwrap();
     let binding = T3Binding::load(&binding_path).unwrap();
     let mut journal = WakeJournal::open(&binding.path, binding.digest()).unwrap();
-    let mut reason = FakeReason::new("alice/t3");
+    let mut reason = FakeNetwork::new("alice/t3");
     let signed_body = peer_gate
         .sign(
             "PRIVATE PEER TEXT",
@@ -496,13 +496,13 @@ async fn t3_wake_and_streamable_http_sse_client() {
     assert_eq!(failing_t3.sends.len(), 1);
 
     // T3 inbox MCP & JSONL bridge check.
-    let inbox = Arc::new(T3Inbox::new(binding.clone(), FakeReason::new("alice/t3")).unwrap());
+    let inbox = Arc::new(T3Inbox::new(binding.clone(), FakeNetwork::new("alice/t3")).unwrap());
     let mcp_srv = create_inbox_server(Arc::clone(&inbox));
     assert_eq!(
         mcp_srv.tool_names(),
         vec!["ack_messages", "check_inbox", "identity", "send_message"]
     );
-    let bridge = T3Bridge::new(T3Inbox::new(binding, FakeReason::new("alice/t3")).unwrap());
+    let bridge = T3Bridge::new(T3Inbox::new(binding, FakeNetwork::new("alice/t3")).unwrap());
     let mut b_in = Cursor::new(b"{\"id\":1,\"op\":\"identity\"}\n{\"id\":2,\"op\":\"bad\"}\n");
     let mut b_out = Vec::new();
     serve_t3_bridge_io(&bridge, &mut b_in, &mut b_out).unwrap();
@@ -528,7 +528,7 @@ async fn openclaw_wake_and_hook_http_classification() {
     fs::write(
         &mailbox_path,
         json!({
-            "reason_state": "reason",
+            "network_state": "reason",
             "workspace": ".",
             "identity": own_profile.to_string_lossy(),
         })
@@ -581,7 +581,7 @@ async fn openclaw_wake_and_hook_http_classification() {
     .unwrap();
     let binding = OpenClawBinding::load(&wake_path).unwrap();
     let mut journal = WakeJournal::open(&binding.path, binding.digest()).unwrap();
-    let reason = FakeReason::new("alice/openclaw-main");
+    let reason = FakeNetwork::new("alice/openclaw-main");
     let signed = peer_gate
         .sign(
             "PRIVATE OC BODY",
@@ -657,7 +657,7 @@ fn binding_validation_rejects_unsafe_urls_and_mismatched_sessions() {
         fs::write(
             &t3_path,
             json!({
-                "reason_state": "reason",
+                "network_state": "reason",
                 "environment_id": "env-1",
                 "project_id": "proj-1",
                 "thread_id": "thread-1",
@@ -679,7 +679,7 @@ fn binding_validation_rejects_unsafe_urls_and_mismatched_sessions() {
     fs::write(
         &mb_path,
         json!({
-            "reason_state": "reason",
+            "network_state": "reason",
             "workspace": ".",
             "identity": own_profile.to_string_lossy(),
         })
@@ -724,7 +724,7 @@ fn binding_validation_rejects_unsafe_urls_and_mismatched_sessions() {
     // Unsigned mailbox rejected by OpenClaw.
     fs::write(
         &mb_path,
-        json!({"reason_state": "reason", "workspace": "."}).to_string(),
+        json!({"network_state": "reason", "workspace": "."}).to_string(),
     )
     .unwrap();
     fs::write(&oc_path, base.to_string()).unwrap();

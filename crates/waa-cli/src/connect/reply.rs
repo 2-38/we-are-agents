@@ -21,7 +21,7 @@ fn allowed(decision: OutboundDecision) -> bool {
     )
 }
 
-fn verify_id(link: &Link, ctx: &Context, mb: &AgentMailbox<ReasonClient>, id: &str) -> Result<()> {
+fn verify_id(link: &Link, ctx: &Context, mb: &AgentMailbox<NetworkClient>, id: &str) -> Result<()> {
     let directory = mb.call("list_team", &Default::default())?;
     require(
         unique_route(&directory, &link.from),

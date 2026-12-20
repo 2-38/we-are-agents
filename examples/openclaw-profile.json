@@ -4,12 +4,8 @@
       "waa": {
         "enabled": true,
         "transport": "stdio",
-        "command": "/absolute/path/to/uv",
+        "command": "/absolute/path/to/waa",
         "args": [
-          "--directory",
-          "/absolute/path/we-are-agents",
-          "run",
-          "waa",
           "openclaw",
           "inbox",
           "--binding",

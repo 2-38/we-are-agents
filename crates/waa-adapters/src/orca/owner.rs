@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use uuid::Uuid;
-use waa_core::{ReasonClient, ReasonTransport};
+use waa_core::{NetworkClient, NetworkTransport};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding};
 use waa_policy::{
     AuditEntry, AuditLog, DlpScanner, GroupHistoryStore, JudgeVerdict, OutboxRecord, OutboxStore,
@@ -33,7 +33,7 @@ pub fn approve_outbox_item<R, F>(
     confirm: F,
 ) -> Result<Value, OrcaError>
 where
-    R: ReasonTransport,
+    R: NetworkTransport,
     F: FnOnce(&OutboxRecord, &str) -> bool,
 {
     if !is_tty {
@@ -181,7 +181,7 @@ fn checked_body<'a>(
     Ok(final_body)
 }
 
-fn send_group<R: ReasonTransport>(
+fn send_group<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,
     gid: &str,
@@ -235,7 +235,7 @@ fn send_group<R: ReasonTransport>(
         .collect())
 }
 
-fn send_direct<R: ReasonTransport>(
+fn send_direct<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     record: &OutboxRecord,
     final_body: &str,
@@ -290,7 +290,7 @@ pub fn run_approve(
     let policy = PolicyConfig::load(policy_path)?;
     let mut outbox = OutboxStore::open(&policy.outbox_db_path())?;
     let audit = AuditLog::open(&policy.audit_log_path())?;
-    let reason = ReasonClient::connect(&binding.reason_state)?;
+    let reason = NetworkClient::connect(&binding.network_state)?;
     let mut mailbox = AgentMailbox::new(binding, session, reason, AdapterKind::Orca)?;
     if policy.groups_dir().exists() || !policy.groups.is_empty() {
         mailbox = mailbox.with_groups_dir(policy.groups_dir());

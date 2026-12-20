@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -11,69 +9,9 @@ use serde_json::json;
 use url::Url;
 
 use crate::error::CoreError;
-use crate::validation::resolve_path;
 
 const BLOCKED_NETWORK_SUBCOMMANDS: &[&str] = &["setup", "upgrade", "relay", "proof"];
-const REQUIRED_FALSE_CONFIG_KEYS: &[&str] =
-    &["share_unmanaged", "lan", "tray", "reason", "auto_update"];
-const STRIPPED_ENV_PREFIXES: &[&str] = &[
-    "CLAUDE",
-    "CODEX_",
-    "CURSOR_",
-    "GEMINI_",
-    "OPENCODE_",
-    "REASON_NETWORK_",
-];
-
-/// Base environment variables for running `reason-network` with an explicit state directory.
-pub fn network_env(state: &Path) -> Result<BTreeMap<String, String>, CoreError> {
-    let resolved = resolve_path(state)?;
-    let mut env_map: BTreeMap<String, String> = env::vars().collect();
-    env_map.insert(
-        "REASON_NETWORK_HOME".to_string(),
-        resolved.to_string_lossy().into_owned(),
-    );
-    env_map.insert("REASON_NETWORK_NO_SERVICE".to_string(), "1".to_string());
-    env_map.insert("REASON_NETWORK_NO_UPDATE".to_string(), "1".to_string());
-    env_map.insert("REASON_NETWORK_NO_TRAY".to_string(), "1".to_string());
-    env_map.insert("DO_NOT_TRACK".to_string(), "1".to_string());
-    Ok(env_map)
-}
-
-/// Isolated environment for synthetic smoke daemons (no inherited live agent state).
-pub fn isolated_env(state: &Path, machine: &str) -> Result<BTreeMap<String, String>, CoreError> {
-    create_dir_0700(state)?;
-    let empty_claude = state.join("empty-claude");
-    create_dir_0700(&empty_claude)?;
-
-    let resolved_state = resolve_path(state)?;
-    let resolved_claude = resolve_path(&empty_claude)?;
-
-    let mut env_map: BTreeMap<String, String> = network_env(state)?
-        .into_iter()
-        .filter(|(key, _)| {
-            !STRIPPED_ENV_PREFIXES
-                .iter()
-                .any(|prefix| key.starts_with(prefix))
-        })
-        .collect();
-
-    env_map.insert(
-        "REASON_NETWORK_HOME".to_string(),
-        resolved_state.to_string_lossy().into_owned(),
-    );
-    env_map.insert("REASON_NETWORK_MACHINE".to_string(), machine.to_string());
-    env_map.insert("REASON_NETWORK_NO_SERVICE".to_string(), "1".to_string());
-    env_map.insert("REASON_NETWORK_NO_UPDATE".to_string(), "1".to_string());
-    env_map.insert("REASON_NETWORK_NO_TRAY".to_string(), "1".to_string());
-    env_map.insert("REASON_NETWORK_NO_MDNS".to_string(), "1".to_string());
-    env_map.insert(
-        "CLAUDE_CONFIG_DIR".to_string(),
-        resolved_claude.to_string_lossy().into_owned(),
-    );
-    Ok(env_map)
-}
-
+const REQUIRED_FALSE_CONFIG_KEYS: &[&str] = &["share_unmanaged", "lan", "tray", "auto_update"];
 /// Validates and normalizes a private relay URL.
 ///
 /// Requires HTTPS (HTTP allowed only on loopback), forbids credentials/path/query/fragment,
@@ -144,50 +82,23 @@ pub fn relay_url(value: &str) -> Result<String, CoreError> {
     Ok(format!("{scheme}://{authority}/"))
 }
 
-/// Extracts and validates the explicit relay URL from an `rn1-` or `tincan1` invite ticket.
-pub fn ticket_relay(ticket: &str) -> Result<String, CoreError> {
-    let reject =
-        || CoreError::validation("Invite must name your own explicit relay; ticket was not used.");
-
-    let encoded = ticket.rsplit_once('#').map(|(_, r)| r).unwrap_or(ticket);
-    let body = encoded
-        .strip_prefix("rn1-")
-        .or_else(|| encoded.strip_prefix("tincan1"))
+/// Decode only a WAA invite. Never reflect invite contents in errors.
+pub fn invite_data(ticket: &str) -> Result<serde_json::Value, CoreError> {
+    let reject = || {
+        CoreError::validation("Invalid WAA invitation. Ask the team creator for a fresh invite.")
+    };
+    let body = ticket
+        .strip_prefix("waa1-")
+        .filter(|b| b.len() <= 16384)
         .ok_or_else(reject)?;
-
-    if body.len() > 16384 {
-        return Err(reject());
-    }
-
-    // Match Python's `base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)`.
-    // Reject any embedded '=' padding characters in the unpadded body if invalid.
-    let unpadded = body.trim_end_matches('=');
-    let pad_count = body.len() - unpadded.len();
-    if pad_count > 2 || (pad_count > 0 && !body.len().is_multiple_of(4)) {
-        return Err(reject());
-    }
-    let raw = URL_SAFE_NO_PAD.decode(unpadded).map_err(|_| reject())?;
-
-    let mut at: usize = 32;
-    let mut texts: Vec<String> = Vec::with_capacity(2);
-    for _ in 0..2 {
-        let &len_byte = raw.get(at).ok_or_else(reject)?;
-        at += 1;
-        if len_byte == 255 {
-            return Err(reject());
-        }
-        let len = len_byte as usize;
-        let slice = raw.get(at..at + len).ok_or_else(reject)?;
-        let text = std::str::from_utf8(slice).map_err(|_| reject())?;
-        texts.push(text.to_string());
-        at += len;
-    }
-
-    relay_url(&texts[1]).map_err(|_| reject())
+    let raw = URL_SAFE_NO_PAD.decode(body).map_err(|_| reject())?;
+    serde_json::from_slice(&raw).map_err(|_| reject())
+}
+pub fn ticket_relay(ticket: &str) -> Result<String, CoreError> {
+    relay_url(invite_data(ticket)?["relay"].as_str().unwrap_or_default())
 }
 
-/// Validates and prepares `reason-network` arguments, pins `waa-relay.json`,
-/// and enforces hardened `config.toml` defaults.
+/// Validates the private relay before any network activity.
 pub fn prepare_network(
     state: &Path,
     relay: &str,
@@ -258,6 +169,11 @@ pub fn prepare_network(
         command.insert(sep_pos, "--no-setup".to_string());
     }
 
+    if state.join("network.db").exists() && !state.join("waa.key").exists() {
+        return Err(CoreError::validation(
+            "Existing network archive preserved. Choose a fresh --state for WAA and request a new invitation.",
+        ));
+    }
     create_dir_0700(state)?;
 
     let pin_path = state.join("waa-relay.json");
@@ -284,7 +200,7 @@ pub fn prepare_network(
             .all(|k| current.get(*k) == Some(&toml::Value::Boolean(false)));
         if !all_false {
             return Err(CoreError::validation(
-                "State config must disable unmanaged discovery, LAN discovery, tray, Reason cloud, and auto updates.",
+                "State config must disable unmanaged discovery, LAN discovery, tray and auto updates.",
             ));
         }
     } else {
@@ -337,116 +253,6 @@ pub fn read_invite_file(path: &Path) -> Result<String, CoreError> {
     }
 
     Ok(invite.to_string())
-}
-
-/// Holds a bound, non-listening loopback TCP socket so connections to its port fail
-/// immediately with ECONNREFUSED, blocking default upstream relay refreshes while
-/// `NO_PROXY` permits only loopback and the explicit private relay host.
-pub struct ReservedRefusingPort {
-    fd: libc::c_int,
-    port: u16,
-}
-
-impl ReservedRefusingPort {
-    pub fn bind() -> Result<Self, CoreError> {
-        // SAFETY: Standard POSIX socket/bind/getsockname on IPv4 loopback.
-        unsafe {
-            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-            if fd < 0 {
-                return Err(CoreError::runtime(
-                    "Cannot reserve local proxy refusal port.",
-                ));
-            }
-            let mut addr: libc::sockaddr_in = std::mem::zeroed();
-            addr.sin_family = libc::AF_INET as libc::sa_family_t;
-            addr.sin_port = 0;
-            addr.sin_addr = libc::in_addr {
-                s_addr: u32::from_be_bytes([127, 0, 0, 1]).to_be(),
-            };
-            if libc::bind(
-                fd,
-                (&addr as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
-                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            ) != 0
-            {
-                libc::close(fd);
-                return Err(CoreError::runtime("Cannot bind local proxy refusal port."));
-            }
-            let mut bound: libc::sockaddr_in = std::mem::zeroed();
-            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-            if libc::getsockname(
-                fd,
-                (&mut bound as *mut libc::sockaddr_in).cast::<libc::sockaddr>(),
-                &mut len,
-            ) != 0
-            {
-                libc::close(fd);
-                return Err(CoreError::runtime(
-                    "Cannot inspect local proxy refusal port.",
-                ));
-            }
-            let port = u16::from_be(bound.sin_port);
-            Ok(Self { fd, port })
-        }
-    }
-
-    pub fn proxy_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
-}
-
-impl Drop for ReservedRefusingPort {
-    fn drop(&mut self) {
-        // SAFETY: fd was created by libc::socket and owned exclusively by self.
-        unsafe {
-            libc::close(self.fd);
-        }
-    }
-}
-
-/// Scoped environment with proxy isolation for `waa network` invocations.
-pub struct PrivateNetworkEnv {
-    _guard: ReservedRefusingPort,
-    pub env: BTreeMap<String, String>,
-}
-
-impl PrivateNetworkEnv {
-    pub fn new(state: &Path, relay: &str) -> Result<Self, CoreError> {
-        let normalized = relay_url(relay)?;
-        let parsed =
-            Url::parse(&normalized).map_err(|_| CoreError::validation("Invalid relay URL."))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| CoreError::validation("Invalid relay URL."))?;
-        let bare_host = host
-            .strip_prefix('[')
-            .and_then(|h| h.strip_suffix(']'))
-            .unwrap_or(host);
-
-        let guard = ReservedRefusingPort::bind()?;
-        let proxy = guard.proxy_url();
-        let mut env_map = network_env(state)?;
-
-        for key in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            env_map.insert(key.to_string(), proxy.clone());
-        }
-        let no_proxy = format!("localhost,127.0.0.1,::1,{bare_host}");
-        env_map.insert("NO_PROXY".to_string(), no_proxy.clone());
-        env_map.insert("no_proxy".to_string(), no_proxy);
-        env_map.insert("REASON_NETWORK_NO_MDNS".to_string(), "1".to_string());
-
-        Ok(Self {
-            _guard: guard,
-            env: env_map,
-        })
-    }
 }
 
 pub fn create_dir_0700(path: &Path) -> Result<(), CoreError> {

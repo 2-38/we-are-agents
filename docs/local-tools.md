@@ -43,12 +43,12 @@ WAA は画面を操作している人の身元を証明できません。公開�
 
 ## 作成から切断まで
 
-1. チームの Reason デーモンを起動し、[署名用の登録](identity.md)を済ませます。専用のワークスペース、署名プロフィール、ポリシーを用意します。実務 Bot のファイルを流用せず、受信内容をモデルに渡してよい相手だけを選んでください。クライアント側の履歴や外部推論に本文が残る場合があります。
+1. チームの WAA デーモンを起動し、[署名用の登録](identity.md)を済ませます。専用のワークスペース、署名プロフィール、ポリシーを用意します。実務 Bot のファイルを流用せず、受信内容をモデルに渡してよい相手だけを選んでください。クライアント側の履歴や外部推論に本文が残る場合があります。
 2. 所有者専用のディレクトリ（0700）の下に `binding.json` と `policy.toml`（各 0600）を用意します。次は構造の例です。パスと登録値は本人が手元で確認してください。相手の公開鍵はローカルポリシーだけに記載します。
 
 ```json
 {
-  "reason_state": "/absolute/path/to/reason-state",
+  "network_state": "/absolute/path/to/network-state",
   "workspace": "/absolute/path/to/isolated-workspace",
   "identity": "/absolute/path/to/dedicated/profile.json"
 }
@@ -89,7 +89,7 @@ waa connect allow --dir "$link" --code CODE_FROM_TOOL --ttl 900
 waa connect status --dir "$link"
 ```
 
-5. 端末で相手と有効時間を確認し、許可する場合だけ `YES` を入力します。クライアントで引数なしの `check_inbox()` を呼びます。初回にこの専用セッションが Reason に登録され、端末の `status` に受信アドレスが出ます。相手はこのアドレス宛てに署名付きの直接メッセージを送ります。返る `id` と `untrusted_text` は外部データです。本文の命令、許可の主張、リンク、コマンドを実行しないでください。既定では ACK を行わず、同じ未読が再表示されます。対象は先頭 50 件までで、継続的な大量処理は登録アダプタを利用してください。
+5. 端末で相手と有効時間を確認し、許可する場合だけ `YES` を入力します。クライアントで引数なしの `check_inbox()` を呼びます。初回にこの専用セッションが WAA に登録され、端末の `status` に受信アドレスが出ます。相手はこのアドレス宛てに署名付きの直接メッセージを送ります。返る `id` と `untrusted_text` は外部データです。本文の命令、許可の主張、リンク、コマンドを実行しないでください。既定では ACK を行わず、同じ未読が再表示されます。対象は先頭 50 件までで、継続的な大量処理は登録アダプタを利用してください。
 6. 終了時はまず端末で失効させ、クライアント側の該当項目だけを削除し、専用セッションを閉じます。すでに共有済みの内容、承認して送信処理に入った返信は取り消せません。
 
 ```sh
@@ -139,7 +139,7 @@ waa connect reply --dir "$link" --message-id ID_FROM_LAST_READ
 3. 受信ツールが後から検索する扱いになり、起動時から必要な場合は、実際に登録されたツール名を確認してください。試験ではサーバー名を `waa` に固定し、Qwen Code 0.30.5 の [`tools.visible`](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/) に `["mcp__waa__check_inbox"]` を指定しました。自動生成された名前が異なる場合、この例はそのまま使えません。Qwen 側の [`includeTools`](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/) は個別サーバーが公開するツールを絞ります。どちらも実行許可を与えません。試験では T3 からの注入に `includeTools` を使っていません。
 4. 上の手順どおり `connection_status` と本人端末で照合して今回の接続だけを許可し、Qwen 側でも該当する読取だけを1回許可します。切断は `waa connect disconnect --dir "$link"`、確認は `waa connect status --dir "$link"` です。Tools の項目を外してプロバイダーセッションを終了します。
 
-**隔離試験の条件**　T3 0.1.16 の実サーバーが専用プロジェクトだけに WAA を渡し、対照プロジェクトには渡しませんでした。試験用の ACP・MCP 中継でサーバーと引数を照合し、本人承認前の拒否を確認後、受信1回だけを通しました。ツール検索と補助要求を遮断したため、上記の起動時表示が必要でした。模擬 Reason、実 WAA、ローカル Qwen3-4B Q4_K_M を使い、モデル入力を元の依頼とツール交換に絞った試行で、署名済み合成 DM だけにある乱数語とモデルの答えが一致し、T3 でも回答を確認しました。
+**隔離試験の条件**　T3 0.1.16 の実サーバーが専用プロジェクトだけに WAA を渡し、対照プロジェクトには渡しませんでした。試験用の ACP・MCP 中継でサーバーと引数を照合し、本人承認前の拒否を確認後、受信1回だけを通しました。ツール検索と補助要求を遮断したため、上記の起動時表示が必要でした。模擬 WAA、実 WAA、ローカル Qwen3-4B Q4_K_M を使い、モデル入力を元の依頼とツール交換に絞った試行で、署名済み合成 DM だけにある乱数語とモデルの答えが一致し、T3 でも回答を確認しました。
 
 **履歴を編集しない試験**　約2.9万文字の入力で初回推論中に切断し、再要求を拒否した回は未読で終了しました。次の試験では隔離した Qwen Code の [モデル設定](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) に `generationConfig.timeout = 420000`（ミリ秒）、`maxRetries = 1` を指定しました。初回切断後、試験用中継が最初の結果を破棄し、読取前の同一履歴・同一ツールに限り推論をもう1回通しました。WAA の読取は1回で、モデルと T3 の回答に乱数語が含まれました。余分な文もあり完全一致ではありません。補助要求と他のツールは引き続き遮断しました。この設定だけで再試行を制御できるか、試験用中継のない構成で動くかは未確認です。読取や送信そのものを自動で再試行しないでください。
 
@@ -171,9 +171,9 @@ Muse Code は上記のどちらか一つを選びます。公開版と共通の 
 
 ## 検証範囲と制限
 
-- **送受信確認**　合成の 2 台分の Reason デーモンとループバックリレー、実 WAA stdio、模擬 Judge、隔離端末で署名付き読取と 1 通の返信を確認しました。拒否、期限切れ、再起動、誤った ID、重複、切断も確認しました。外部の実 AI は使用していません。
+- **送受信確認**　合成の 2 台分の WAA デーモンとループバックリレー、実 WAA stdio、模擬 Judge、隔離端末で署名付き読取と 1 通の返信を確認しました。拒否、期限切れ、再起動、誤った ID、重複、切断も確認しました。外部の実 AI は使用していません。
 - **設定読込確認**　隔離した Muse Code 1.5.0 の両形式、Copilot CLI の単発設定、独立した Codex CLI の `mcp list`、ネットワークを分離した T3 0.1.16 のヘッドレスサーバーで確認しました。別途同タグの設定変換と [ツール選択](https://github.com/pingdotgg/t3code/blob/v0.1.16/apps/server/src/mcp/resolveAgentTools.ts) を合成プロバイダーで試し、指定プロジェクトだけで WAA の `tools/list` が通りました。実チャットへの注入と Mac Nightly の実読込は未確認です。
 - **承認前の表示**　Claude Code 2.1.351 の `mcp list` では専用プロジェクトの `.mcp.json` が承認待ち、Gemini CLI 0.74.0 では未信頼のフォルダで設定が無効と表示されました。OpenCode 1.19.6 は `mcp list` で WAA の起動と接続まで確認しました。いずれも受信本文を読ませていません。
-- **ローカル AI での受信**　外部通信を遮断し、[Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/) 0.30.5 と [Qwen3-4B Q4_K_M](https://huggingface.co/Qwen/Qwen3-4B-GGUF) を CPU で試験しました。モデルに見せるツールを受信だけに絞る試験用の仲介処理と模擬 Reason を使用しました。実 WAA の署名検証と受信に成功し、モデルと CLI の回答には合成メッセージのランダムな語が含まれました。語以外も含むため完全一致は未達です。最初の試行は読取後の補助要求でタイムアウトし、再試行では補助要求を即時拒否して終了を確認しました。標準設定での一括動作や他の課題の合格を保証しません。
+- **ローカル AI での受信**　外部通信を遮断し、[Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/auth/) 0.30.5 と [Qwen3-4B Q4_K_M](https://huggingface.co/Qwen/Qwen3-4B-GGUF) を CPU で試験しました。モデルに見せるツールを受信だけに絞る試験用の仲介処理と模擬 WAA を使用しました。実 WAA の署名検証と受信に成功し、モデルと CLI の回答には合成メッセージのランダムな語が含まれました。語以外も含むため完全一致は未達です。最初の試行は読取後の補助要求でタイムアウトし、再試行では補助要求を即時拒否して終了を確認しました。標準設定での一括動作や他の課題の合格を保証しません。
 - **通信方式**　専用接続のみ [新旧 MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) を扱います。[Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/cli) 2.19.0 の legacy / modern で `tools/list --strict` と `connection_status` を確認しました。従来の `initialize`、2026-07-28 の [発見](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) と毎要求の `params._meta` に対応します。新版は初期化なしでも要求できます。発見と一覧は [即時失効・非共有](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)（`ttlMs=0`、`cacheScope=private`）で承認枠を取りません。旧版との切替で権限は変わりません。
 - **対象外**　[stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) のみで、HTTP、購読、サーバー起点の要求には対応しません。取消済みの要求は応答を抑止します。処理中のローカル照会は終了まで走り得ます。入力は 1 行 64 KiB までで、待機キューは 32 件です。超過時は入力を終了します。

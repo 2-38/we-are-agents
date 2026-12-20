@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use waa_adapters::orca::{
     DEFAULT_ORCA_SESSION, LocalPullEscalator, OrcaPollMode, run_daemon_session_loop,
 };
-use waa_core::{ReasonError, ReasonTransport};
+use waa_core::{NetworkError, NetworkTransport};
 use waa_identity::{IdentityGate, initialize_identity};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, WakeJournal};
 use waa_policy::{
@@ -55,13 +55,13 @@ struct MockInboxState {
     hold_wait_duration: Option<Duration>,
 }
 
-struct InteractiveReason {
+struct InteractiveNetwork {
     shared: Arc<(Mutex<MockInboxState>, Condvar)>,
     recipient_addr: String,
     machine: String,
 }
 
-impl InteractiveReason {
+impl InteractiveNetwork {
     fn new(shared: Arc<(Mutex<MockInboxState>, Condvar)>) -> Self {
         Self {
             shared,
@@ -71,8 +71,8 @@ impl InteractiveReason {
     }
 }
 
-impl ReasonTransport for InteractiveReason {
-    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, ReasonError> {
+impl NetworkTransport for InteractiveNetwork {
+    fn request(&mut self, op: &str, fields: Map<String, Value>) -> Result<Value, NetworkError> {
         match op {
             "send" => {
                 let mut state = self.shared.0.lock().unwrap();
@@ -80,7 +80,7 @@ impl ReasonTransport for InteractiveReason {
                 state
                     .receipt
                     .clone()
-                    .ok_or_else(|| ReasonError::Disconnected("lost response".into()))
+                    .ok_or_else(|| NetworkError::Disconnected("lost response".into()))
             }
             "register" => Ok(json!({ "address": self.recipient_addr })),
             "who" => Ok(json!({ "machine": self.machine, "sessions": [] })),
@@ -91,12 +91,12 @@ impl ReasonTransport for InteractiveReason {
                 if wait_secs > 0 {
                     state.inbox_wait_calls += 1;
                     if state.disconnect_on_wait {
-                        return Err(ReasonError::Disconnected(
+                        return Err(NetworkError::Disconnected(
                             "simulated disconnect during wait".to_string(),
                         ));
                     }
                     if state.reject_wait_secs_protocol {
-                        return Err(ReasonError::Protocol(
+                        return Err(NetworkError::Protocol(
                             "unsupported wait_secs parameter".to_string(),
                         ));
                     }
@@ -151,7 +151,7 @@ struct TestHarness {
     binding: MailboxBinding,
     peer_gate: IdentityGate,
     shared: Arc<(Mutex<MockInboxState>, Condvar)>,
-    mailbox: Arc<AgentMailbox<InteractiveReason>>,
+    mailbox: Arc<AgentMailbox<InteractiveNetwork>>,
     journal: WakeJournal,
     rate_limiter: RateLimiter,
     outbox: OutboxStore,
@@ -200,13 +200,13 @@ impl TestHarness {
         let pol_text = default_policy_toml(&[], Some("Test Bot"));
         write_0600(&policy_path, &pol_text);
 
-        let reason_state = root.join("reason-state");
-        fs::create_dir_all(&reason_state).unwrap();
+        let network_state = root.join("reason-state");
+        fs::create_dir_all(&network_state).unwrap();
         let binding_path = cfg_dir.join("orca-binding.json");
         write_0600(
             &binding_path,
             &serde_json::to_string_pretty(&json!({
-                "reason_state": reason_state.to_string_lossy(),
+                "network_state": network_state.to_string_lossy(),
                 "workspace": cfg_dir.to_string_lossy(),
                 "identity": own_dir.join("profile.json").to_string_lossy(),
             }))
@@ -216,7 +216,7 @@ impl TestHarness {
         let policy = PolicyConfig::load(&policy_path).unwrap();
 
         let shared = Arc::new((Mutex::new(MockInboxState::default()), Condvar::new()));
-        let reason = InteractiveReason::new(Arc::clone(&shared));
+        let reason = InteractiveNetwork::new(Arc::clone(&shared));
         let mailbox = Arc::new(
             AgentMailbox::new(
                 binding.clone(),

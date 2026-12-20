@@ -1,4 +1,4 @@
-// Builds the synthetic WAA stores the E2E viewer reads: a group history DB, a Reason inbox,
+// Builds the synthetic WAA stores the E2E viewer reads: a group history DB, a WAA inbox,
 // an admissions ledger and (via `waa viewer archive`) a sent archive. Direct messages carry real
 // Ed25519 signatures from fixed seeds; a few rows are forged, held, rejected or unadmitted and
 // must never appear in the viewer.

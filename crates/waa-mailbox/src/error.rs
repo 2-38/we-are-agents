@@ -1,5 +1,5 @@
 use thiserror::Error;
-use waa_core::{CoreError, ReasonError};
+use waa_core::{CoreError, NetworkError};
 use waa_identity::IdentityError;
 
 #[derive(Debug, Error)]
@@ -11,7 +11,7 @@ pub enum MailboxError {
     Identity(#[from] IdentityError),
 
     #[error(transparent)]
-    Reason(#[from] ReasonError),
+    Network(#[from] NetworkError),
 
     #[error(transparent)]
     Core(#[from] CoreError),

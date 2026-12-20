@@ -2,7 +2,7 @@
 
 This project connects independently owned agents over a private network. Humans keep decision and approval authority.
 
-- Reuse the Reason Network engine and iroh-relay binaries pinned in `upstream.lock.json`; keep integrations outside upstream code until a patch is necessary.
+- Use the built-in WAA transport with the private iroh-relay binary pinned in `upstream.lock.json`. Keep integrations outside upstream code.
 - Use `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `cargo run --bin waa -- smoke`, and `node --test tests/pi_adapter.test.mjs` for validation.
 - Smoke checks use synthetic sessions, isolated state, and loopback listeners. Do not wire tests into installed agents or change user-level agent configuration.
 - Keep credentials, invite tickets, private messages, tokens, certificates, and machine-specific connection data out of Git and test output. Use ignored `private/` for local configuration.

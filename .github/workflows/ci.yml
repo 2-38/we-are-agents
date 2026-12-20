@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
@@ -47,6 +48,8 @@ jobs:
         run: cargo test --workspace
       - name: Run isolated two-daemon transport smoke test
         run: ./target/release/waa smoke
+      - name: Check CLI migration and private invitations on loopback
+        run: python3 tests/network_migration.py target/release/waa .tools/iroh-relay/*/iroh-relay
       - name: Run Pi extension Node unit tests
         run: node --test tests/pi_adapter.test.mjs
       - name: Exercise isolated stable release gates and all manifest entries

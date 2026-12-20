@@ -3,11 +3,11 @@
 各メンバーは、Cloudflare Tunnelで公開したHTTPSリレーへ接続できます。
 TailscaleやNetBirdへの参加は必要ありません。
 公開TLSはCloudflareが終端し、VPSのcloudflaredがループバックのirohリレーへWebSocketを転送します。
-Reasonのメッセージは端末間で暗号化され、チームが管理するVPS上のリレーを通ります。
+WAAのメッセージは端末間で暗号化され、チームが管理するVPS上のリレーを通ります。
 この構成ではインターネットからの入口にCloudflareを使います。
 
 リレーには端末の公開IDによる許可リストを設定します。
-端末IDの許可、Reasonのチーム招待、依頼を実行するエージェントの権限は、それぞれ別に管理します。
+端末IDの許可、WAAのチーム招待、依頼を実行するエージェントの権限は、それぞれ別に管理します。
 端末を許可しても、モデルによる本番操作や人間の承認を代行する権限は与えません。
 
 ## VPSとトンネルの確認
@@ -26,7 +26,7 @@ cloudflaredからCloudflareへの接続には、利用するQUICまたはHTTP/2�
 systemdの代わりに、リポジトリ直下のDockerfileとComposeを使えます。
 Linux amd64 / arm64対応で、ビルド対象に合ったバイナリを
 `upstream.lock.json`から取得し、既存bootstrapと同じSHA-256検証を行います。
-Reason本体やPythonは実行イメージに含めず、静的リンクされたリレーだけを
+WAA本体やPythonは実行イメージに含めず、静的リンクされたリレーだけを
 非root（UID/GID 65532）で起動します。ビルドコンテキストも許可リスト方式で、
 `private/`・秘密鍵・ローカル状態・Git履歴を送りません。
 
@@ -118,7 +118,7 @@ cloudflared tunnel route dns TUNNEL_NAME agents.example.com
 共有トンネルの再起動では既存のホスト名にも短い再接続が発生するため、変更前後に既存の経路も確認します。
 
 リレー用ホスト名には、ブラウザー操作を必要とするCloudflare Accessのログイン画面や対話的なチャレンジを挟みません。
-固定しているReasonクライアントはCloudflare Accessのサービストークンを送信しないためです。
+固定しているWAAクライアントはCloudflare Accessのサービストークンを送信しないためです。
 リレーの中継許可は、irohの端末IDによる許可リストで制御します。
 オリジンは同じVPSのHTTPループバックなので、`noTLSVerify`は不要です。
 
@@ -132,12 +132,12 @@ cloudflared tunnel route dns TUNNEL_NAME agents.example.com
 
 ```sh
 RELAY_URL=https://agents.example.com
-uv run waa network --state .local/team --relay "$RELAY_URL" -- who --json \
+waa network --state .local/team --relay "$RELAY_URL" -- who --json \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(m["endpoint"] for m in d["machines"] if m["is_me"]))'
 ```
 
 管理者は、表示された64文字の公開IDを各メンバーから受け取り、VPSの`/etc/we-are-agents/relay.toml`へ追加します。
-端末IDの許可とReasonのチーム招待の両方が必要です。
+端末IDの許可とWAAのチーム招待の両方が必要です。
 
 ```toml
 access = { allowlist = [
@@ -153,21 +153,21 @@ cloudflared側の再起動は不要です。
 最初のメンバーは、公開IDを取得したのと同じ状態でチームを作成します。
 
 ```sh
-uv run waa network --state .local/team --relay "$RELAY_URL" -- \
+waa network --state .local/team --relay "$RELAY_URL" -- \
   init development --as alice
 ```
 
-参加者は、受け取った招待リンクを各自の`private/invite.txt`へ保存し、公開IDを許可したときと同じ状態で参加します。
+作成者は同じ状態で `waa network --state .local/team --relay "$RELAY_URL" -- daemon` を起動します。参加者は、受け取った招待リンクを各自の`private/invite.txt`へ保存し、公開IDを許可したときと同じ状態で参加します。
 
 ```sh
-uv run waa network --state .local/team --relay "$RELAY_URL" \
+waa network --state .local/team --relay "$RELAY_URL" \
   --invite-file private/invite.txt -- join --as bob
 ```
 
-**招待には長い`rn1-`リンクを使います。**
-短い単語形式の招待コードには別のリレー用IDが使われるため、この端末IDだけを許可する構成では利用しません。
+**招待には長い`waa1-`リンクを使います。**
+1台用で10分間有効です。招待をコマンド履歴や共有ログに残さないでください。
 各メンバーのPiやMCPクライアントも、参加時と同じ状態ディレクトリに接続します。
-この例でのPiの`reason_state`は、`.local/team`の絶対パスです。
+この例でのPiの`network_state`は、`.local/team`の絶対パスです。
 
 ## 稼働確認と切り戻し
 

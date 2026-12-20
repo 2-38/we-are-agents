@@ -131,7 +131,7 @@ impl TelemetryLink {
         }
     }
 
-    pub fn from_reason_link(link: Option<&str>) -> Self {
+    pub fn from_network_link(link: Option<&str>) -> Self {
         match link.map(|s| s.to_ascii_lowercase()).as_deref() {
             Some("direct") => Self::Direct,
             Some("relay") => Self::Relay,

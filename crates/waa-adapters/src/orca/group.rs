@@ -10,7 +10,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
-use waa_core::ReasonTransport;
+use waa_core::NetworkTransport;
 use waa_core::bootstrap::atomic_write;
 use waa_identity::GroupControlAction;
 use waa_identity::{GroupManifest, ManifestSyncOutcome, validate_manifest_update};
@@ -24,7 +24,7 @@ use waa_policy::{
 };
 use waa_policy::{GroupPolicyConfig, ProjectCollabConfig};
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn receive<R: ReasonTransport>(
+pub(super) async fn receive<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,
     responder_driver: &dyn LlmDriver,
@@ -576,7 +576,7 @@ enum Admission<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn admit<'a, R: ReasonTransport>(
+async fn admit<'a, R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &'a PolicyConfig,
     incoming: &GroupHistoryEntry,
@@ -757,7 +757,7 @@ async fn admit<'a, R: ReasonTransport>(
 
 // The original Action Gate grants the upper bound. Fresh state may only veto it.
 // Never repeat triage or adopt new worker settings after a model call.
-fn worker_still_allowed<R: ReasonTransport>(
+fn worker_still_allowed<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,
     incoming: &GroupHistoryEntry,
@@ -829,7 +829,7 @@ enum Reservation {
     Ready { job_id: String, auto_rounds: u32 },
 }
 
-fn reserve_worker<R: ReasonTransport>(
+fn reserve_worker<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     group_guard: &mut GroupGuardStore,
     pc: &ProjectCollabConfig,
@@ -874,7 +874,7 @@ fn reserve_worker<R: ReasonTransport>(
     }
 }
 
-fn apply_control<'a, R: ReasonTransport>(
+fn apply_control<'a, R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     group_guard: &mut GroupGuardStore,
     audit: &AuditLog,

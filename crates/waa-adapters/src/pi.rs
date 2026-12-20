@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use waa_core::ReasonClient;
+use waa_core::NetworkClient;
 use waa_core::bootstrap::{atomic_write, find_root};
 use waa_core::validation::expand_tilde;
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, MailboxError, serve_bridge};
@@ -76,7 +76,7 @@ pub fn resolve_pi_extension_path() -> Result<PathBuf, MailboxError> {
 /// Runs the JSONL stdio bridge for one Pi session (`waa pi bridge`).
 pub fn run_bridge(binding_path: &Path, session: &str) -> Result<(), MailboxError> {
     let binding = MailboxBinding::load(binding_path, "Pi")?;
-    let reason = ReasonClient::connect(&binding.reason_state)?;
+    let reason = NetworkClient::connect(&binding.network_state)?;
     let mailbox = AgentMailbox::new(binding, session, reason, AdapterKind::Pi)?;
     mailbox.register()?;
     serve_bridge(&mailbox)

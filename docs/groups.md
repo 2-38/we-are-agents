@@ -1,6 +1,6 @@
 # グループ会話プロトコル・自動同期マニフェスト & 案件開発コラボモード (`v0.4.0`)
 
-WeAreAgents `v0.4.0` は、ピン留めされた `reason-network v0.12.17` / `iroh-relay v1.7.0` を一切フォーク・改造せず、`waa-signed-v1:` 1 対 1 プロトコルや `v0.3.0` の `personal_projection` 運用との 100% 後方互換を保ったまま、以下を追加します。
+WAA は専用リレーと組み込み通信を使い、署名付き個別会話に次の機能を追加します。
 
 1. **署名付きグループ会話プロトコル (`waa-group-v1:`)** — ワイルドカード送信を使わず、オーナー署名付きマニフェストに基づく個別明示アドレス Fanout で安全にグループ会話を行います。
 2. **オーナー署名付きインバンド自動同期 (`manifest_sync` / `manifest_request`)** — 初回のみ `waa group import --expected-owner` で信頼の根（オーナー鍵）を確立し、以降のメンバー追加・削除・ロール変更・一時停止・再開はネットワーク越しに自動配信・自動適用されます。
@@ -12,9 +12,9 @@ WeAreAgents `v0.4.0` は、ピン留めされた `reason-network v0.12.17` / `ir
 
 既存の 1 対 1 プロトコル `waa-signed-v1:` は一切変更せず、グループ専用プレフィックス `waa-group-v1:` を新設しています。
 
-- **明示アドレス Fanout（ワイルドカード禁止）**: Reason ネイティブの `*` や `repo:<name>` は使わず、ローカルの信頼済み `groups/<group_id>.json` に登録されたアクティブメンバー（自分を除く）へ個別に署名付きコピーを送信します。
+- **明示アドレス Fanout（ワイルドカード禁止）**: WAA ネイティブの `*` や `repo:<name>` は使わず、ローカルの信頼済み `groups/<group_id>.json` に登録されたアクティブメンバー（自分を除く）へ個別に署名付きコピーを送信します。
 - **クロス受信者リプレイ防止**: 各コピーごとに `recipient` と固有 `nonce = sha256(canonical({sender, group_id, recipient, idempotency_key}))` を署名し、受信側で `intended_mailbox == matched_recipient` を検証します。
-- **共通 `logical_msg_id` とスレッド順序**: Fanout 先全員で共通の `logical_msg_id` と `thread_id` / `turn_seq` を共有し、`reply_to` は Reason の個別メッセージ ID ではなく `logical_msg_id` を参照します。
+- **共通 `logical_msg_id` とスレッド順序**: Fanout 先全員で共通の `logical_msg_id` と `thread_id` / `turn_seq` を共有し、`reply_to` は WAA の個別メッセージ ID ではなく `logical_msg_id` を参照します。
 - **分割送信（Equivocation）検知**: 送信時点のアクティブメンバー公開鍵の昇順配列 `participants`（最大 32 名）を署名に含め、受信側のローカルマニフェストと完全一致しないメッセージは `group_participants_mismatch` として隔離します。
 - **SQLite リプレイ台帳の非破壊拡張**: 既存の `admissions` テーブルには触れず、同一 DB に `group_admissions` テーブルを追加して `(network_id, group_id, sender_key, recipient, nonce)` および `(network_id, group_id, sender_key, logical_msg_id, recipient)` の一意性を強制します。
 
@@ -122,7 +122,7 @@ waa orca audit --policy private/orca-koujo/policy.toml --group grp_koujo_system 
    ```sh
    waa bootstrap
    mkdir -p private && chmod 700 private
-   printf '%s\n' 'rn1-...' > private/invite.txt && chmod 600 private/invite.txt
+   # 招待をコマンド履歴に残さず private/invite.txt に保存（所有者のみ読取可）
    waa network --relay https://relay.example.com --invite-file private/invite.txt -- join --as furuta
    waa network --relay https://relay.example.com -- daemon
    ```

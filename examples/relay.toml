@@ -5,7 +5,7 @@ enable_metrics = false
 enable_quic_addr_discovery = false
 
 # The VPN ACL controls who can reach this relay. Agent membership is checked
-# independently by the Reason endpoints; the relay forwards encrypted traffic.
+# independently by the WAA endpoints; the relay forwards encrypted traffic.
 access = "everyone"
 
 [tls]

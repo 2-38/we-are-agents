@@ -539,7 +539,7 @@ fn announce(path: &Path, link: &Link, peer: &Peer, deadline: Instant) -> Result<
             && valid_address(&peer.gate.registered_owner(&peer.key)?, to),
         "media destination changed",
     )?;
-    let reason = waa_core::ReasonClient::connect(&binding.reason_state)?;
+    let reason = waa_core::NetworkClient::connect(&binding.network_state)?;
     let mb = AgentMailbox::new(binding, "media-share", reason, AdapterKind::Mcp)?;
     mb.register()?;
     let mut args = serde_json::Map::new();

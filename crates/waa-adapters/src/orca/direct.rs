@@ -6,7 +6,7 @@ use super::{
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use waa_core::ReasonTransport;
+use waa_core::NetworkTransport;
 use waa_mailbox::{AgentMailbox, WakeJournal};
 use waa_policy::{
     AuditEntry, AuditLog, DlpScanner, EvaluationKind, JudgeConfidence, JudgeInput, LlmDriver,
@@ -94,7 +94,7 @@ fn no_wake_entry(inbound: &VerifiedInbound<'_>, policy: &PolicyConfig) -> AuditE
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn receive<R: ReasonTransport>(
+pub(super) async fn receive<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,
     responder_driver: &dyn LlmDriver,

@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use waa_core::validation::{dedup_message_ids, is_valid_message_id};
-use waa_core::{ReasonError, ReasonTransport};
+use waa_core::{NetworkError, NetworkTransport};
 use waa_identity::{
     GroupManifest, GroupSignParams, IdentityGate, canonical_json_bytes, compute_logical_msg_id,
     is_explicit_member_address,
@@ -55,15 +55,15 @@ impl AdapterKind {
     }
 }
 
-/// Computes the persistent Reason session key for an adapter binding.
+/// Computes the persistent WAA session key for an adapter binding.
 pub fn session_key_for(
     adapter: AdapterKind,
-    reason_state: &str,
+    network_state: &str,
     workspace: &str,
     session: &str,
 ) -> String {
     let encoded = python_json_string_array(
-        &[reason_state, workspace, session],
+        &[network_state, workspace, session],
         adapter.uses_python_default_spacing(),
     );
     format!(
@@ -115,7 +115,7 @@ pub struct GroupFanoutResult {
     pub failed: Vec<GroupRecipientFailure>,
 }
 
-struct MailboxState<R: ReasonTransport> {
+struct MailboxState<R: NetworkTransport> {
     reason: R,
     offered: HashSet<String>,
     address: Option<String>,
@@ -127,7 +127,7 @@ struct MailboxState<R: ReasonTransport> {
 ///
 /// Serializes all transport operations and offered-ID tracking under a single mutex
 /// so parallel MCP tool workers never overlap a `register -> op` sequence on the Unix socket.
-pub struct AgentMailbox<R: ReasonTransport> {
+pub struct AgentMailbox<R: NetworkTransport> {
     adapter: AdapterKind,
     binding: MailboxBinding,
     session: String,
@@ -136,7 +136,7 @@ pub struct AgentMailbox<R: ReasonTransport> {
     state: Mutex<MailboxState<R>>,
 }
 
-impl<R: ReasonTransport> AgentMailbox<R> {
+impl<R: NetworkTransport> AgentMailbox<R> {
     pub fn new(
         binding: MailboxBinding,
         session: impl Into<String>,
@@ -159,7 +159,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         };
         let key = session_key_for(
             adapter,
-            &binding.reason_state.to_string_lossy(),
+            &binding.network_state.to_string_lossy(),
             &binding.workspace.to_string_lossy(),
             &session,
         );
@@ -233,7 +233,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         self.register_locked(&mut guard)
     }
 
-    /// Blocks up to `wait_secs` (clamped to `1..=10`) on the local Reason IPC socket using
+    /// Blocks up to `wait_secs` (clamped to `1..=10`) on the local WAA IPC socket using
     /// `inbox { peek: true, wait_secs }` as a wake trigger.
     ///
     /// SECURITY INVARIANT: Never mutates `offered`, never acknowledges messages, and never
@@ -258,7 +258,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .and_then(|o| o.get("messages"))
             .and_then(Value::as_array)
             .filter(|arr| arr.iter().all(Value::is_object))
-            .ok_or_else(|| MailboxError::msg("Invalid Reason inbox response"))?;
+            .ok_or_else(|| MailboxError::msg("Invalid WAA inbox response"))?;
         if messages.is_empty() {
             Ok(InboxWaitOutcome::Empty)
         } else {
@@ -295,7 +295,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             });
             if !valid {
                 return Err(MailboxError::msg(format!(
-                    "Reason did not return this {} session's address",
+                    "WAA did not return this {} session's address",
                     self.label()
                 )));
             }
@@ -328,11 +328,8 @@ impl<R: ReasonTransport> AgentMailbox<R> {
     ) -> Result<Value, MailboxError> {
         match state.reason.request(op, fields.clone()) {
             Ok(val) => Ok(val),
-            Err(ReasonError::Protocol(msg))
-                if is_unregistered_session_error(&msg)
-                    || (op == "inbox"
-                        && msg
-                            .starts_with("this session isn't registered with Reason Network;")) =>
+            Err(NetworkError::Protocol(msg))
+                if op != "who" && is_unregistered_session_error(&msg) =>
             {
                 state.registered = false;
                 state.machine = None;
@@ -382,7 +379,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
             .state
             .lock()
             .map_err(|_| MailboxError::msg("Mailbox lock poisoned"))?;
-        // Bind the sender machine even when Reason registers a base address.
+        // Bind the sender machine even when WAA registers a base address.
         let directory;
         let machine = match (op, expected_machine) {
             ("send_message", None) => {
@@ -485,7 +482,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                             .is_some_and(|arr| arr.iter().all(Value::is_object))
                 });
                 if !valid_shape {
-                    return Err(MailboxError::msg("Invalid Reason inbox response"));
+                    return Err(MailboxError::msg("Invalid WAA inbox response"));
                 }
 
                 if let Some(gate) = &self.identity {
@@ -502,14 +499,14 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string)
                             .ok_or_else(|| {
-                                MailboxError::msg("Reason did not return this receiver's machine")
+                                MailboxError::msg("WAA did not return this receiver's machine")
                             })?;
                         state.machine = Some(fetched.clone());
                         fetched
                     };
                     let recipient = state.address.as_deref().ok_or_else(|| {
                         MailboxError::msg(format!(
-                            "Reason did not return this {} session's address",
+                            "WAA did not return this {} session's address",
                             self.label()
                         ))
                     })?;
@@ -519,7 +516,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
 
                 let messages = result["messages"]
                     .as_array()
-                    .ok_or_else(|| MailboxError::msg("Invalid Reason inbox response"))?;
+                    .ok_or_else(|| MailboxError::msg("Invalid WAA inbox response"))?;
                 let raw_ids: Vec<String> = messages
                     .iter()
                     .map(|item| {
@@ -622,7 +619,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                     let mut map = result
                         .as_object()
                         .cloned()
-                        .ok_or_else(|| MailboxError::msg("Invalid Reason directory response"))?;
+                        .ok_or_else(|| MailboxError::msg("Invalid WAA directory response"))?;
                     map.insert("identity_context".to_string(), gate.context()?);
                     map.insert(
                         "notice".to_string(),
@@ -696,7 +693,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
                     );
                     let sender = state.address.as_deref().ok_or_else(|| {
                         MailboxError::msg(format!(
-                            "Reason did not return this {} session's address",
+                            "WAA did not return this {} session's address",
                             self.label()
                         ))
                     })?;
@@ -801,7 +798,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         self.ensure_registered_locked(&mut guard)?;
         let sender = guard.address.clone().ok_or_else(|| {
             MailboxError::msg(format!(
-                "Reason did not return this {} session's address",
+                "WAA did not return this {} session's address",
                 self.label()
             ))
         })?;
@@ -945,7 +942,7 @@ impl<R: ReasonTransport> AgentMailbox<R> {
         self.ensure_registered_locked(&mut guard)?;
         let sender = guard.address.clone().ok_or_else(|| {
             MailboxError::msg(format!(
-                "Reason did not return this {} session's address",
+                "WAA did not return this {} session's address",
                 self.label()
             ))
         })?;

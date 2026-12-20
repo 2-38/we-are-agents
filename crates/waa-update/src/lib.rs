@@ -21,7 +21,7 @@ use waa_core::validation::{expand_tilde, resolve_path};
 pub const REPOSITORY: &str = "kandotrun/we-are-agents";
 pub const MANIFEST_FILENAME: &str = "release-manifest.json";
 pub const MANIFEST_SCHEMA: u32 = 2;
-pub const STATE_FORMAT_VERSION: u32 = 1;
+pub const STATE_FORMAT_VERSION: u32 = 2;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_EXPANDED_BYTES: usize = 256 * 1024 * 1024;
@@ -56,7 +56,6 @@ impl UpdateError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compatibility {
     pub state_format: u32,
-    pub reason_network: String,
     pub iroh_relay: String,
     pub adapters: BTreeMap<String, Vec<String>>,
 }
@@ -169,10 +168,8 @@ pub fn validate_descriptor(
     if desc.compatibility.state_format < 1 {
         return Err(reject());
     }
-    for tool_ver in [
-        &desc.compatibility.reason_network,
-        &desc.compatibility.iroh_relay,
-    ] {
+    {
+        let tool_ver = &desc.compatibility.iroh_relay;
         let stripped = tool_ver.strip_prefix('v').ok_or_else(reject)?;
         parse_version_tuple(stripped).map_err(|_| reject())?;
     }
@@ -665,7 +662,6 @@ impl<R: CommandRunner> UpdateManager<R> {
 
     fn compatible(first: &ReleaseManifest, second: &ReleaseManifest) -> bool {
         first.compatibility.state_format == second.compatibility.state_format
-            && first.compatibility.reason_network == second.compatibility.reason_network
     }
 
     fn fetch_latest_version(&self) -> Result<String, UpdateError> {
@@ -819,7 +815,7 @@ impl<R: CommandRunner> UpdateManager<R> {
                 && !Self::compatible(cur, &metadata)
             {
                 return Err(UpdateError::new(
-                    "This release changes state or engine compatibility; a reviewed migration is required",
+                    "This release changes state compatibility; a reviewed migration is required",
                 ));
             }
             self.verify_staged_binary(&dir, version)?;
@@ -836,7 +832,7 @@ impl<R: CommandRunner> UpdateManager<R> {
             && !Self::compatible(cur, &metadata)
         {
             return Err(UpdateError::new(
-                "This release changes state or engine compatibility; a reviewed migration is required",
+                "This release changes state compatibility; a reviewed migration is required",
             ));
         }
 
@@ -1097,7 +1093,7 @@ impl<R: CommandRunner> UpdateManager<R> {
         let target_meta = self.verify_installed(version)?;
         if !Self::compatible(&active, &target_meta) {
             return Err(UpdateError::new(
-                "Rollback changes state or engine compatibility; leave the current version running",
+                "Rollback changes state compatibility; leave the current version running",
             ));
         }
         self.verify_staged_binary(&self.home.join("releases").join(version), version)?;
@@ -1129,11 +1125,6 @@ pub fn generate_manifest(
 
     let lock: UpstreamLock = serde_json::from_str(EMBEDDED_UPSTREAM_LOCK)
         .map_err(|_| UpdateError::new("Invalid embedded upstream.lock.json"))?;
-    let reason_ver = lock
-        .tools
-        .get("reason-network")
-        .map(|t| t.version.clone())
-        .ok_or_else(|| UpdateError::new("Missing reason-network in upstream.lock.json"))?;
     let relay_ver = lock
         .tools
         .get("iroh-relay")
@@ -1174,7 +1165,6 @@ pub fn generate_manifest(
         source_commit: source_commit.to_string(),
         compatibility: Compatibility {
             state_format: STATE_FORMAT_VERSION,
-            reason_network: reason_ver,
             iroh_relay: relay_ver,
             adapters,
         },
@@ -1205,11 +1195,6 @@ pub fn generate_release_descriptor(
     }
     let lock: UpstreamLock = serde_json::from_str(EMBEDDED_UPSTREAM_LOCK)
         .map_err(|_| UpdateError::new("Invalid embedded upstream.lock.json"))?;
-    let reason_ver = lock
-        .tools
-        .get("reason-network")
-        .map(|t| t.version.clone())
-        .ok_or_else(|| UpdateError::new("Missing reason-network in upstream.lock.json"))?;
     let relay_ver = lock
         .tools
         .get("iroh-relay")
@@ -1228,7 +1213,6 @@ pub fn generate_release_descriptor(
         source_commit: source_commit.to_string(),
         compatibility: Compatibility {
             state_format: STATE_FORMAT_VERSION,
-            reason_network: reason_ver,
             iroh_relay: relay_ver,
             adapters,
         },

@@ -22,7 +22,7 @@ On the member's own computer, first check the installed commands:
 ```sh
 openclaw --version
 node --version
-uv --version
+waa --version
 ```
 
 If the installed OpenClaw version differs from the source-checked version,
@@ -61,7 +61,7 @@ shell and session-management tools.
 
 ## Bind the member's signed mailbox
 
-Join the team Reason network and have the operator register both the transport
+Join the team WAA network and have the operator register both the transport
 endpoint and the signing public key as described in [identity.md](identity.md)
 and [public-relay.md](public-relay.md). The invite and signing private key stay
 outside Git. The relay's endpoint allowlist and the receiver's signing registry
@@ -76,7 +76,7 @@ registered profile. The workspace must already exist.
 The MCP process will be started by this fresh profile with a fixed session:
 
 ```sh
-uv run waa openclaw inbox \
+waa openclaw inbox \
   --binding private/openclaw.json \
   --session agent:waa-test:main
 ```
@@ -128,7 +128,7 @@ The example sets top-level `tools.toolSearch: false` and
 `tools.codeMode: false` so the model sees those five direct schemas. The
 release's default Tool Search/Code Mode otherwise presents wrapper schemas;
 `toolSearch` is not an accepted agent-level key in 2026.11.4.
-There is no generic shell, arbitrary HTTP or Reason-operation proxy.
+There is no generic shell, arbitrary HTTP or WAA-operation proxy.
 
 `hooks.allowedAgentIds` contains only `waa-test`, and
 `hooks.allowRequestSessionKey: false` fixes notifications to its main session.
@@ -145,7 +145,7 @@ file; do not paste it into team chat or a command argument. For example, from
 the checkout:
 
 ```sh
-uv run python - <<'PY'
+python3 - <<'PY'
 import os
 from pathlib import Path
 import secrets
@@ -162,7 +162,7 @@ substitution for its string-valued `hooks.token`. Start the foreground Gateway
 with that local file loaded directly into its process environment:
 
 ```sh
-uv run python - <<'PY'
+python3 - <<'PY'
 import os
 from pathlib import Path
 
@@ -187,7 +187,7 @@ only file references, a fixed session/agent and a loopback URL. In a second
 terminal, start the sidecar:
 
 ```sh
-uv run waa openclaw wake --binding private/openclaw-wake.json
+waa openclaw wake --binding private/openclaw-wake.json
 ```
 
 `--once` performs one polling attempt and exits. Only HTTP(S) URLs on
@@ -225,7 +225,7 @@ explicit read even after a notification failure.
 
 In continuous mode, transient hook connection errors, timeouts, HTTP 408/429
 and server errors trigger reconnection with a bounded exponential delay of
-1, 2, 4 seconds, up to 30 seconds. A disconnected or restarted Reason daemon
+1, 2, 4 seconds, up to 30 seconds. A disconnected or restarted WAA daemon
 also causes the sidecar to recreate its IPC client and register the same
 mailbox again. Successful polling resets the delay. The binding, signature
 identity and durable notification journal stay the same across reconnections.
@@ -240,7 +240,7 @@ than starting another attempt. Retry diagnostics omit peer bodies, credentials
 and arbitrary HTTP response text.
 
 This recovery applies to the wake sidecar's connections. The MCP inbox is a
-separate process: if its Reason socket was lost, restart that inbox through the
+separate process: if its WAA socket was lost, restart that inbox through the
 dedicated Gateway, then read messages again before acknowledging them. IDs
 offered by a previous MCP process do not carry over to its replacement.
 
@@ -252,44 +252,12 @@ configured tool permissions.
 
 ## Reproducible checks and team acceptance
 
-The focused tests need no installed OpenClaw, real provider or user auth files:
-
-```sh
-uv run python -m unittest discover -s tests -p test_openclaw.py -v
-uv run python -m unittest tests.test_openclaw_recovery -v
-```
-
-They exercise the real signed mailbox gate with synthetic keys, ID-only
-notification, FYI/unsigned suppression, explicit-read-only ACK, a real
-localhost HTTP roundtrip, redirect refusal, environment-proxy isolation,
-durable admission across reload, and uncertain/cancelled responses without
-automatic replay. They do not run the real OpenClaw model runtime.
-
-The recovery test additionally runs the pinned Reason daemon with isolated
-synthetic state and a localhost hook. It exercises a failed hook followed by a
-new notification, then a daemon restart and another new notification, while
-preserving the unknown admission and leaving inbox ACKs explicit. It does not
-establish two-machine relay traffic, a real Gateway or model execution.
-
-The separate process acceptance test uses the pinned released OpenClaw Gateway,
-native stdio MCP, and a deterministic localhost provider:
-
-```sh
-npm install --prefix .tools/openclaw --no-save --ignore-scripts --no-audit --no-fund openclaw@2026.11.4
-uv run python -m unittest tests.test_openclaw_process -v
-```
-
-It checks the exact five-tool catalog from the example's coding profile and
-allowlist, wake admission, trusted policy and verified original-body delivery,
-explicit ACK, a signed correlated reply, and unsigned-body exclusion. It never
-uses an installed profile or real provider. The synthetic peer and receiver use
-one isolated Reason daemon; a loopback relay is configured, but this test does
-not establish the relay data path or a two-machine connection. CI installs the
-pinned local package before running the suite. Without it, this process case
-is explicitly skipped.
+Run `cargo test -p waa-adapters` and `cargo test -p waa-mailbox` for adapter
+and acknowledgment tests. Run `waa smoke` for separate loopback processes.
+The installed OpenClaw process and model require a separate acceptance run.
 
 For the team test, both members must have registered endpoint and signing
-keys, with the same trusted public registry and a connected Reason daemon.
+keys, with the same trusted public registry and a connected WAA daemon.
 Keep the test to one unique nonce: Kan's T3 inbox sends a signed short
 question; the dedicated OpenClaw agent reads the verified original, explicitly
 ACKs it and sends a reply with `reply_to` set to the received ID. T3 reads that

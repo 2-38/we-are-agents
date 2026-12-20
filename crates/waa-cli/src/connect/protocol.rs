@@ -132,7 +132,7 @@ pub(super) fn run(server: McpServer, finish: impl Fn(bool) -> Result<()>) -> Res
     let pending = Pending::default();
     let reader = pending.clone();
     let (tx, rx) = mpsc::sync_channel(32);
-    // Keep reading cancellations during a blocking Reason IPC call. It is
+    // Keep reading cancellations during a blocking WAA IPC call. It is
     // read-only and may finish locally, but its response must be suppressed.
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();

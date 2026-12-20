@@ -3,7 +3,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use waa_core::ReasonTransport;
+use waa_core::NetworkTransport;
 
 use crate::error::MailboxError;
 use crate::mailbox::AgentMailbox;
@@ -265,7 +265,7 @@ fn json_rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 /// Builds a signed 5-tool MCP server (`identity`, `list_team`, `send_message`, `check_inbox`,
 /// `ack_messages`) backed by an `AgentMailbox`. Refuses unsigned mailboxes.
-pub fn build_signed_mailbox_server<R: ReasonTransport + 'static>(
+pub fn build_signed_mailbox_server<R: NetworkTransport + 'static>(
     mailbox: Arc<AgentMailbox<R>>,
     server_name: &str,
     instructions: &str,

@@ -225,7 +225,7 @@ fn golden_v0_2_session_keys_and_wake_journal_compat() {
     let t3_row = &sk["t3_ja"];
     let t3_unsigned = T3Binding {
         path: temp.path().join("t3.json"),
-        reason_state: PathBuf::from(t3_row["state"].as_str().unwrap()),
+        network_state: PathBuf::from(t3_row["state"].as_str().unwrap()),
         environment_id: t3_row["environment_id"].as_str().unwrap().to_string(),
         project_id: t3_row["project_id"].as_str().unwrap().to_string(),
         thread_id: t3_row["thread_id"].as_str().unwrap().to_string(),
@@ -276,7 +276,7 @@ fn golden_v0_2_session_keys_and_wake_journal_compat() {
         path: temp.path().join("oc.json"),
         mailbox: MailboxBinding {
             path: temp.path().join("mb.json"),
-            reason_state: PathBuf::from(oc_row["state"].as_str().unwrap()),
+            network_state: PathBuf::from(oc_row["state"].as_str().unwrap()),
             workspace: PathBuf::from(oc_row["workspace"].as_str().unwrap()),
             identity: Some(PathBuf::from(oc_row["identity"].as_str().unwrap())),
         },
@@ -411,7 +411,7 @@ fn cli_waa_mcp_subprocess_stdio_round_trip() {
     fs::write(
         &binding_path,
         json!({
-            "reason_state": state.to_string_lossy(),
+            "network_state": state.to_string_lossy(),
             "workspace": root.to_string_lossy(),
             "identity": root.join("id/profile.json").to_string_lossy(),
         })
@@ -419,7 +419,7 @@ fn cli_waa_mcp_subprocess_stdio_round_trip() {
     )
     .unwrap();
 
-    let listener = UnixListener::bind(state.join("network.sock")).unwrap();
+    let listener = UnixListener::bind(state.join("waa.sock")).unwrap();
     let mock_daemon = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());

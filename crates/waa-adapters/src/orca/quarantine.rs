@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Instant;
 use uuid::Uuid;
-use waa_core::ReasonTransport;
+use waa_core::NetworkTransport;
 use waa_mailbox::{AgentMailbox, WakeJournal};
 use waa_policy::{
     AuditEntry, AuditLog, GroupGuardStore, PolicyConfig, QuarantineReasonCode, TelemetryComponent,
@@ -41,7 +41,7 @@ fn record_quarantine_audit_once(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn inspect<R: ReasonTransport>(
+pub(super) async fn inspect<R: NetworkTransport>(
     quarantined: &[Value],
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,

@@ -1,4 +1,4 @@
-//! Human-only console for a separately provisioned two-member Reason team.
+//! Human-only console for a separately provisioned two-member WAA team.
 //! No destination, approval token or message is accepted on the command line.
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 use waa_adapters::orca;
-use waa_core::{ReasonClient, ReasonTransport};
+use waa_core::{NetworkClient, NetworkTransport};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding};
 use waa_policy::{
     AuditEntry, AuditLog, AutonomyMode, DlpScanner, NewOutboxDraft, OutboxStore, PolicyConfig,
@@ -108,7 +108,7 @@ impl Target {
             peer: self.address.clone(),
             peer_key: self.key.clone(),
             ledger: gate.ledger_path().into(),
-            inbox: b.reason_state.join("network.db"),
+            inbox: b.network_state.join("network.db"),
             self_name: None,
             local_key: None,
             binding: None,
@@ -215,7 +215,7 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
     let mb = AgentMailbox::new(
         b.clone(),
         "direct",
-        ReasonClient::connect(&b.reason_state)?,
+        NetworkClient::connect(&b.network_state)?,
         AdapterKind::Orca,
     )?;
     let me = mb.register()?.ok_or("registration")?;
@@ -229,7 +229,7 @@ pub(super) fn run(dir: &Path, draft_only: bool) -> Result<()> {
                 && gate.public_key() != t.key
                 && t.matching_owners(gate)?,
         )?;
-        let d = ReasonClient::connect(&b.reason_state)?
+        let d = NetworkClient::connect(&b.network_state)?
             .request("who", json!({"all":true}).as_object().unwrap().clone())?;
         require(route(&d, t, &me) && d["person"] == gate.registered_owner(gate.public_key())?)
     };

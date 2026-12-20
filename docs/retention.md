@@ -6,7 +6,7 @@
 | --- | --- |
 | 参加端末 | group-history.sqlite3（旧 groups/history.sqlite3 も個別指定）、任意の sent と received、audit.jsonl、完了済み outbox の本文を180日保持 |
 | 制御状態 | グループ連番、論理 ID、予約、署名検証・リプレイ台帳、wake journal、未承認・送信中 outbox、worker jobs、ガード・レート制限、投影・設定を領域に含める。期限処理では制御行を削除しない |
-| Reason | network.db と付随ファイルも暗号化。上流が管理する配送状態・本文は直接変更しない。元 DB の表示期間は上流に依存 |
+| WAA 通信 | network.db と付随ファイル、waa.key を暗号化領域に保管。旧状態は読み取り専用で保管 |
 | 運用 | collector のイベントとトンネル4項目は既定180日。端末とトンネル送信元の SQLite spool は成功時に削除。送信待ちには年齢・件数での削除なし。遅延到着でも計測時刻で期限を判定 |
 | 対象外 | 外部エージェント、ブラウザ、OS journal、relay・cloudflared 自体のログ。各管理者が別途暗号化・保持。macOS 等ではこの Linux 用ツールを使えない |
 

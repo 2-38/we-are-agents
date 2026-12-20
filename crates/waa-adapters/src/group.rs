@@ -8,7 +8,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use waa_core::validation::{expand_tilde, resolve_path};
-use waa_core::{ReasonClient, ReasonTransport};
+use waa_core::{NetworkClient, NetworkTransport};
 use waa_identity::{GroupManifest, GroupMember, GroupRole, IdentityError, IdentityGate};
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, MailboxError};
 use waa_policy::{
@@ -47,8 +47,8 @@ impl From<PolicyError> for GroupCliError {
     }
 }
 
-impl From<waa_core::ReasonError> for GroupCliError {
-    fn from(err: waa_core::ReasonError) -> Self {
+impl From<waa_core::NetworkError> for GroupCliError {
+    fn from(err: waa_core::NetworkError) -> Self {
         Self(err.to_string())
     }
 }
@@ -208,8 +208,8 @@ fn connect_group_mailbox(
     binding: &MailboxBinding,
     groups_dir: &Path,
     session: &str,
-) -> Result<AgentMailbox<ReasonClient>, GroupCliError> {
-    let reason = ReasonClient::connect(&binding.reason_state)?;
+) -> Result<AgentMailbox<NetworkClient>, GroupCliError> {
+    let reason = NetworkClient::connect(&binding.network_state)?;
     let mailbox = AgentMailbox::new(binding.clone(), session, reason, AdapterKind::Orca)?
         .with_groups_dir(groups_dir.to_path_buf());
     mailbox.register()?;
@@ -238,7 +238,7 @@ pub fn run_create(
             };
             let mb = connect_group_mailbox(b, gate.groups_dir(), session)?;
             mb.address_snapshot().ok_or_else(|| {
-                GroupCliError::new("Could not determine owner address from Reason daemon")
+                GroupCliError::new("Could not determine owner address from WAA daemon")
             })?
         }
     };
@@ -636,7 +636,7 @@ pub fn run_post(
 ) -> Result<Value, GroupCliError> {
     let (gate, binding) = resolve_gate_and_binding(None, Some(binding_path), groups_dir)?;
     let b = binding.ok_or_else(|| GroupCliError::new("--binding is required for post"))?;
-    // Enforce local manifest/archived/membership/role rejections BEFORE connecting to Reason.
+    // Enforce local manifest/archived/membership/role rejections BEFORE connecting to WAA.
     let _ = validate_post_permission(&gate, group_id)?;
     let telemetry = optional_sibling_telemetry_client(&gate);
     let started = Instant::now();
@@ -678,7 +678,7 @@ pub fn run_post(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run_post_with_mailbox<R: ReasonTransport>(
+pub fn run_post_with_mailbox<R: NetworkTransport>(
     gate: &IdentityGate,
     mb: &AgentMailbox<R>,
     group_id: &str,

@@ -21,4 +21,5 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+waa-network.workspace = true
 tempfile.workspace = true

@@ -35,9 +35,9 @@ impl CoreError {
     }
 }
 
-/// Errors from communicating with the local Reason Network daemon Unix socket.
+/// Errors from communicating with the local WAA daemon Unix socket.
 #[derive(Debug, Error)]
-pub enum ReasonError {
+pub enum NetworkError {
     #[error("{0}")]
     Disconnected(String),
 
@@ -48,7 +48,7 @@ pub enum ReasonError {
     Io(#[source] io::Error),
 }
 
-impl ReasonError {
+impl NetworkError {
     /// Returns true if the error represents a transient connection/socket outage
     /// that a persistent sidecar may recover from after backoff.
     pub fn is_recoverable_transport(&self) -> bool {

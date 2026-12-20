@@ -18,8 +18,8 @@ use waa_adapters::orca::{
     daemon_poll_once_with_collab,
 };
 use waa_core::bootstrap::ensure_tools;
-use waa_core::runtime::{ReservedRefusingPort, create_dir_0700, isolated_env, ticket_relay};
-use waa_core::{ReasonClient, ReasonError, ReasonTransport};
+use waa_core::runtime::{create_dir_0700, ticket_relay};
+use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 use waa_identity::{
     GroupMember, GroupRole, GroupSignParams, ManifestSyncOutcome, initialize_identity,
     validate_manifest_update,
@@ -173,50 +173,17 @@ impl Drop for ManagedRelay {
 struct SmokeDaemon {
     binary: PathBuf,
     state: PathBuf,
-    env: BTreeMap<String, String>,
+    relay: String,
     child: Option<Child>,
 }
 
 impl SmokeDaemon {
-    fn new(
-        binary: PathBuf,
-        state: PathBuf,
-        machine: &str,
-        rejected_proxy: &str,
-    ) -> Result<Self, SmokeFailure> {
-        let mut env =
-            isolated_env(&state, machine).map_err(|_| SmokeFailure::kind("RuntimeError"))?;
-        for name in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ] {
-            env.insert(name.to_string(), rejected_proxy.to_string());
-        }
-        env.insert(
-            "NO_PROXY".to_string(),
-            "localhost,127.0.0.1,::1".to_string(),
-        );
-        env.insert(
-            "no_proxy".to_string(),
-            "localhost,127.0.0.1,::1".to_string(),
-        );
-
+    fn new(binary: PathBuf, state: PathBuf, relay: &str) -> Result<Self, SmokeFailure> {
         create_dir_0700(&state).map_err(|_| SmokeFailure::kind("OSError"))?;
-        fs::write(
-            state.join("config.toml"),
-            "share_unmanaged = false\nlan = false\ntray = false\n\
-             reason = false\nauto_update = false\n",
-        )
-        .map_err(|_| SmokeFailure::kind("OSError"))?;
-
         Ok(Self {
             binary,
             state,
-            env,
+            relay: relay.into(),
             child: None,
         })
     }
@@ -231,10 +198,15 @@ impl SmokeDaemon {
         let log_err = log.try_clone().map_err(|_| SmokeFailure::kind("OSError"))?;
 
         let mut cmd = Command::new(&self.binary);
-        cmd.arg("daemon")
+        cmd.arg("network")
+            .arg("--state")
+            .arg(&self.state)
+            .arg("--relay")
+            .arg(&self.relay)
+            .args(["--", "daemon"])
             .current_dir(&self.state)
             .env_clear()
-            .envs(&self.env)
+            .env("HOME", &self.state)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));
@@ -248,7 +220,7 @@ impl SmokeDaemon {
             {
                 return Err(SmokeFailure::check("a synthetic daemon exited"));
             }
-            match ReasonClient::connect(&self.state) {
+            match NetworkClient::connect(&self.state) {
                 Ok(mut client) => {
                     let mut req = Map::new();
                     req.insert("all".to_string(), Value::Bool(true));
@@ -263,18 +235,12 @@ impl SmokeDaemon {
     }
 
     fn after_membership_change(&mut self) -> Result<(), SmokeFailure> {
-        if let Some(ref mut proc) = self.child
-            && !wait_with_timeout(proc, Duration::from_secs(5))
-        {
-            self.stop();
-        }
-        self.child = None;
         self.start()
     }
 
-    fn client(&self) -> Result<ReasonClient, SmokeFailure> {
-        ReasonClient::connect_with_timeout(&self.state, Duration::from_secs(15))
-            .map_err(|_| SmokeFailure::kind("ReasonError"))
+    fn client(&self) -> Result<NetworkClient, SmokeFailure> {
+        NetworkClient::connect_with_timeout(&self.state, Duration::from_secs(15))
+            .map_err(|_| SmokeFailure::kind("NetworkError"))
     }
 
     fn stop(&mut self) {
@@ -282,7 +248,7 @@ impl SmokeDaemon {
             && matches!(proc.try_wait(), Ok(None))
         {
             if let Ok(mut client) =
-                ReasonClient::connect_with_timeout(&self.state, Duration::from_secs(1))
+                NetworkClient::connect_with_timeout(&self.state, Duration::from_secs(1))
             {
                 let _ = client.request("shutdown", Map::new());
             }
@@ -299,7 +265,7 @@ impl Drop for SmokeDaemon {
 }
 
 fn register_session(
-    client: &mut ReasonClient,
+    client: &mut NetworkClient,
     key: &str,
     cwd: &Path,
     name: &str,
@@ -318,21 +284,21 @@ fn register_session(
     );
     let res = client
         .request("register", fields)
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     res.get("address")
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .ok_or_else(|| SmokeFailure::kind("KeyError"))
 }
 
-fn peek_messages(client: &mut ReasonClient, key: &str) -> Result<Vec<Value>, SmokeFailure> {
+fn peek_messages(client: &mut NetworkClient, key: &str) -> Result<Vec<Value>, SmokeFailure> {
     let mut fields = Map::new();
     fields.insert("key".to_string(), Value::from(key));
     fields.insert("peek".to_string(), Value::Bool(true));
     fields.insert("wait_secs".to_string(), Value::from(0));
     let res = client
         .request("inbox", fields)
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     res.get("messages")
         .and_then(Value::as_array)
         .cloned()
@@ -340,7 +306,7 @@ fn peek_messages(client: &mut ReasonClient, key: &str) -> Result<Vec<Value>, Smo
 }
 
 fn delivery_stage(
-    client: &mut ReasonClient,
+    client: &mut NetworkClient,
     key: &str,
     message_id: &str,
 ) -> Result<String, SmokeFailure> {
@@ -349,7 +315,7 @@ fn delivery_stage(
     fields.insert("ids".to_string(), json!([message_id]));
     let res = client
         .request("delivery_status", fields)
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     res.as_array()
         .and_then(|arr| arr.first())
         .and_then(|item| item.get("stage"))
@@ -359,13 +325,13 @@ fn delivery_stage(
 }
 
 fn send_msg(
-    client: &mut ReasonClient,
+    client: &mut NetworkClient,
     key: &str,
     to: &str,
     body: &str,
     token: &str,
     reply_to: Option<&str>,
-) -> Result<Value, ReasonError> {
+) -> Result<Value, NetworkError> {
     let mut fields = Map::new();
     fields.insert("from".to_string(), Value::from(key));
     fields.insert("to".to_string(), Value::from(to));
@@ -383,13 +349,17 @@ fn send_msg(
     client.request("send", fields)
 }
 
-fn delivered_ack(client: &mut ReasonClient, key: &str, ids: &[String]) -> Result<(), SmokeFailure> {
+fn delivered_ack(
+    client: &mut NetworkClient,
+    key: &str,
+    ids: &[String],
+) -> Result<(), SmokeFailure> {
     let mut fields = Map::new();
     fields.insert("key".to_string(), Value::from(key));
     fields.insert("ids".to_string(), Value::from(ids.to_vec()));
     client
         .request("delivered", fields)
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     Ok(())
 }
 
@@ -411,7 +381,7 @@ fn uuid_hex() -> String {
 }
 
 /// Runs the full isolated 21-check synthetic transport & mailbox recovery smoke test
-/// using the pinned `iroh-relay` and two `reason-network` daemons on loopback.
+/// using the pinned `iroh-relay` and two WAA daemons on loopback.
 pub fn run_smoke(root: &Path) -> Value {
     let mut checks: BTreeMap<String, bool> = BTreeMap::new();
     let mut versions: BTreeMap<String, String> = BTreeMap::new();
@@ -431,7 +401,7 @@ pub fn run_smoke(root: &Path) -> Value {
         "tls_tested": false,
         "remote_handoff_receipt_available": false,
         "limitations": [
-            "The pinned engine reports remote acceptance and correlated replies, \
+            "The WAA transport reports remote acceptance and correlated replies, \
              but does not return recipient handoff acknowledgements to the sender."
         ],
     });
@@ -459,7 +429,8 @@ fn run_smoke_inner(
     let tools = ensure_tools(root).map_err(|_| SmokeFailure::kind("RuntimeError"))?;
 
     *phase = "versions";
-    for name in ["reason-network", "iroh-relay"] {
+    {
+        let name = "iroh-relay";
         let bin = tools
             .get(name)
             .ok_or_else(|| SmokeFailure::kind("KeyError"))?;
@@ -507,23 +478,12 @@ fn run_smoke_inner(
     })?;
     checks.insert("loopback_relay_ready".to_string(), true);
 
-    let rejected_guard = ReservedRefusingPort::bind().map_err(|_| SmokeFailure::kind("OSError"))?;
-    let rejected_proxy = rejected_guard.proxy_url();
-
+    let binary = std::env::current_exe().map_err(|_| SmokeFailure::kind("OSError"))?;
+    let relay_url = format!("http://127.0.0.1:{port}");
     let alice_state = temporary.join("a");
     let bob_state = temporary.join("b");
-    let mut alice = SmokeDaemon::new(
-        tools["reason-network"].clone(),
-        alice_state.clone(),
-        "smoke-a",
-        &rejected_proxy,
-    )?;
-    let mut bob = SmokeDaemon::new(
-        tools["reason-network"].clone(),
-        bob_state.clone(),
-        "smoke-b",
-        &rejected_proxy,
-    )?;
+    let mut alice = SmokeDaemon::new(binary.clone(), alice_state.clone(), &relay_url)?;
+    let mut bob = SmokeDaemon::new(binary.clone(), bob_state.clone(), &relay_url)?;
     alice.start()?;
     bob.start()?;
 
@@ -539,7 +499,7 @@ fn run_smoke_inner(
         );
         client
             .request("create_team", req)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     }
     alice.after_membership_change()?;
 
@@ -549,7 +509,7 @@ fn run_smoke_inner(
         req.insert("new".to_string(), Value::Bool(true));
         let res = client
             .request("link", req)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         res.get("ticket")
             .and_then(Value::as_str)
             .map(ToString::to_string)
@@ -570,7 +530,7 @@ fn run_smoke_inner(
         req.insert("person".to_string(), Value::from("bob"));
         client
             .request("join", req)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     }
     bob.after_membership_change()?;
     checks.insert("standalone_membership".to_string(), true);
@@ -592,7 +552,7 @@ fn run_smoke_inner(
             req.insert("all".to_string(), Value::Bool(true));
             let res = a
                 .request("who", req)
-                .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+                .map_err(|_| SmokeFailure::kind("NetworkError"))?;
             let found = res
                 .get("sessions")
                 .and_then(Value::as_array)
@@ -607,7 +567,7 @@ fn run_smoke_inner(
         let payload = uuid_hex();
         let token = uuid_hex();
         let sent = send_msg(&mut a, alice_key, &bob_address, &payload, &token, None)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         let message_id = first_sent_id(&sent)?;
 
         let inbox = eventually(Duration::from_secs(20), || {
@@ -635,7 +595,7 @@ fn run_smoke_inner(
         )?;
 
         let replay = send_msg(&mut a, alice_key, &bob_address, &payload, &token, None)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         require(
             replay.get("ids") == sent.get("ids")
                 && only_message(&peek_messages(&mut b, bob_key)?, &message_id),
@@ -652,7 +612,7 @@ fn run_smoke_inner(
             &token,
             None,
         ) {
-            Err(ReasonError::Protocol(msg)) => {
+            Err(NetworkError::Protocol(msg)) => {
                 msg.contains("idempotency key already used for a different message")
             }
             _ => false,
@@ -685,7 +645,7 @@ fn run_smoke_inner(
             &reply_token,
             Some(&message_id),
         )
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         let reply_id = first_sent_id(&reply)?;
 
         let response = eventually(Duration::from_secs(20), || {
@@ -721,7 +681,7 @@ fn run_smoke_inner(
                 &uuid_hex(),
                 None,
             )
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
             let local_id = first_sent_id(&local_sent)?;
             let local_before = delivery_stage(&mut a, alice_key, &local_id)?;
             require(
@@ -753,7 +713,7 @@ fn run_smoke_inner(
         eventually(Duration::from_secs(20), || {
             let team = a
                 .request("team", Map::new())
-                .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+                .map_err(|_| SmokeFailure::kind("NetworkError"))?;
             let bob_online =
                 team.get("machines")
                     .and_then(Value::as_array)
@@ -774,7 +734,7 @@ fn run_smoke_inner(
             &offline_token,
             None,
         )
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         queued_id = first_sent_id(&queued)?;
         require(
             delivery_stage(&mut a, alice_key, &queued_id)? == "queued",
@@ -806,7 +766,7 @@ fn run_smoke_inner(
             &offline_token,
             None,
         )
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         require(
             replay.get("ids") == queued.get("ids"),
             "idempotency_survives_restart",
@@ -846,7 +806,7 @@ fn run_smoke_inner(
             &offline_token,
             None,
         )
-        .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         require(
             only_message(&peek_messages(&mut b, bob_key)?, &queued_id),
             "recovery_retry_does_not_duplicate",
@@ -864,14 +824,7 @@ fn run_smoke_inner(
 
     // --- v0.4.0 Group Collaboration, In-Band Manifest Sync & Project-Collab Smoke Suite ---
     *phase = "group_collab_smoke";
-    run_group_collab_smoke(
-        &tools["reason-network"],
-        &temporary,
-        &rejected_proxy,
-        &alice,
-        &bob,
-        checks,
-    )?;
+    run_group_collab_smoke(&binary, &temporary, &relay_url, &alice, &bob, checks)?;
 
     Ok(())
 }
@@ -935,21 +888,16 @@ impl EscalationTransport for SmokeEscalator {
 }
 
 fn run_group_collab_smoke(
-    reason_bin: &Path,
+    binary: &Path,
     temporary: &Path,
-    rejected_proxy: &str,
+    relay_url: &str,
     alice: &SmokeDaemon,
     bob: &SmokeDaemon,
     checks: &mut BTreeMap<String, bool>,
 ) -> Result<(), SmokeFailure> {
     // Join a 3rd daemon ("charlie" = partner_bot) onto the live loopback relay & team.
     let charlie_state = temporary.join("c");
-    let mut charlie = SmokeDaemon::new(
-        reason_bin.to_path_buf(),
-        charlie_state.clone(),
-        "smoke-c",
-        rejected_proxy,
-    )?;
+    let mut charlie = SmokeDaemon::new(binary.to_path_buf(), charlie_state.clone(), relay_url)?;
     charlie.start()?;
     let ticket = {
         let mut client = alice.client()?;
@@ -957,7 +905,7 @@ fn run_group_collab_smoke(
         req.insert("new".to_string(), Value::Bool(true));
         let res = client
             .request("link", req)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         res.get("ticket")
             .and_then(Value::as_str)
             .map(ToString::to_string)
@@ -970,7 +918,7 @@ fn run_group_collab_smoke(
         req.insert("person".to_string(), Value::from("charlie"));
         client
             .request("join", req)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
     }
     charlie.after_membership_change()?;
 
@@ -1041,19 +989,19 @@ fn run_group_collab_smoke(
     )
     .map_err(|_| SmokeFailure::kind("OSError"))?;
 
-    // Build signed AgentMailboxes connected to the 3 live loopback Reason daemons.
+    // Build signed AgentMailboxes connected to the 3 live loopback WAA daemons.
     let mk_mailbox = |state_dir: &Path,
                       profile: &Path,
                       session: &str|
-     -> Result<AgentMailbox<ReasonClient>, SmokeFailure> {
+     -> Result<AgentMailbox<NetworkClient>, SmokeFailure> {
         let binding = MailboxBinding {
             path: temporary.join(format!("binding-{session}.json")),
-            reason_state: state_dir.to_path_buf(),
+            network_state: state_dir.to_path_buf(),
             workspace: temporary.to_path_buf(),
             identity: Some(profile.to_path_buf()),
         };
-        let client = ReasonClient::connect_with_timeout(state_dir, Duration::from_secs(15))
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+        let client = NetworkClient::connect_with_timeout(state_dir, Duration::from_secs(15))
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         let mb = AgentMailbox::new(binding, session, client, AdapterKind::Orca)
             .map_err(|_| SmokeFailure::kind("MailboxError"))?;
         mb.register()
@@ -1086,7 +1034,7 @@ fn run_group_collab_smoke(
         req.insert("all".to_string(), Value::Bool(true));
         let dir = a
             .request("who", req)
-            .map_err(|_| SmokeFailure::kind("ReasonError"))?;
+            .map_err(|_| SmokeFailure::kind("NetworkError"))?;
         let sessions = dir.get("sessions").and_then(Value::as_array);
         let has_b = sessions.is_some_and(|rows| {
             rows.iter()

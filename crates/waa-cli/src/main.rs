@@ -21,7 +21,7 @@ use std::process::{Command, ExitCode};
 use clap::{Parser, Subcommand};
 use waa_adapters::{mcp, openclaw, pi, t3};
 use waa_core::bootstrap::{default_network_state, ensure_tools, find_root};
-use waa_core::runtime::{PrivateNetworkEnv, prepare_network, read_invite_file};
+use waa_core::runtime::{prepare_network, read_invite_file};
 use waa_identity::{initialize_identity, public_identity};
 use waa_smoke::run_smoke;
 
@@ -44,15 +44,15 @@ enum Commands {
         #[command(subcommand)]
         command: media::Commands,
     },
-    /// Download and verify the pinned engine and relay locally
+    /// Download and verify the pinned relay locally
     Bootstrap,
 
     /// Run an isolated synthetic two-participant transport check
     Smoke,
 
-    /// Run the pinned engine with project-local state
+    /// Run the WAA transport with project-local state
     Network {
-        /// State directory for the Reason Network engine
+        /// State directory for the WAA engine
         #[arg(long)]
         state: Option<PathBuf>,
 
@@ -64,7 +64,7 @@ enum Commands {
         #[arg(long)]
         invite_file: Option<PathBuf>,
 
-        /// Arguments forwarded to reason-network (pass after --)
+        /// WAA network command (pass after --)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -82,7 +82,7 @@ enum Commands {
         command: IdentityCommands,
     },
 
-    /// Connect Pi with an explicit workspace and Reason state
+    /// Connect Pi with an explicit workspace and WAA state
     Pi {
         #[command(subcommand)]
         command: PiCommands,
@@ -292,7 +292,9 @@ fn run(cli: Cli) -> Result<i32, String> {
         } => {
             let mut forwarded = strip_leading_double_dash(args);
             if forwarded.is_empty() {
-                return Err("network requires arguments after --; use -- --help".to_string());
+                return Err(
+                    "network requires init, join, link, who, team or daemon after --".to_string(),
+                );
             }
             if let Some(invite_path) = invite_file {
                 if forwarded[0] != "join" {
@@ -306,22 +308,13 @@ fn run(cli: Cli) -> Result<i32, String> {
                 forwarded = joined;
             }
             let state_dir = state.unwrap_or_else(|| default_network_state(&root));
-            // Validate & prepare before bootstrapping/running external tool.
+            // Validate the relay and refuse legacy state before opening a local endpoint.
             let prepared =
                 prepare_network(&state_dir, &relay, &forwarded).map_err(|e| e.to_string())?;
-            let tools = ensure_tools(&root).map_err(|e| e.to_string())?;
-            let tool = tools
-                .get("reason-network")
-                .ok_or_else(|| "Pinned reason-network tool not available".to_string())?;
-            let scoped_env =
-                PrivateNetworkEnv::new(&state_dir, &relay).map_err(|e| e.to_string())?;
-            let status = Command::new(tool)
-                .args(&prepared)
-                .env_clear()
-                .envs(&scoped_env.env)
-                .status()
-                .map_err(|_| "Failed running pinned reason-network binary".to_string())?;
-            Ok(status.code().unwrap_or(1))
+            waa_network::run(&state_dir, &relay, &prepared).map_err(|_| {
+                "WAA network command failed. Check the private relay, membership and state directory.".to_string()
+            })?;
+            Ok(0)
         }
         Commands::Relay { args } => {
             let forwarded = strip_leading_double_dash(args);

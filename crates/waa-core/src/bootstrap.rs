@@ -270,7 +270,7 @@ pub fn load_lock(root: &Path) -> Result<UpstreamLock, CoreError> {
     };
     let lock: UpstreamLock = serde_json::from_str(&raw)
         .map_err(|_| CoreError::bootstrap("Invalid upstream.lock.json"))?;
-    if lock.schema != 1 {
+    if lock.schema != 1 || !lock.tools.contains_key("iroh-relay") {
         return Err(CoreError::bootstrap(
             "Unsupported upstream.lock.json schema version.",
         ));
@@ -498,14 +498,19 @@ fn download_https_bounded(url: &str, name: &str) -> Result<Vec<u8>, CoreError> {
     download_bounded_with_retry(url, name, token.as_deref(), false, BASE_RETRY_DELAY)
 }
 
-/// Ensures pinned `reason-network` and `iroh-relay` binaries are downloaded, SHA-256 verified,
+/// Ensures pinned `iroh-relay` binary is downloaded, SHA-256 verified,
 /// and installed under `<root>/.tools/` matching Python `waa/bootstrap.py`.
 pub fn ensure_tools(root: &Path) -> Result<BTreeMap<String, PathBuf>, CoreError> {
     let lock = load_lock(root)?;
     let selected = target()?;
     let mut tools = BTreeMap::new();
 
-    for (name, spec) in &lock.tools {
+    // Ignore retired tools even when a previous installation left its lock on disk.
+    for (name, spec) in lock
+        .tools
+        .iter()
+        .filter(|(name, _)| name.as_str() == "iroh-relay")
+    {
         let asset = spec.assets.get(selected).ok_or_else(|| {
             CoreError::bootstrap(format!("No pinned asset for {name} on target {selected}."))
         })?;

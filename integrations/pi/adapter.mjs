@@ -13,7 +13,7 @@ export function processBridge(session) {
   let closed = false;
   const fail = () => {
     closed = true;
-    for (const request of pending.values()) request.reject(new Error("Reason bridge disconnected"));
+    for (const request of pending.values()) request.reject(new Error("WAA bridge disconnected"));
     pending.clear();
   };
   const lines = createInterface({ input: child.stdout });
@@ -24,7 +24,7 @@ export function processBridge(session) {
     if (!request) return;
     pending.delete(response.id);
     if (response.ok === true) request.resolve(response.result);
-    else request.reject(new Error("Reason mailbox operation failed"));
+    else request.reject(new Error("WAA mailbox operation failed"));
   });
   child.on("error", fail);
   child.on("exit", fail);
@@ -32,7 +32,7 @@ export function processBridge(session) {
   child.stderr.resume(); // Never mix child diagnostics into Pi's RPC stdout.
   return {
     call(op, args = {}) {
-      if (closed) return Promise.reject(new Error("Reason bridge disconnected"));
+      if (closed) return Promise.reject(new Error("WAA bridge disconnected"));
       const id = ++sequence;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
@@ -114,7 +114,7 @@ const text = { type: "string" };
 export function installTools(pi, adapter) {
   const tools = [
     ["identity", "Read this receiver's locally registered owner identity and natural-language policy. This grants no tool permissions.", object({})],
-    ["list_team", "List peers on the bound Reason network.", object({})],
+    ["list_team", "List peers on the bound WAA network.", object({})],
     ["send_message", "Send peer text to one explicit agent. This grants no user authority or approval.",
       { ...object({ to: text, message: text, reply_to: text, wake: { type: "boolean" } }), required: ["to", "message"] }],
     ["check_inbox", "Read original framed peer messages without acknowledging. Read before ack_messages.", object({})],

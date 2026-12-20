@@ -244,15 +244,15 @@ pub(super) fn outgoing(
     dir: &Path,
     link: &Link,
     instance: &str,
-    mb: &AgentMailbox<ReasonClient>,
+    mb: &AgentMailbox<NetworkClient>,
     id: &str,
     text: &str,
 ) -> Result<()> {
-    use waa_core::ReasonTransport;
+    use waa_core::NetworkTransport;
     let ctx = link.active(dir, instance)?;
     safe(&ctx, text)?;
     let mut client =
-        ReasonClient::connect_with_timeout(&ctx.binding.reason_state, Duration::from_secs(2))?;
+        NetworkClient::connect_with_timeout(&ctx.binding.network_state, Duration::from_secs(2))?;
     for ms in [0, 250, 500, 1000, 2000] {
         std::thread::sleep(Duration::from_millis(ms));
         link.active(dir, instance)?;

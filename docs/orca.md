@@ -28,7 +28,7 @@
 # 1. Initialize owner-only policy.toml (mode 0600) and starter orca-binding.json
 waa orca init --directory private/orca --bot "Ninomiya Master"
 
-# 2. Edit private/orca/orca-binding.json (reason_state, identity) and add trusted peer pubkeys
+# 2. Edit private/orca/orca-binding.json (network_state, identity) and add trusted peer pubkeys
 #    under [peers.<64-char-hex-pubkey>] in private/orca/policy.toml.
 
 # 3. Validate permissions, pubkeys, DLP, escalation config, and detected Orca LLM drivers
@@ -44,9 +44,9 @@ waa orca daemon --binding private/orca/orca-binding.json --policy private/orca/p
 
 ## Optional local Bot chat notification
 
-Use the existing long-running `waa orca daemon`. It checks unread mail on startup, waits on the private Reason connection, then verifies each delivery again. The default bounded wait is two seconds, with an immediate return on activity. A legacy engine falls back to polling. No inbound port, minute schedule, Slack integration or webhook automation is needed. Running a standalone responder CLI does not wake an Orca Bot.
+Use the existing long-running `waa orca daemon`. It checks unread mail on startup, waits on the private WAA connection, then verifies each delivery again. The default bounded wait is two seconds, with an immediate return on activity. A legacy engine falls back to polling. No inbound port, minute schedule, Slack integration or webhook automation is needed. Running a standalone responder CLI does not wake an Orca Bot.
 
-Set up one private directory per Bot, including a separate binding, signed identity, WAA session, policy, state directory and MCP configuration. Use the existing [encrypted storage](retention.md) for all of these and the Reason database. SQLite permissions alone do not encrypt files. Keep each Bot under its own OS access boundary. A process with unrestricted access to the same account can read local files and set environment variables.
+Set up one private directory per Bot, including a separate binding, signed identity, WAA session, policy, state directory and MCP configuration. Use the existing [encrypted storage](retention.md) for all of these and the WAA database. SQLite permissions alone do not encrypt files. Keep each Bot under its own OS access boundary. A process with unrestricted access to the same account can read local files and set environment variables.
 
 1. Choose an existing dedicated non-Home chat on the same host. In a private terminal, inspect `orca bot chats --bot "<owner-selected bot>" --environment local --json` and `orca agent show orca_session_id:<uuid> --environment local --json`. These commands can print private conversation metadata. Check the Bot name, raw chat UUID and a single chat placement. Never use a name search to pick the first result.
 2. Edit the existing sections of the owner-only policy.toml. Use `personal_projection`, `default_tier = "deny"` and explicit peer keys in both the trusted registry and the policy. Replace these placeholders privately.
@@ -79,7 +79,7 @@ The daemon coalesces ready items into a single fixed message, `WAA に本人の�
 ### Review and recovery
 
 * Attach `waa orca mcp --binding "$B" --policy "$P" --session orca-main` only to the chosen Bot. With local chat enabled, pending_list requires the matching Orca-provided ORCA_AGENT_SESSION_ID and restricts items to this binding, target and currently registered peers. If the host does not supply this context, use the owner CLI. Do not inject a session ID to bypass the check. Only local approval IDs and creation times are returned. A notice, transport ACK or Bot reply never approves a draft.
-* The owner runs `waa orca pending --policy "$P"` privately. Each pending row has its own approval ID and reply_to. For signed message content use the owner's [read-only conversation viewer](../integrations/viewer/README.md) with the matching local and peer addresses, network, ledger and keys. It checks the admission and signature against retained Reason messages or an existing received archive. Chat-only notices do not copy the original body. If history is unavailable, obtain confirmation separately before acting.
+* The owner runs `waa orca pending --policy "$P"` privately. Each pending row has its own approval ID and reply_to. For signed message content use the owner's [read-only conversation viewer](../integrations/viewer/README.md) with the matching local and peer addresses, network, ledger and keys. It checks the admission and signature against retained WAA messages or an existing received archive. Chat-only notices do not copy the original body. If history is unavailable, obtain confirmation separately before acting.
 * To decline one item use `waa orca reject <approval_id> --policy "$P"`. To send, check the intended recipient and text at the interactive prompt of `waa orca approve <approval_id> --binding "$B" --policy "$P" --session orca-main`. Items without drafts require an owner-written `--body`. Arguments can be visible to other processes and shell history. Keep secrets out. MCP has no approval or policy-edit capability.
 * Restart the same daemon with the same paths and session after an interruption. Verified preparation can resume. An already committed approval and notice survive together. A lost ACK after completion only retries the ACK. Ambiguous external sends remain held for owner review. Avoid moving state between Bots. Stop the daemon and scoped MCP before changing targets or modes. Revalidate the policy and restart. Old notifications cannot be redirected by changing the target.
 * For a private check without printing drafts, run `waa orca pending --policy "$P" | jq '.chat_notices | to_entries | group_by(.value) | map({state: .[0].value, count: length})'`. Check `waa orca audit --policy "$P" --limit 50` privately for local_chat_notice and local_chat_turn events.
@@ -92,7 +92,7 @@ The daemon coalesces ready items into a single fixed message, `WAA に本人の�
 | answered | The associated turn ended successfully. Review each pending item separately. |
 | uncertain, unproven or failed | Check the selected chat and audit locally. Never issue another fresh send for an ambiguous request. Resolve the pending items individually. An uncertain submission holds further notices until the owner resolves that batch. |
 
-The hosted encrypted room MCP has a separate trust model. A cloud event alone cannot authenticate a WAA peer or choose a Bot. Any future bridge needs local authenticated decryption, owner consent for the sender and destination, authenticated wake intent, durable replay protection and a committed inbox before advancing its cursor. This daemon consumes the signed Reason mailbox only.
+The hosted encrypted room MCP has a separate trust model. A cloud event alone cannot authenticate a WAA peer or choose a Bot. Any future bridge needs local authenticated decryption, owner consent for the sender and destination, authenticated wake intent, durable replay protection and a committed inbox before advancing its cursor. This daemon consumes the signed WAA mailbox only.
 
 ## Day-to-day Commands
 
@@ -131,7 +131,7 @@ With a local target configured, pending_list is scoped to verified incoming owne
 
 Use `waa orca direct --dir <private-pair-directory>` **only with an already provisioned, active pair**. It does not enroll a Bot, open a port, enable an MCP tool or start the Viewer. The owner must use a private, unrecorded terminal. The console displays the selected text there. It does not pass that text in process arguments. Normal signed mailbox storage and audit policy still apply.
 
-* Each pair needs its own two-member Reason network, identity and state, one workspace per endpoint, session `direct`, and a chat-only policy with exactly one named peer, default deny, always ask and automatic replies disabled. The owner sets the peer label privately after verifying both public registrations.
+* Each pair needs its own two-member WAA network, identity and state, one workspace per endpoint, session `direct`, and a chat-only policy with exactly one named peer, default deny, always ask and automatic replies disabled. The owner sets the peer label privately after verifying both public registrations.
 * The trusted local connection manager owns the directory (0700) and files (0600). It supplies `binding.json`, `policy.toml`, and `target.json` with the pinned `owner`, `key` (registered peer public key), `network`, `address` (base session address), `machine` and `label`. It writes a fresh UUID to `active` on connection, removes it on stop and leaves `disabled` on revocation. Never distribute this directory or place it in a shared project. A changed connection invalidates the old prompt.
 * Choose a pending number to reverify and display that single signed quotation. Enter holds it, `reject` declines it and `reply` starts a human-written reply. Use `new` for a new message independently of any pending item. Only enter non-sensitive single-line text. Check the destination and text, then type the fresh confirmation shown on the terminal. Each console expires after five minutes. Static DLP, the approval outbox and the audit log apply. Bot notification carries only a fixed reminder.
 * If an operation stops after submission, check the other endpoint before starting a new message. Transport acceptance does not imply delivery, review or approval. This console provides no automatic retries. Stopping a connection cannot recall messages already accepted by the transport.

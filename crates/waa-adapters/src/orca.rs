@@ -26,7 +26,7 @@ use thiserror::Error;
 
 use waa_core::bootstrap::atomic_write;
 use waa_core::validation::{expand_tilde, resolve_path};
-use waa_core::{ReasonClient, ReasonError, ReasonTransport};
+use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 use waa_mailbox::{
     AdapterKind, AgentMailbox, InboxWaitOutcome, MailboxBinding, MailboxError, WakeJournal,
     python_json_string_array,
@@ -116,14 +116,14 @@ impl From<PolicyError> for OrcaError {
 impl From<MailboxError> for OrcaError {
     fn from(err: MailboxError) -> Self {
         match err {
-            MailboxError::Reason(re) => Self::from(re),
+            MailboxError::Network(re) => Self::from(re),
             other => Self::Fatal(other.to_string()),
         }
     }
 }
 
-impl From<ReasonError> for OrcaError {
-    fn from(err: ReasonError) -> Self {
+impl From<NetworkError> for OrcaError {
+    fn from(err: NetworkError) -> Self {
         if err.is_recoverable_transport() {
             Self::Recoverable("Orca mailbox transport interrupted".to_string())
         } else {
@@ -455,7 +455,7 @@ pub fn run_init_with_mode(
     }
 
     let starter_binding = serde_json::to_string_pretty(&json!({
-        "reason_state": "/absolute/path/to/.local/network",
+        "network_state": "/absolute/path/to/.local/network",
         "workspace": resolved.to_string_lossy(),
         "identity": "/absolute/path/to/identity/profile.json",
     }))
@@ -491,7 +491,7 @@ pub fn run_init_with_mode(
     );
 
     let mut next_steps = json!({
-        "1_edit_binding_and_peers": "Set reason_state & identity in orca-binding.json and add trusted peer pubkeys under [peers.<pubkey>] in policy.toml.",
+        "1_edit_binding_and_peers": "Set network_state & identity in orca-binding.json and add trusted peer pubkeys under [peers.<pubkey>] in policy.toml.",
         "2_attach_scoped_mcp_to_existing_bot": mcp_cmd,
         "3_optional_mode_e2_needs_you_webhook": webhook_cmd,
         "4_save_webhook_url_mode_0600": format!("Save the copied webhook URL into {}/escalate-webhook-url (chmod 600) and uncomment webhook_url_file in policy.toml.", resolved.display()),
@@ -642,7 +642,7 @@ pub fn orca_journal_digest(
     session: &str,
     policy: &PolicyConfig,
 ) -> String {
-    let state = binding.reason_state.to_string_lossy();
+    let state = binding.network_state.to_string_lossy();
     let ws = binding.workspace.to_string_lossy();
     let id = binding
         .identity
@@ -691,7 +691,7 @@ impl<'a> VerifiedInbound<'a> {
 
 /// Processes all newly arriving verified signed 1-to-1 and group messages in one poll cycle.
 #[allow(clippy::too_many_arguments)]
-pub async fn daemon_poll_once<R: ReasonTransport>(
+pub async fn daemon_poll_once<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,
     responder_driver: &dyn LlmDriver,
@@ -722,7 +722,7 @@ pub async fn daemon_poll_once<R: ReasonTransport>(
     .await
 }
 
-fn detect_transport_link<R: ReasonTransport>(
+fn detect_transport_link<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     sender_addr: &str,
 ) -> TelemetryLink {
@@ -745,7 +745,7 @@ fn detect_transport_link<R: ReasonTransport>(
             _ => sender_person.is_some() && sender_person == m_person,
         };
         if matched {
-            return TelemetryLink::from_reason_link(m.get("link").and_then(Value::as_str));
+            return TelemetryLink::from_network_link(m.get("link").and_then(Value::as_str));
         }
     }
     TelemetryLink::Unknown
@@ -755,7 +755,7 @@ fn detect_transport_link<R: ReasonTransport>(
 /// `waa-group-v1:` group conversations, in-band `manifest_sync`/`manifest_request`,
 /// anti-runaway `group-guard.sqlite3`, and `project_collab` Action Gate + Worker dispatch.
 #[allow(clippy::too_many_arguments)]
-pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
+pub async fn daemon_poll_once_with_collab<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     policy: &PolicyConfig,
     responder_driver: &dyn LlmDriver,
@@ -914,7 +914,7 @@ pub async fn daemon_poll_once_with_collab<R: ReasonTransport>(
     Ok(report)
 }
 
-fn ack_single<R: ReasonTransport>(mailbox: &AgentMailbox<R>, msg_id: &str) {
+fn ack_single<R: NetworkTransport>(mailbox: &AgentMailbox<R>, msg_id: &str) {
     let mut args = Map::new();
     args.insert("ids".into(), json!([msg_id]));
     let _ = mailbox.call("ack_messages", &args);
@@ -942,11 +942,11 @@ async fn wait_for_shutdown_signal(shutdown: &mut tokio::sync::watch::Receiver<bo
 /// - Anti-spin: if un-ACKed quarantined messages remain (`quarantined_unread > 0`) OR a wake
 ///   activity trigger produced zero processed messages (`last_woke_on_activity && processed == 0`),
 ///   the loop backs off to `poll_interval` sleep instead of spinning on immediate `inbox` returns.
-/// - Protocol fallback: if the engine rejects `wait_secs > 0` with `ReasonError::Protocol`,
+/// - Protocol fallback: if the engine rejects `wait_secs > 0` with `NetworkError::Protocol`,
 ///   the loop logs once and falls back cleanly to `OrcaPollMode::Legacy`.
 /// - Disconnect / I/O errors propagate as `OrcaError::Recoverable` for outer reconnect backoff.
 #[allow(clippy::too_many_arguments)]
-pub async fn run_daemon_session_loop<R: ReasonTransport + 'static>(
+pub async fn run_daemon_session_loop<R: NetworkTransport + 'static>(
     mailbox: Arc<AgentMailbox<R>>,
     policy_path: &Path,
     driver: &dyn LlmDriver,
@@ -987,7 +987,7 @@ pub async fn run_daemon_session_loop<R: ReasonTransport + 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
+async fn run_daemon_session_loop_tracking<R: NetworkTransport + 'static>(
     mailbox: Arc<AgentMailbox<R>>,
     policy_path: &Path,
     driver: &dyn LlmDriver,
@@ -1052,7 +1052,7 @@ async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
         }
 
         // Prevent tight CPU spin when un-ACKed quarantined or unhandled messages sit in the inbox
-        // (Reason's `inbox(wait_secs)` returns immediately whenever any un-ACKed message is present).
+        // (WAA's `inbox(wait_secs)` returns immediately whenever any un-ACKed message is present).
         let spin_guard =
             report.quarantined_unread > 0 || (last_woke_on_activity && report.processed == 0);
 
@@ -1074,10 +1074,10 @@ async fn run_daemon_session_loop_tracking<R: ReasonTransport + 'static>(
                             last_woke_on_activity = false;
                             continue;
                         }
-                        Ok(Err(MailboxError::Reason(re))) if re.is_recoverable_transport() => {
+                        Ok(Err(MailboxError::Network(re))) if re.is_recoverable_transport() => {
                             return Err(OrcaError::from(re));
                         }
-                        Ok(Err(MailboxError::Reason(ReasonError::Protocol(_)))) => {
+                        Ok(Err(MailboxError::Network(NetworkError::Protocol(_)))) => {
                             if !logged_wait_fallback {
                                 eprintln!(
                                     "waa orca daemon: engine rejected inbox wait_secs; falling back to legacy polling."
@@ -1218,7 +1218,7 @@ async fn receive(
         }
         let mut any_poll_succeeded = false;
         let cycle: Result<bool, OrcaError> = async {
-            let reason = ReasonClient::connect(&binding.reason_state)?;
+            let reason = NetworkClient::connect(&binding.network_state)?;
             let mut mailbox =
                 AgentMailbox::new(binding.clone(), session, reason, AdapterKind::Orca)?;
             if policy.groups_dir().exists() || !policy.groups.is_empty() {

@@ -4,7 +4,7 @@
 
 2026-12-20 の main（6a3484c）を基準にした。Rust ワークスペースは
 core・identity・policy・mailbox・storage、各種 adapters、CLI・viewer・update・smoke
-の10クレート。固定版 Reason Network と iroh-relay は別プロセスで動く。
+の当時10クレート。現在の構成は[通信の移行手順](network.md)を参照。
 Rust の smoke は合成セッションで配送と復旧を検証する。実機の起動や2台間の経路は
 [受け入れ試験](acceptance.md)で別途確認する。
 

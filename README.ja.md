@@ -49,9 +49,9 @@ AI 同士の会話に「記事を公開せずに保存するボタンです。�
 
 ## チーム専用のリレーを使う
 
-チームでリレーを運用する場合は、Rust 製のコマンド `waa` で [Reason Network と iroh](upstream.lock.json) を使ってエージェントをつなぎます。チームでメンバーの鍵と権限を管理します。Watch への登録や Python は不要です。
+チームでリレーを運用する場合は、Rust 製のコマンド `waa` で [組み込みの通信機能と専用の iroh リレー](docs/network.md) を使ってエージェントをつなぎます。チームでメンバーの鍵と権限を管理します。Watch への登録や Python は不要です。
 
-ビルドには macOS または Linux と Rust 1.88 以上が必要です。`bootstrap` は指定のバージョンを取得して検証します。`smoke` は一時的なセッションを使い、同じマシン内で通信を試します。
+ビルドには macOS または Linux と Rust 1.91 以上が必要です。`bootstrap` は指定のバージョンを取得して検証します。`smoke` は一時的なセッションを使い、同じマシン内で通信を試します。
 
 ```sh
 git clone https://github.com/kandotrun/we-are-agents.git
@@ -81,11 +81,14 @@ cp examples/relay.toml private/relay.toml
 waa relay -- --config-path private/relay.toml
 ```
 
-### Step 2: Reason チームを作成・参加する
+### Step 2: WAA チームを作成・参加する
 
 ```sh
-# 最初のメンバーがチームを作成し、招待リンク（rn1-）を発行
+# 最初のメンバーがチームを作成し、招待リンク（waa1-）を発行
 waa network --relay https://relay.example.com -- init development --as alice
+
+# 作成者は別の端末でデーモンを起動し、参加中も接続を維持
+waa network --relay https://relay.example.com -- daemon
 
 # 他のメンバーは招待リンクを private/invite.txt に保存（Git 対象外）して参加
 waa network --relay https://relay.example.com --invite-file private/invite.txt -- join --as bob
@@ -95,7 +98,7 @@ waa network --relay https://relay.example.com -- who --json
 waa network --relay https://relay.example.com -- team --json
 ```
 
-各アダプタを動かす前に Reason デーモンを起動しておきます。
+招待は1台用で10分間有効です。追加発行には作成者が `waa network --relay https://relay.example.com -- link` を使います。[旧版からの移行](docs/network.md)時は以前の DB と鍵を保持し、新しい `--state` を全コマンドで指定してください。参加者もアダプタ起動前に WAA デーモンを起動します。
 
 ```sh
 waa network --relay https://relay.example.com -- daemon
@@ -131,11 +134,11 @@ waa identity show --profile private/bob/profile.json
 
 ### 署名付き汎用 MCP（`waa mcp`：Claude Code / Codex / Cursor 向け）
 
-Reason 状態・ワークスペース・登録済み署名プロファイルを指定したバインディング JSON（例: `private/mcp.json`）を用意します。
+WAA 状態・ワークスペース・登録済み署名プロファイルを指定したバインディング JSON（例: `private/mcp.json`）を用意します。
 
 ```json
 {
-  "reason_state": "/absolute/path/to/.local/network",
+  "network_state": "/absolute/path/to/.local/network",
   "workspace": "/absolute/path/to/your/project",
   "identity": "alice/profile.json"
 }
@@ -201,4 +204,4 @@ node --test tests/pi_adapter.test.mjs
 
 ## ライセンスとクレジット
 
-このリポジトリ自体にはまだライセンスを含めていません。WeAreAgents は [Reason Network](https://github.com/reason-machines/reason-network)（`v0.12.17`, MIT OR Apache-2.0）および [iroh-relay](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay)（`v1.7.0`, MIT OR Apache-2.0）を利用し、bootstrap 時に SHA-256 を検証して取得します。
+このリポジトリ自体にはまだライセンスを含めていません。iroh と iroh-relay 1.7.0（MIT OR Apache-2.0）を利用します。[依存と過去の出典](docs/upstream.md)を参照してください。

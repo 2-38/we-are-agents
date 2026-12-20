@@ -19,7 +19,7 @@ use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
-use waa_core::{ReasonClient, bootstrap::atomic_write};
+use waa_core::{NetworkClient, bootstrap::atomic_write};
 use waa_identity::IdentityGate;
 use waa_mailbox::{AdapterKind, AgentMailbox, MailboxBinding, McpServer, McpToolDef};
 use waa_policy::{
@@ -285,7 +285,7 @@ impl Link {
             self.replies,
             raw,
             policy_raw,
-            binding.reason_state,
+            binding.network_state,
             binding.workspace,
             binding.identity,
             gate.context()?,
@@ -361,8 +361,8 @@ impl Link {
         )?;
         Ok(raw)
     }
-    fn mailbox(&self, ctx: &Context) -> Result<AgentMailbox<ReasonClient>> {
-        let client = ReasonClient::connect(&ctx.binding.reason_state)?;
+    fn mailbox(&self, ctx: &Context) -> Result<AgentMailbox<NetworkClient>> {
+        let client = NetworkClient::connect(&ctx.binding.network_state)?;
         Ok(AgentMailbox::new(
             ctx.binding.clone(),
             format!("local-{}", self.id),
@@ -482,7 +482,7 @@ fn serve(dir: PathBuf, id: Uuid) -> Result<()> {
             Ok(json!({"status":state["status"],"code":code,"permission":"受信のみ"}))
         }),
     });
-    let mailbox: Arc<Mutex<Option<AgentMailbox<ReasonClient>>>> = Arc::new(Mutex::new(None));
+    let mailbox: Arc<Mutex<Option<AgentMailbox<NetworkClient>>>> = Arc::new(Mutex::new(None));
     // The dispatcher serializes handlers. Commit the read only after a non-cancelled
     // response has reached stdout, never on a failed write or a cancelled request.
     let staged = Arc::new(Mutex::new(None));

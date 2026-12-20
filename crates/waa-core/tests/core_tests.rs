@@ -11,11 +11,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use waa_core::bootstrap::{checked_archive, load_lock};
-use waa_core::reason::read_ndjson_response;
-use waa_core::runtime::{
-    PrivateNetworkEnv, isolated_env, prepare_network, read_invite_file, relay_url, ticket_relay,
-};
-use waa_core::{ReasonClient, ReasonError, ReasonTransport};
+use waa_core::network::read_ndjson_response;
+use waa_core::runtime::{prepare_network, read_invite_file, relay_url, ticket_relay};
+use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 
 fn make_tar_gz(name: &str, payload: &[u8], symlink_target: Option<&str>) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -70,36 +68,32 @@ fn make_tar_gz_raw_traversal(raw_name: &[u8], payload: &[u8]) -> Vec<u8> {
 }
 
 fn make_ticket(prefix: &str, relay: &str) -> String {
-    let name = b"test";
-    let url = relay.as_bytes();
-    let mut raw = vec![0u8; 32];
-    raw.push(name.len() as u8);
-    raw.extend_from_slice(name);
-    raw.push(url.len() as u8);
-    raw.extend_from_slice(url);
-    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(&raw))
+    format!(
+        "{prefix}{}",
+        URL_SAFE_NO_PAD.encode(json!({"relay":relay}).to_string())
+    )
 }
 
 #[test]
 fn bootstrap_checksum_symlink_and_traversal_checks() {
-    let good = make_tar_gz("dir/reason-network", b"binary", None);
+    let good = make_tar_gz("dir/sample-tool", b"binary", None);
     let good_digest = hex::encode(Sha256::digest(&good));
     assert_eq!(
-        checked_archive(&good, &good_digest, "reason-network").unwrap(),
+        checked_archive(&good, &good_digest, "sample-tool").unwrap(),
         b"binary"
     );
 
-    let err = checked_archive(&good, &"0".repeat(64), "reason-network").unwrap_err();
+    let err = checked_archive(&good, &"0".repeat(64), "sample-tool").unwrap_err();
     assert!(err.to_string().contains("Checksum mismatch"));
 
-    let link = make_tar_gz("reason-network", b"", Some("/bin/sh"));
+    let link = make_tar_gz("sample-tool", b"", Some("/bin/sh"));
     let link_digest = hex::encode(Sha256::digest(&link));
-    let err = checked_archive(&link, &link_digest, "reason-network").unwrap_err();
+    let err = checked_archive(&link, &link_digest, "sample-tool").unwrap_err();
     assert!(err.to_string().contains("regular"));
 
-    let trav = make_tar_gz_raw_traversal(b"../../reason-network", b"binary");
+    let trav = make_tar_gz_raw_traversal(b"../../sample-tool", b"binary");
     let trav_digest = hex::encode(Sha256::digest(&trav));
-    let err = checked_archive(&trav, &trav_digest, "reason-network").unwrap_err();
+    let err = checked_archive(&trav, &trav_digest, "sample-tool").unwrap_err();
     assert!(err.to_string().contains("traversal"));
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -109,7 +103,7 @@ fn bootstrap_checksum_symlink_and_traversal_checks() {
         .unwrap();
     let lock = load_lock(root).unwrap();
     assert_eq!(lock.schema, 1);
-    assert!(lock.tools.contains_key("reason-network"));
+    assert_eq!(lock.tools.len(), 1);
     assert!(lock.tools.contains_key("iroh-relay"));
 }
 
@@ -146,15 +140,12 @@ fn relay_url_validation_and_ticket_extraction() {
         "https://relay.internal/"
     );
 
-    let rn1 = make_ticket("rn1-", "https://relay.internal/");
-    assert_eq!(ticket_relay(&rn1).unwrap(), "https://relay.internal/");
-    let tincan = format!(
-        "https://example.test/join#{}",
-        make_ticket("tincan1", "https://relay.internal")
+    assert_eq!(
+        ticket_relay(&make_ticket("waa1-", "https://relay.internal/")).unwrap(),
+        "https://relay.internal/"
     );
-    assert_eq!(ticket_relay(&tincan).unwrap(), "https://relay.internal/");
-    assert!(ticket_relay(&make_ticket("rn1-", "")).is_err());
-    assert!(ticket_relay(&make_ticket("rn1-", "https://relay.reasonmachines.com")).is_err());
+    assert!(ticket_relay(&make_ticket("rn1-", "https://relay.internal")).is_err());
+    assert!(ticket_relay(&make_ticket("waa1-", "")).is_err());
 }
 
 #[test]
@@ -177,7 +168,7 @@ fn prepare_network_hardens_config_and_enforces_relay_pinning() {
             "https://relay.internal",
             &[
                 "join".to_string(),
-                make_ticket("rn1-", "https://other.internal")
+                make_ticket("waa1-", "https://other.internal")
             ]
         )
         .is_err()
@@ -317,37 +308,23 @@ fn prepare_network_init_validates_every_relay_flag_and_keeps_flags_before_separa
 }
 
 #[test]
-fn private_and_isolated_env_block_proxy_bypass_and_agent_leakage() {
+fn legacy_data_is_not_modified_by_setup() {
     let dir = tempfile::tempdir().unwrap();
-    let priv_env = PrivateNetworkEnv::new(dir.path(), "https://relay.internal").unwrap();
-    assert_eq!(
-        priv_env.env.get("NO_PROXY").map(String::as_str),
-        Some("localhost,127.0.0.1,::1,relay.internal")
-    );
+    for file in ["network.db", "key", "config.toml"] {
+        fs::write(dir.path().join(file), b"preserve").unwrap();
+    }
     assert!(
-        priv_env
-            .env
-            .get("HTTPS_PROXY")
-            .unwrap()
-            .starts_with("http://127.0.0.1:")
+        prepare_network(
+            dir.path(),
+            "https://relay.internal",
+            &["init".into(), "team".into()]
+        )
+        .is_err()
     );
-    assert_eq!(
-        priv_env
-            .env
-            .get("REASON_NETWORK_NO_MDNS")
-            .map(String::as_str),
-        Some("1")
-    );
-
-    let iso = isolated_env(dir.path(), "synthetic-test").unwrap();
-    assert_eq!(
-        iso.get("REASON_NETWORK_MACHINE").map(String::as_str),
-        Some("synthetic-test")
-    );
-    assert_eq!(
-        iso.get("REASON_NETWORK_NO_UPDATE").map(String::as_str),
-        Some("1")
-    );
+    for file in ["network.db", "key", "config.toml"] {
+        assert_eq!(fs::read(dir.path().join(file)).unwrap(), b"preserve");
+    }
+    assert!(!dir.path().join("waa.key").exists());
 }
 
 #[test]
@@ -388,7 +365,7 @@ fn invite_file_validation_never_leaks_contents() {
 }
 
 #[test]
-fn reason_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
+fn network_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
     let stream = concat!(
         "{\"event\":\"deliver\",\"message\":{\"id\":\"m1\"}}\n",
         "{\"id\":1,\"ok\":true,\"result\":{\"address\":\"alice/cli\"}}\n"
@@ -400,20 +377,20 @@ fn reason_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
     let mut eof_cursor = Cursor::new(b"" as &[u8]);
     assert!(matches!(
         read_ndjson_response(&mut eof_cursor, 1),
-        Err(ReasonError::Disconnected(_))
+        Err(NetworkError::Disconnected(_))
     ));
 
     let mut partial_cursor = Cursor::new(b"{\"id\":1" as &[u8]);
     assert!(matches!(
         read_ndjson_response(&mut partial_cursor, 1),
-        Err(ReasonError::Disconnected(_))
+        Err(NetworkError::Disconnected(_))
     ));
 
     let mut refusal_cursor =
         Cursor::new(b"{\"id\":1,\"ok\":false,\"error\":\"synthetic refusal\"}\n" as &[u8]);
     assert!(matches!(
         read_ndjson_response(&mut refusal_cursor, 1),
-        Err(ReasonError::Protocol(ref msg)) if msg == "synthetic refusal"
+        Err(NetworkError::Protocol(ref msg)) if msg == "synthetic refusal"
     ));
 
     // Real Unix domain socket round-trip.
@@ -421,7 +398,7 @@ fn reason_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
         .prefix("waa-sock-")
         .tempdir_in("/tmp")
         .unwrap();
-    let sock_path = dir.path().join("network.sock");
+    let sock_path = dir.path().join("waa.sock");
     let listener = UnixListener::bind(&sock_path).unwrap();
 
     let server = thread::spawn(move || {
@@ -442,7 +419,7 @@ fn reason_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
         stream.write_all(reply.as_bytes()).unwrap();
     });
 
-    let mut client = ReasonClient::connect(dir.path()).unwrap();
+    let mut client = NetworkClient::connect(dir.path()).unwrap();
     let res = client.request("who", Map::new()).unwrap();
     assert_eq!(res["machine"], "local-test");
     server.join().unwrap();

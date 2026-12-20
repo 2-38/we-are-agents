@@ -387,7 +387,7 @@ fn group_manifest_lifecycle_inband_sync_revocation_and_anti_equivocation() {
         "group_participants_mismatch"
     );
 
-    // 7. Same logical_msg_id replayed under a different Reason message_id MUST be rejected!
+    // 7. Same logical_msg_id replayed under a different WAA message_id MUST be rejected!
     let replay_res = f
         .project_bot
         .filter_inbox(

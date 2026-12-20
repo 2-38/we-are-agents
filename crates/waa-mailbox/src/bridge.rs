@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 
 use serde_json::{Map, Value, json};
-use waa_core::ReasonTransport;
+use waa_core::NetworkTransport;
 
 use crate::error::MailboxError;
 use crate::mailbox::AgentMailbox;
@@ -9,7 +9,7 @@ use crate::mailbox::AgentMailbox;
 pub const MAX_BRIDGE_INPUT_BYTES: usize = 1024 * 1024;
 
 /// Serves restricted JSONL operations on process stdin/stdout for one bound mailbox.
-pub fn serve_bridge<R: ReasonTransport>(mailbox: &AgentMailbox<R>) -> Result<(), MailboxError> {
+pub fn serve_bridge<R: NetworkTransport>(mailbox: &AgentMailbox<R>) -> Result<(), MailboxError> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -24,7 +24,7 @@ pub fn serve_bridge_io<R, In, Out>(
     writer: &mut Out,
 ) -> Result<(), MailboxError>
 where
-    R: ReasonTransport,
+    R: NetworkTransport,
     In: BufRead,
     Out: Write,
 {
@@ -66,7 +66,7 @@ where
     }
 }
 
-fn parse_and_dispatch<R: ReasonTransport>(
+fn parse_and_dispatch<R: NetworkTransport>(
     mailbox: &AgentMailbox<R>,
     line: &[u8],
     request_id: &mut Value,
