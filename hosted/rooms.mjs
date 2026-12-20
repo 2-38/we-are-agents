@@ -18,6 +18,7 @@ export function rooms({
   minute,
   audit,
   fresh,
+  vaultKeyLookup,
 }) {
   db.exec(
     "create table if not exists bots(id text primary key,owner text references users,name text,pub text unique);create index if not exists botowner on bots(owner)",
@@ -46,6 +47,7 @@ export function rooms({
     name,
     limit,
     minute,
+    vaultKeyLookup,
   });
   const direct = directNegotiation({
     dialogs,
@@ -1122,6 +1124,7 @@ export function rooms({
   execute.invalidate = invalidate;
   execute.dialogs = dialogs;
   execute.phone = phone;
+  execute.key = key;
   execute.count = () =>
     direct.count() +
     [...devices.values()].filter((d) => d.cloud && d.chatRoom && authorized(d))

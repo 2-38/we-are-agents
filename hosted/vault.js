@@ -341,7 +341,23 @@ import {
   dialogChannel,
   grantAgent,
   chatToken,
+  unwrapMasterKey,
+  wrapVaultKey,
+  unwrapVaultKey,
 } from "./channel.js";
+const ecdhCurve = { name: "ECDH", namedCurve: "P-256" };
+let activeVault = { scope: null, masterKey: null };
+export function setActiveMaster(scope, masterKey) {
+  index(scope, "mk");
+  if (!(masterKey instanceof CryptoKey) || masterKey.extractable) throw Error();
+  activeVault = { scope, masterKey };
+}
+export function getActiveMaster(scope) {
+  return activeVault.scope === scope ? activeVault.masterKey : null;
+}
+export function clearActiveMaster() {
+  activeVault = { scope: null, masterKey: null };
+}
 async function keyStore(mode, fn) {
   const db = await new Promise((resolve, reject) => {
     const r = indexedDB.open("waa-dialog-v1", 1);
@@ -364,30 +380,189 @@ function index(scope, k) {
   if (!/^[\w-]{43}$/.test(scope) || typeof k !== "string" || !k) throw Error();
   return [scope, k];
 }
-async function remember(scope, id, key) {
+async function remember(scope, id, key, replace = false) {
   const at = index(scope, id);
-  await keyStore("readwrite", (s) => s.add(key, at));
+  await keyStore("readwrite", (s) =>
+    replace ? s.put(key, at) : s.add(key, at),
+  );
   // Some mobile browsers allow opening the database but not cloning keys.
   const found = await keyStore("readonly", (s) => s.get(at));
   if (!found || !(found instanceof CryptoKey) || found.extractable)
     throw Error();
   return found;
 }
-export async function prepareDialog(scope) {
-  const self = await identity();
-  await remember(scope, self.pub, self.privateKey);
-  return self.pub;
+export async function cacheVaultKek(scope, credentialId, kek) {
+  if (!(kek instanceof CryptoKey) || kek.extractable) throw Error();
+  try {
+    await remember(scope, "kek:" + credentialId, kek, true);
+    return true;
+  } catch {
+    return false;
+  }
 }
-export async function prepareTerminal(scope) {
+export async function loadVaultKek(scope, credentialId) {
+  try {
+    const found = await keyStore("readonly", (s) =>
+      s.get(index(scope, "kek:" + credentialId)),
+    );
+    return found instanceof CryptoKey && !found.extractable ? found : null;
+  } catch {
+    return null;
+  }
+}
+export async function clearVaultKeks(scope) {
+  if (!scope) return;
+  try {
+    const prefix = index(scope, "kek:")[0];
+    const range = IDBKeyRange.bound(
+      [prefix, "kek:"],
+      [prefix, "kek;"],
+      false,
+      true,
+    );
+    await keyStore("readwrite", (s) => s.delete(range));
+  } catch {
+    /* best effort */
+  }
+}
+export async function tryUnlockCachedVault(scope, vaultInfo) {
+  if (!scope || !vaultInfo?.salt || !vaultInfo?.wrappedMasters) return false;
+  if (getActiveMaster(scope)) return true;
+  const order = [];
+  if (vaultInfo.credentialId) order.push(vaultInfo.credentialId);
+  for (const id of vaultInfo.syncedCredentials || []) {
+    if (!order.includes(id)) order.push(id);
+  }
+  for (const credentialId of order) {
+    const wrapped = vaultInfo.wrappedMasters[credentialId];
+    if (!wrapped) continue;
+    const kek = await loadVaultKek(scope, credentialId);
+    if (!kek) continue;
+    try {
+      const mk = await unwrapMasterKey(
+        wrapped,
+        kek,
+        location.origin,
+        scope,
+        credentialId,
+        vaultInfo.salt,
+        false,
+      );
+      setActiveMaster(scope, mk);
+      return true;
+    } catch {
+      /* try next cached KEK */
+    }
+  }
+  return false;
+}
+function makeBackupHandle(scope, kind, keyId, exportableKey) {
+  let key = exportableKey;
+  return {
+    keyId,
+    kind,
+    async wrap(threadId = "") {
+      const mk = getActiveMaster(scope);
+      if (!mk || !key) return null;
+      const wrapped = await wrapVaultKey(mk, key, {
+        origin: location.origin,
+        archiveScope: scope,
+        kind,
+        keyId,
+        threadId,
+      });
+      const verified = await unwrapVaultKey(mk, wrapped, {
+        origin: location.origin,
+        archiveScope: scope,
+        kind,
+        keyId,
+        threadId,
+      });
+      if (!verified || verified.extractable) throw Error();
+      return { keyId, kind, threadId, wrapped };
+    },
+    discard() {
+      key = null;
+    },
+  };
+}
+export async function prepareDialog(scope, options) {
+  if (!options?.withBackup) {
+    const self = await identity();
+    await remember(scope, self.pub, self.privateKey);
+    return self.pub;
+  }
+  const pair = await subtle.generateKey(ecdhCurve, true, ["deriveBits"]);
+  const pub = encode(await subtle.exportKey("raw", pair.publicKey));
+  const raw = new Uint8Array(await subtle.exportKey("pkcs8", pair.privateKey));
+  let nonExt;
+  try {
+    nonExt = await subtle.importKey("pkcs8", raw, ecdhCurve, false, [
+      "deriveBits",
+    ]);
+  } finally {
+    raw.fill(0);
+  }
+  await remember(scope, pub, nonExt);
+  return {
+    pub,
+    backup: makeBackupHandle(scope, "ecdh", pub, pair.privateKey),
+  };
+}
+export async function prepareTerminal(scope, options) {
   const secret = newCode(),
     { key, tag } = await deviceWrapper(secret);
   await remember(scope, tag, key);
-  return { secret, tag };
+  if (!options?.withBackup) return { secret, tag };
+  const raw = decode(secret);
+  let exportable;
+  try {
+    exportable = await subtle.importKey("raw", raw, "AES-GCM", true, [
+      "encrypt",
+      "decrypt",
+    ]);
+  } finally {
+    raw.fill(0);
+  }
+  return {
+    secret,
+    tag,
+    backup: makeBackupHandle(scope, "wrapper", tag, exportable),
+  };
 }
 export async function openDialog(scope, t) {
   const id = t.backup ? t.backup.slice(0, 43) : t.pub;
-  const key = await keyStore("readonly", (s) => s.get(index(scope, id)));
-  if (!key || key.extractable) throw Error();
+  let key = await keyStore("readonly", (s) => s.get(index(scope, id)));
+  if (!key || key.extractable) {
+    if (key?.extractable) throw Error();
+    const vk = t.vaultKey;
+    if (vk && typeof vk.wrapped === "string") {
+      const expectedKind = t.backup ? "wrapper" : "ecdh";
+      if (
+        vk.keyId !== id ||
+        vk.kind !== expectedKind ||
+        (vk.threadId !== "" && vk.threadId !== t.id && vk.threadId !== t.room)
+      )
+        throw Object.assign(Error("vault key invalid"), {
+          code: "KEY_INVALID",
+        });
+      const mk = getActiveMaster(scope);
+      if (!mk)
+        throw Object.assign(Error("passkey unlock required"), {
+          code: "VAULT_LOCKED",
+        });
+      key = await unwrapVaultKey(mk, vk.wrapped, {
+        origin: location.origin,
+        archiveScope: scope,
+        kind: expectedKind,
+        keyId: id,
+        threadId: vk.threadId,
+      });
+      await remember(scope, id, key, true).catch(() => {});
+    } else {
+      throw Object.assign(Error("chat key missing"), { code: "KEY_MISSING" });
+    }
+  }
   const self = t.backup
     ? await unwrapIdentity({ key, tag: id }, t.pub, t.backup)
     : { pub: t.pub, privateKey: key };
@@ -411,14 +586,15 @@ export async function clearDialogKeys(scope) {
   await keyStore("readwrite", (s) => s.delete(range));
 }
 
-export async function prepareAgent(scope, agent, peer) {
-  const { pub, privateKey, envelope } = await grantAgent(
+export async function prepareAgent(scope, agent, peer, options) {
+  const { pub, privateKey, envelope, exportableKey } = await grantAgent(
     location.origin,
     agent,
     peer.id,
+    !!options?.withBackup,
   );
   await remember(scope, pub, privateKey);
-  return {
+  const payload = {
     id: peer.id,
     peer: peer.peer,
     agent: agent.id,
@@ -426,13 +602,23 @@ export async function prepareAgent(scope, agent, peer) {
     envelope,
     incoming: peer.theirs,
   };
+  if (!options?.withBackup) return payload;
+  return {
+    payload,
+    backup: makeBackupHandle(scope, "ecdh", pub, exportableKey),
+  };
 }
-export async function prepareSelfChat(scope, first, second) {
+export async function prepareSelfChat(scope, first, second, options) {
   const chatScope = chatToken();
-  const a = await grantAgent(location.origin, first, chatScope);
+  const a = await grantAgent(
+    location.origin,
+    first,
+    chatScope,
+    !!options?.withBackup,
+  );
   const b = await grantAgent(location.origin, second, chatScope);
   await remember(scope, a.pub, a.privateKey);
-  return {
+  const payload = {
     first: first.id,
     second: second.id,
     scope: chatScope,
@@ -440,5 +626,10 @@ export async function prepareSelfChat(scope, first, second) {
     firstEnvelope: a.envelope,
     secondPub: b.pub,
     secondEnvelope: b.envelope,
+  };
+  if (!options?.withBackup) return payload;
+  return {
+    payload,
+    backup: makeBackupHandle(scope, "ecdh", a.pub, a.exportableKey),
   };
 }

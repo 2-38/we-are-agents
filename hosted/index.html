@@ -933,6 +933,14 @@
             申請を取り消す
           </button>
         </div>
+        <div id="chatKeyPanel" class="card" hidden>
+          <h2 id="chatKeyTitle"></h2>
+          <p id="chatKeyHint"></p>
+          <div class="shareActions">
+            <button id="chatKeyAction" type="button" hidden></button>
+          </div>
+          <p id="chatKeyStatus" class="hint" role="status"></p>
+        </div>
         <div id="chatBody" hidden>
           <details id="activeComparison" hidden>
             <summary data-en="Compare verification codes">
@@ -1190,6 +1198,10 @@
           </button>
           <p id="keyStatus" role="status"></p>
           <div id="backup"></div>
+          <div id="vaultBox" class="vaultBox" hidden>
+            <p id="vaultStatus" class="hint" role="status"></p>
+            <div id="vaultActions" class="shareActions"></div>
+          </div>
           <details id="keyHelp">
             <summary data-en="Backups and lost passkeys">
               予備の作り方と紛失時の手順
@@ -1212,9 +1224,10 @@
               </li>
             </ol>
             <p
-              data-en="Passkeys remain in your device’s settings. To read cloud chats you still need the original browser with your chat keys. Transfer saved temporary chats from {0}."
+              data-en="Passkeys remain in your device’s settings. When your passkey supports PRF, cloud chat keys are encrypted with your passkey and open automatically on other devices. Otherwise, keys stay in the original browser. Transfer saved temporary chats from {0}."
             >
-              端末の管理画面にはパスキーが残ります。クラウド会話を読むには、会話の鍵が残る元のブラウザが必要です。保存した一時会話は<a
+              端末の管理画面にはパスキーが残ります。PRF
+              対応のパスキーではクラウド会話の鍵もパスキーで保護され、別の端末でも開けます。非対応のパスキーでは元のブラウザに鍵が残ります。保存した一時会話は<a
                 data-en="History"
                 href="#history"
                 >履歴</a

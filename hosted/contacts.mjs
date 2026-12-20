@@ -63,6 +63,7 @@ export function dialogStore({
   hash,
   registered,
   decisionKey,
+  vaultKeyLookup,
 }) {
   const day = 1440 * minute;
   const word = (x) => typeof x === "string" && /^[\w-]{43}$/.test(x);
@@ -370,6 +371,15 @@ export function dialogStore({
     if (!s.parent) {
       response.backup = host ? t.host_backup : t.backup;
       response.seen = host ? t.host_seen : t.guest_seen;
+      const keyId = response.backup
+        ? response.backup.slice(0, 43)
+        : response.pub;
+      const vk = vaultKeyLookup?.(s.owner, keyId);
+      if (vk) response.vaultKey = vk;
+      if (t.owner === t.guest && !t.closed && t.origin === "agents" && agents) {
+        const pairAgents = agents.selfEndpoints(s.owner, t.id);
+        if (pairAgents) response.selfAgents = pairAgents;
+      }
     }
     if (t.grant_mode < 0) return { ...response, messages: [] };
     // CLI tools get only the new session's stream. A Watch page can page back
@@ -1580,6 +1590,34 @@ function continuousChats({
       return { child };
     });
   }
+  function validateSelfKeys(a, b, x, excludeChild = null) {
+    check(!sql("select 1 from agent_self_grants where scope=?").get(x.scope));
+    const firstPub = key(x.firstPub),
+      secondPub = key(x.secondPub);
+    check(firstPub !== secondPub);
+    for (const [d, pub, env] of [
+      [a, firstPub, x.firstEnvelope],
+      [b, secondPub, x.secondEnvelope],
+    ]) {
+      check(
+        pub !== d.recipient &&
+          pub !== d.signer &&
+          blob(env, 170, 512) &&
+          key(env.slice(0, 87)) !== pub,
+      );
+      const selfCount = excludeChild
+        ? sql(
+            "select count(*) n from agent_self_grants where agent=? and child<>?",
+          ).get(d.id, excludeChild).n
+        : sql("select count(*) n from agent_self_grants where agent=?").get(
+            d.id,
+          ).n;
+      const n =
+        sql("select count(*) n from agent_grants where agent=?").get(d.id).n +
+        selfCount;
+      check(n < 128);
+    }
+  }
   function prepareSelf(s, x) {
     only(
       x,
@@ -1609,88 +1647,128 @@ function continuousChats({
          and ((first=? and second=?) or (first=? and second=?))`,
       ).get(a.id, b.id, b.id, a.id),
     );
-    check(!sql("select 1 from agent_self_grants where scope=?").get(x.scope));
-    const firstPub = key(x.firstPub),
-      secondPub = key(x.secondPub);
-    check(firstPub !== secondPub);
-    for (const [d, pub, env] of [
-      [a, firstPub, x.firstEnvelope],
-      [b, secondPub, x.secondEnvelope],
-    ]) {
-      check(
-        pub !== d.recipient &&
-          pub !== d.signer &&
-          blob(env, 170, 512) &&
-          key(env.slice(0, 87)) !== pub,
-      );
-      const n =
-        sql("select count(*) n from agent_grants where agent=?").get(d.id).n +
-        sql("select count(*) n from agent_self_grants where agent=?").get(d.id)
-          .n;
-      check(n < 128);
-    }
+    validateSelfKeys(a, b, x);
     return x;
+  }
+  function prepareRekeySelf(s, x) {
+    only(
+      x,
+      "child",
+      "first",
+      "second",
+      "scope",
+      "firstPub",
+      "firstEnvelope",
+      "secondPub",
+      "secondEnvelope",
+      "language",
+    );
+    check(x.language === "ja" || x.language === "en");
+    check(
+      !s.parent &&
+        word(x.child) &&
+        word(x.scope) &&
+        typeof x.first === "string" &&
+        typeof x.second === "string" &&
+        x.first !== x.second,
+    );
+    const r = sql(
+      "select * from agent_runs where child=? and parent is null",
+    ).get(x.child);
+    check(r);
+    const a = deviceById(s.owner, x.first),
+      b = deviceById(s.owner, x.second);
+    check(
+      a &&
+        b &&
+        ((r.first === a.id && r.second === b.id) ||
+          (r.first === b.id && r.second === a.id)),
+    );
+    validateSelfKeys(a, b, x, r.child);
+    return x;
+  }
+  function insertSelfRun(s, a, b, x) {
+    space();
+    capacity(s.owner);
+    check(sql("select count(*) n from chat_invites").get().n < 20000);
+    const room = token(),
+      child = token(),
+      ms = now();
+    sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
+        values(?,?,?,?,?,'agents',0,?,?)`).run(
+      room,
+      s.owner,
+      x.firstPub,
+      token(),
+      a.label,
+      ms,
+      ms,
+    );
+    sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed,grant_mode)
+        values(?,?,?,?,?,'agents',?,?,1)`).run(
+      child,
+      room,
+      s.owner,
+      x.secondPub,
+      b.label,
+      ms,
+      ms,
+    );
+    sql("insert into agent_self_grants values(?,?,?,?,?,?,?)").run(
+      child,
+      a.id,
+      x.scope,
+      x.firstPub,
+      x.firstEnvelope,
+      x.language,
+      ms,
+    );
+    sql("insert into agent_self_grants values(?,?,?,?,?,?,?)").run(
+      child,
+      b.id,
+      x.scope,
+      x.secondPub,
+      x.secondEnvelope,
+      x.language,
+      ms,
+    );
+    sql(`insert into agent_runs(child,parent,first,second,turn,head,remaining,due,state)
+        values(?,null,?,?,?,0,10,?,'ready')`).run(child, a.id, b.id, a.id, ms);
+    return child;
   }
   function grantSelf(s, x) {
     return batch(() => {
       prepareSelf(s, x);
-      space();
-      capacity(s.owner);
-      check(sql("select count(*) n from chat_invites").get().n < 20000);
       const a = deviceById(s.owner, x.first),
         b = deviceById(s.owner, x.second);
-      const room = token(),
-        child = token(),
-        ms = now();
-      sql(`insert into chat_invites(room,owner,pub,ticket,label,origin,slots,until_ms,created)
-          values(?,?,?,?,?,'agents',0,?,?)`).run(
-        room,
-        s.owner,
-        x.firstPub,
-        token(),
-        a.label,
-        ms,
-        ms,
-      );
-      sql(`insert into chat_threads(id,room,guest,pub,label,origin,created,changed,grant_mode)
-          values(?,?,?,?,?,'agents',?,?,1)`).run(
-        child,
-        room,
-        s.owner,
-        x.secondPub,
-        b.label,
-        ms,
-        ms,
-      );
-      sql("insert into agent_self_grants values(?,?,?,?,?,?,?)").run(
-        child,
-        a.id,
-        x.scope,
-        x.firstPub,
-        x.firstEnvelope,
-        x.language,
-        ms,
-      );
-      sql("insert into agent_self_grants values(?,?,?,?,?,?,?)").run(
-        child,
-        b.id,
-        x.scope,
-        x.secondPub,
-        x.secondEnvelope,
-        x.language,
-        ms,
-      );
-      sql(`insert into agent_runs(child,parent,first,second,turn,head,remaining,due,state)
-          values(?,null,?,?,?,0,10,?,'ready')`).run(
-        child,
-        a.id,
-        b.id,
-        a.id,
-        ms,
-      );
+      const child = insertSelfRun(s, a, b, x);
       audit("agent-self-allow", s.owner);
       return { child };
     });
+  }
+  function rekeySelf(s, x) {
+    return batch(() => {
+      prepareRekeySelf(s, x);
+      const a = deviceById(s.owner, x.first),
+        b = deviceById(s.owner, x.second);
+      endRun(x.child);
+      const child = insertSelfRun(s, a, b, x);
+      audit("agent-self-rekey", s.owner);
+      return { child };
+    });
+  }
+  function selfEndpoints(owner, childId) {
+    const r = sql(
+      "select * from agent_runs where child=? and parent is null",
+    ).get(childId);
+    if (!r) return null;
+    const a = deviceById(owner, r.first),
+      b = deviceById(owner, r.second);
+    if (!a || !b) return null;
+    return {
+      first: { id: a.id, name: a.label, recipient: a.recipient },
+      second: { id: b.id, name: b.label, recipient: b.recipient },
+    };
   }
   function endRun(childId) {
     const r = sql("select * from agent_runs where child=?").get(childId);
@@ -2069,10 +2147,13 @@ function continuousChats({
     overview,
     prepare,
     prepareSelf,
+    prepareRekeySelf,
     prepareReconnect,
     setReconnect,
     grant,
     grantSelf,
+    rekeySelf,
+    selfEndpoints,
     end,
     stop,
     stopAll,

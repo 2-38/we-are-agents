@@ -96,16 +96,96 @@ const auditKey = test
   ? randomBytes(32)
   : readFileSync(process.env.WAA_AUDIT_KEY);
 check(auditKey.length === 32);
-const db = new DatabaseSync(test ? ":memory:" : process.env.WAA_DB);
-db.exec(`pragma journal_mode=WAL; pragma max_page_count=131072;
+const db = new DatabaseSync(
+  test ? process.env.WAA_DB || ":memory:" : process.env.WAA_DB,
+);
+db.exec(`pragma journal_mode=WAL; pragma max_page_count=131072; pragma foreign_keys=ON;
 create table if not exists users(id text primary key,name text);
 create table if not exists keys(id text primary key,owner text references users, pub blob,counter integer,created integer);create index if not exists keyowner on keys(owner);
-create table if not exists audit(time integer, data blob);create index if not exists audit_time on audit(time);`);
+create table if not exists audit(time integer, data blob);create index if not exists audit_time on audit(time);
+create table if not exists vault_accounts(
+  owner text primary key references users(id) on delete cascade,
+  salt text not null,
+  created integer not null
+);
+create table if not exists vault_masters(
+  credential text primary key references keys(id) on delete cascade,
+  owner text not null references users(id) on delete cascade,
+  wrapped text not null,
+  created integer not null
+);
+create index if not exists vault_masters_owner on vault_masters(owner);
+create table if not exists vault_keys(
+  owner text not null references users(id) on delete cascade,
+  key_id text not null,
+  kind text not null check(kind in ('ecdh','wrapper')),
+  thread_id text not null default '',
+  wrapped text not null,
+  created integer not null,
+  primary key (owner, key_id)
+);
+create index if not exists vault_keys_owner on vault_keys(owner, created);`);
 const sql = (q) => db.prepare(q);
 const token = () => randomBytes(32).toString("base64url");
 const hash = (s) => createHash("sha256").update(s).digest("base64url");
 const now = () => Date.now();
 const minute = 60000;
+const word = (x) => typeof x === "string" && /^[\w-]{43}$/.test(x);
+const blob = (v, min, max) =>
+  typeof v === "string" &&
+  v.length >= min &&
+  v.length <= max &&
+  /^[\w-]+$/.test(v);
+const onlyFields = (b, ...keys) =>
+  check(
+    b &&
+      typeof b === "object" &&
+      !Array.isArray(b) &&
+      Object.keys(b).length === keys.length &&
+      keys.every((k) => Object.hasOwn(b, k)),
+  );
+const maxPages = sql("pragma max_page_count"),
+  usedPages = sql("pragma page_count"),
+  freePages = sql("pragma freelist_count");
+function vaultSpace() {
+  const pages = usedPages.get().page_count - freePages.get().freelist_count;
+  if (pages + 32 > maxPages.get().max_page_count * 0.75)
+    throw Object.assign(new Error("chat capacity"), { code: "DIALOG_FULL" });
+}
+function ensureVaultSalt(owner) {
+  const existing = sql("select salt from vault_accounts where owner=?").get(
+    owner,
+  );
+  if (existing) return existing.salt;
+  const salt = token();
+  sql(
+    "insert or ignore into vault_accounts(owner,salt,created) values(?,?,?)",
+  ).run(owner, salt, now());
+  return sql("select salt from vault_accounts where owner=?").get(owner).salt;
+}
+function vaultView(owner, credentialId) {
+  const acct = sql("select salt from vault_accounts where owner=?").get(owner);
+  const masters = sql(
+    "select credential,wrapped from vault_masters where owner=?",
+  ).all(owner);
+  const wrappedMasters = Object.fromEntries(
+    masters.map((m) => [m.credential, m.wrapped]),
+  );
+  return {
+    salt: acct?.salt ?? null,
+    credentialId: credentialId ?? null,
+    wrappedMaster: credentialId ? (wrappedMasters[credentialId] ?? null) : null,
+    wrappedMasters,
+    hasMaster: masters.length > 0,
+    syncedCredentials: masters.map((m) => m.credential),
+  };
+}
+function vaultKeyLookup(owner, keyId) {
+  const row = sql(
+    "select key_id as keyId,kind,thread_id as threadId,wrapped from vault_keys where owner=? and key_id=?",
+  ).get(owner, keyId);
+  return row ?? null;
+}
 function audit(event, user) {
   const iv = randomBytes(12),
     cipher = createCipheriv("aes-256-gcm", auditKey, iv);
@@ -170,6 +250,7 @@ function login(res, owner, credential) {
     owner,
     end: now() + 8 * 3600000,
     auth: now(),
+    vaultAuth: now(),
   });
   res.setHeader(
     "Set-Cookie",
@@ -232,6 +313,8 @@ async function beginPasskey(b, s, sid, ip) {
       "enroll",
       "autochat",
       "selfchat",
+      "rekeySelf",
+      "unlock",
       "reconnect",
       "unregister",
     ].includes(mode) && pending.size < 2000,
@@ -241,10 +324,16 @@ async function beginPasskey(b, s, sid, ip) {
   const managing =
     mode === "backup" ||
     mode === "remove" ||
+    mode === "unlock" ||
     phone ||
-    ["enroll", "autochat", "selfchat", "reconnect", "unregister"].includes(
-      mode,
-    );
+    [
+      "enroll",
+      "autochat",
+      "selfchat",
+      "rekeySelf",
+      "reconnect",
+      "unregister",
+    ].includes(mode);
   const enrollment =
     b.enroll !== undefined ? agents.enrollment(b.enroll) : null;
   if (enrollment)
@@ -258,6 +347,8 @@ async function beginPasskey(b, s, sid, ip) {
     if (mode === "backup") check(keys.length < 8);
     else if (mode === "remove")
       check(keys.length > 1 && keys.some((k) => k.id === b.ref));
+    else if (mode === "unlock" && b.ref !== undefined)
+      check(typeof b.ref === "string" && keys.some((k) => k.id === b.ref));
     if (mode === "unregister")
       check(typeof b.ref === "string" && !!agents.device(owner, b.ref));
   }
@@ -269,21 +360,25 @@ async function beginPasskey(b, s, sid, ip) {
         ? agents.prepare(s, b.target)
         : mode === "selfchat"
           ? agents.prepareSelf(s, b.target)
-          : mode === "unregister"
-            ? b.ref
-            : phone
-              ? dispatch.phone.prepare(s, mode, b.ref)
-              : mode === "remove"
+          : mode === "rekeySelf"
+            ? agents.prepareRekeySelf(s, b.target)
+            : mode === "unlock"
+              ? (b.ref ?? null)
+              : mode === "unregister"
                 ? b.ref
-                : mode === "lost"
-                  ? [...sessions.values()].find(
-                      (x) =>
-                        x.ref === b.ref &&
-                        x !== s &&
-                        x.owner === owner &&
-                        x.end > now(),
-                    )
-                  : null;
+                : phone
+                  ? dispatch.phone.prepare(s, mode, b.ref)
+                  : mode === "remove"
+                    ? b.ref
+                    : mode === "lost"
+                      ? [...sessions.values()].find(
+                          (x) =>
+                            x.ref === b.ref &&
+                            x !== s &&
+                            x.owner === owner &&
+                            x.end > now(),
+                        )
+                      : null;
   if (mode === "lost") check(target);
   if (confirming) check(s);
   const user = confirming ? owner : token();
@@ -292,9 +387,11 @@ async function beginPasskey(b, s, sid, ip) {
     mode === "login" || confirming
       ? await generateAuthenticationOptions({
           allowCredentials: confirming
-            ? list(owner)
-                .filter((k) => mode !== "remove" || k.id !== target)
-                .map(({ id }) => ({ id }))
+            ? mode === "unlock" && target
+              ? [{ id: target }]
+              : list(owner)
+                  .filter((k) => mode !== "remove" || k.id !== target)
+                  .map(({ id }) => ({ id }))
             : undefined,
           rpID,
           userVerification: "required",
@@ -317,8 +414,18 @@ async function beginPasskey(b, s, sid, ip) {
   return { id, options };
 }
 
-async function confirmAccountChange(p, owner, checkKeys) {
+async function confirmAccountChange(p, owner, checkKeys, credentialId) {
   const agents = dispatch.dialogs.agents;
+  const session = sessions.get(p.sid);
+  if (session) session.vaultAuth = now();
+  if (p.mode === "unlock") {
+    ensureVaultSalt(owner);
+    return {
+      retained: true,
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
+  }
   if (p.mode === "reconnect") {
     accountTransaction(() => agents.setReconnect(owner, p.target));
     return { retained: true };
@@ -327,19 +434,40 @@ async function confirmAccountChange(p, owner, checkKeys) {
     accountTransaction(() => agents.bind(p.enrollment, owner, p.reconnect));
     return { retained: true, linked: true };
   }
-  if (p.mode === "autochat")
-    return { retained: true, ...agents.grant(sessions.get(p.sid), p.target) };
-  if (p.mode === "selfchat")
+  if (p.mode === "autochat") {
+    ensureVaultSalt(owner);
     return {
       retained: true,
-      ...agents.grantSelf(sessions.get(p.sid), p.target),
+      ...agents.grant(session, p.target),
+      credentialId,
+      vault: vaultView(owner, credentialId),
     };
+  }
+  if (p.mode === "selfchat") {
+    ensureVaultSalt(owner);
+    return {
+      retained: true,
+      ...agents.grantSelf(session, p.target),
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
+  }
+  if (p.mode === "rekeySelf") {
+    ensureVaultSalt(owner);
+    return {
+      retained: true,
+      ...agents.rekeySelf(session, p.target),
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
+  }
   if (p.mode === "unregister") {
     check(!!agents.device(owner, p.target));
     accountTransaction(() => agents.unlink(owner, p.target));
     return { retained: true };
   }
   if (p.mode === "backup") {
+    ensureVaultSalt(owner);
     const options = await registrationOptions(
       owner,
       sql("select name from users where id=?").get(owner).name,
@@ -354,11 +482,21 @@ async function confirmAccountChange(p, owner, checkKeys) {
       confirming: false,
       challenge: options.challenge,
     });
-    return { retained: true, id, options };
+    return {
+      retained: true,
+      id,
+      options,
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
   }
   if (p.mode === "remove") {
     check(list(owner).length > 1);
     accountTransaction(() => {
+      sql("delete from vault_masters where credential=? and owner=?").run(
+        p.target,
+        owner,
+      );
       check(
         sql("delete from keys where id=? and owner=?").run(p.target, owner)
           .changes === 1,
@@ -386,6 +524,9 @@ async function confirmAccountChange(p, owner, checkKeys) {
   check(p.mode === "delete");
   accountTransaction(() => {
     agents.unlink(owner);
+    sql("delete from vault_keys where owner=?").run(owner);
+    sql("delete from vault_masters where owner=?").run(owner);
+    sql("delete from vault_accounts where owner=?").run(owner);
     sql("delete from bots where owner=?").run(owner);
     sql("delete from keys where owner=?").run(owner);
     check(sql("delete from users where id=?").run(owner).changes === 1);
@@ -433,6 +574,8 @@ async function finishPasskey(b, s, sid, res) {
         JSON.stringify(list(owner)) === p.keySet,
     );
   if (p.keySet) checkKeys();
+  // Never accept raw PRF output over the network. PRF evaluation stays client-only.
+  check(!b.response?.clientExtensionResults?.prf?.results);
   const args = {
     response: b.response,
     expectedChallenge: p.challenge,
@@ -441,12 +584,14 @@ async function finishPasskey(b, s, sid, res) {
     requireUserVerification: true,
   };
   let user = p.user;
+  let credentialId = b.response?.id;
   if (p.mode === "login" || p.confirming) {
     const k = sql("select * from keys where id=?").get(b.response.id);
     check(
       k &&
         (!p.confirming || k.owner === p.user) &&
         (p.mode !== "remove" || k.id !== p.target) &&
+        (p.mode !== "unlock" || !p.target || k.id === p.target) &&
         (b.response.response.userHandle ===
           Buffer.from(k.owner).toString("base64url") ||
           (p.confirming && !b.response.response.userHandle)),
@@ -467,6 +612,7 @@ async function finishPasskey(b, s, sid, res) {
         ).changes,
     );
     user = k.owner;
+    credentialId = k.id;
     if (p.enrollment && p.mode === "login")
       accountTransaction(() =>
         dispatch.dialogs.agents.bind(p.enrollment, user, p.reconnect),
@@ -487,19 +633,32 @@ async function finishPasskey(b, s, sid, res) {
         });
         return { retained: true, phone: dispatch.phone.view(s) };
       }
-      return confirmAccountChange(p, owner, checkKeys);
+      return confirmAccountChange(p, owner, checkKeys, credentialId);
     }
   } else {
     const v = await verifyRegistrationResponse(args);
     writable();
     check(v.verified && p.end > now());
     storeCredential(p, v.registrationInfo.credential, checkKeys);
+    credentialId = v.registrationInfo.credential.id;
   }
-  if (p.mode === "add") return { retained: true };
+  ensureVaultSalt(user);
+  if (p.mode === "add") {
+    if (s) s.vaultAuth = now();
+    return {
+      retained: true,
+      credentialId,
+      vault: vaultView(user, credentialId),
+    };
+  }
   logout(sid);
-  login(res, user, b.response.id);
+  login(res, user, credentialId);
   audit(p.mode, user);
-  return p.enrollment ? { linked: true } : {};
+  return {
+    ...(p.enrollment ? { linked: true } : {}),
+    credentialId,
+    vault: vaultView(user, credentialId),
+  };
 }
 
 async function api(action, b, req, res, ip) {
@@ -537,26 +696,118 @@ async function api(action, b, req, res, ip) {
       return agents.stop(s, b);
     throw Error("unexpected operation");
   }
-  if (action === "me")
-    return s
-      ? {
-          name: sql("select name from users where id=?").get(owner).name,
-          keys: list(owner).map((k) => ({
-            ...k,
-            current: k.id === s.credential,
-            mark: hash("key-mark:" + owner + ":" + k.id).slice(0, 10),
-          })),
-          login: s.id,
-          remaining: s.end - now(),
-          archiveScope: hash("archive:" + owner),
-          ...(drain && marker(drain)
-            ? { updatePhase: checking() ? "switching" : "waiting" }
-            : {}),
-          ...(dispatch.dialogs.has(owner) ? { chats: true } : {}),
-          phone: dispatch.phone.view(s),
-          companion: agents.status(owner),
+  if (action === "vault") {
+    check(s && b.login === sid);
+    if (b.op === "initMaster") {
+      onlyFields(b, "op", "login", "credential", "wrapped");
+      check(typeof b.credential === "string" && blob(b.wrapped, 72, 160));
+      check(
+        sql("select 1 from keys where id=? and owner=?").get(
+          b.credential,
+          owner,
+        ),
+      );
+      limit("vault:" + owner, 30);
+      vaultSpace();
+      let exists = false;
+      accountTransaction(() => {
+        ensureVaultSalt(owner);
+        if (
+          sql("select 1 from vault_masters where owner=? limit 1").get(owner)
+        ) {
+          exists = true;
+          return;
         }
-      : {};
+        sql(
+          "insert into vault_masters(credential,owner,wrapped,created) values(?,?,?,?)",
+        ).run(b.credential, owner, b.wrapped, now());
+        audit("vault-init", owner);
+      });
+      return {
+        ...(exists ? { exists: true } : { ok: true }),
+        vault: vaultView(owner, b.credential),
+      };
+    }
+    if (b.op === "wrapMaster") {
+      onlyFields(b, "op", "login", "credential", "wrapped");
+      check(typeof b.credential === "string" && blob(b.wrapped, 72, 160));
+      check(s.vaultAuth && s.vaultAuth + 5 * minute > now());
+      check(
+        sql("select 1 from keys where id=? and owner=?").get(
+          b.credential,
+          owner,
+        ),
+      );
+      limit("vault:" + owner, 30);
+      vaultSpace();
+      accountTransaction(() => {
+        ensureVaultSalt(owner);
+        sql(
+          "insert or replace into vault_masters(credential,owner,wrapped,created) values(?,?,?,?)",
+        ).run(b.credential, owner, b.wrapped, now());
+        audit("vault-wrap", owner);
+      });
+      return { ok: true, vault: vaultView(owner, s.credential) };
+    }
+    if (b.op === "putKey") {
+      onlyFields(b, "op", "login", "keyId", "kind", "threadId", "wrapped");
+      check(b.kind === "ecdh" || b.kind === "wrapper");
+      if (b.kind === "ecdh") {
+        dispatch.key(b.keyId);
+        check(blob(b.wrapped, 180, 512));
+      } else {
+        check(word(b.keyId) && blob(b.wrapped, 72, 160));
+      }
+      check(b.threadId === "" || word(b.threadId));
+      check(
+        sql("select 1 from vault_masters where owner=? limit 1").get(owner),
+      );
+      limit("vault-put:" + owner, 60);
+      vaultSpace();
+      check(
+        sql("select count(*) n from vault_keys where owner=?").get(owner).n <
+          2048,
+      );
+      sql(
+        "insert or ignore into vault_keys(owner,key_id,kind,thread_id,wrapped,created) values(?,?,?,?,?,?)",
+      ).run(owner, b.keyId, b.kind, b.threadId, b.wrapped, now());
+      return { ok: true };
+    }
+    if (b.op === "getKey") {
+      onlyFields(b, "op", "login", "keyId");
+      check(
+        typeof b.keyId === "string" &&
+          (b.keyId.length === 43 || b.keyId.length === 87) &&
+          /^[\w-]+$/.test(b.keyId),
+      );
+      return { key: vaultKeyLookup(owner, b.keyId) };
+    }
+    throw Error("unexpected vault operation");
+  }
+  if (action === "me") {
+    if (!s) return {};
+    const vault = vaultView(owner, s.credential);
+    const synced = new Set(vault.syncedCredentials);
+    return {
+      name: sql("select name from users where id=?").get(owner).name,
+      keys: list(owner).map((k) => ({
+        ...k,
+        current: k.id === s.credential,
+        vaultSynced: synced.has(k.id),
+        mark: hash("key-mark:" + owner + ":" + k.id).slice(0, 10),
+      })),
+      login: s.id,
+      remaining: s.end - now(),
+      archiveScope: hash("archive:" + owner),
+      vault,
+      ...(drain && marker(drain)
+        ? { updatePhase: checking() ? "switching" : "waiting" }
+        : {}),
+      ...(dispatch.dialogs.has(owner) ? { chats: true } : {}),
+      phone: dispatch.phone.view(s),
+      companion: agents.status(owner),
+    };
+  }
   if (action === "permissions") {
     check(s);
     return {
@@ -627,6 +878,7 @@ const dispatch = rooms({
   minute,
   audit,
   fresh,
+  vaultKeyLookup,
 });
 // Optional local signal. No route, participant data or room identifier.
 if (statusFile)

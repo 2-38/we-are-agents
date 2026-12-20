@@ -144,8 +144,22 @@ import {
   prepareTerminal,
   openDialog,
   clearDialogKeys,
+  setActiveMaster,
+  getActiveMaster,
+  clearActiveMaster,
+  cacheVaultKek,
+  clearVaultKeks,
+  tryUnlockCachedVault,
 } from "./vault.js";
-import { chatFormat, chatToken } from "./channel.js";
+import {
+  chatFormat,
+  chatToken,
+  prfInput,
+  deriveVaultKek,
+  createVaultMasterKey,
+  wrapMasterKey,
+  unwrapMasterKey,
+} from "./channel.js";
 const historyWindow = 300000;
 let scope,
   opened,
@@ -680,6 +694,13 @@ function clearAccount() {
   phoneOperation = null;
   cloud.reset();
   closeDeletion();
+  clearActiveMaster();
+  vaultState.info = null;
+  vaultState.keys = [];
+  vaultState.prfState = "unknown";
+  $("vaultBox").hidden = true;
+  $("vaultStatus").textContent = "";
+  $("vaultActions").replaceChildren();
   $("localRecords").open = $("keyHelp").open = $("sessions").open = false;
   resetKeys();
   generation++;
@@ -792,6 +813,8 @@ async function refresh() {
   if (scope !== next) {
     lockHistory();
     resetSaving();
+    clearActiveMaster();
+    vaultState.prfState = "unknown";
     if (session?.archive) {
       session.archive = null;
       ui(
@@ -803,6 +826,33 @@ async function refresh() {
       );
     }
     scope = next;
+  }
+  vaultState.info = me.vault || null;
+  vaultState.keys = me.keys || [];
+  if (login && scope && me.vault) {
+    if (pendingCeremonyPrf) {
+      const pending = pendingCeremonyPrf;
+      pendingCeremonyPrf = null;
+      await applyPasskeyPrf(
+        pending.prf,
+        me.vault || pending.vault,
+        pending.credentialId,
+        scope,
+      );
+      if (vaultState.info?.syncedCredentials) {
+        const synced = new Set(vaultState.info.syncedCredentials);
+        vaultState.keys = vaultState.keys.map((k) => ({
+          ...k,
+          vaultSynced: synced.has(k.id),
+        }));
+      }
+    } else {
+      const unlocked = await tryUnlockCachedVault(scope, me.vault);
+      if (unlocked) vaultState.prfState = "active";
+    }
+  } else if (pendingCeremonyPrf) {
+    pendingCeremonyPrf.prf?.bytes?.fill(0);
+    pendingCeremonyPrf = null;
   }
   clearCode();
   if (joining && !fragment && !session) return location.replace("/");
@@ -901,11 +951,540 @@ async function refresh() {
   $("destination").value = "";
   destinationHelp();
   navigate(panel);
-  if (login && me.login === login) drawKeys(me.keys);
+  if (login && me.login === login) {
+    drawKeys(vaultState.keys);
+    renderVaultBox();
+  }
+}
+let pendingCeremonyPrf = null;
+const vaultState = {
+  info: null,
+  keys: [],
+  prfState: "unknown",
+  busy: false,
+};
+function extractPrf(response) {
+  const prf = response?.clientExtensionResults?.prf;
+  const first = prf?.results?.first;
+  const bytes =
+    first instanceof ArrayBuffer
+      ? new Uint8Array(first.slice(0))
+      : ArrayBuffer.isView(first)
+        ? new Uint8Array(
+            first.buffer.slice(
+              first.byteOffset,
+              first.byteOffset + first.byteLength,
+            ),
+          )
+        : null;
+  return {
+    enabled: prf?.enabled === true,
+    bytes: bytes?.length === 32 ? bytes : null,
+  };
+}
+function sanitizePasskeyResponse(response) {
+  return { ...response, clientExtensionResults: {} };
+}
+async function runPasskeyGet(optionsJSON) {
+  const first = await prfInput(location.origin);
+  const raw = await SimpleWebAuthnBrowser.startAuthentication({
+    optionsJSON,
+    overrideGetOptions: (opts) => ({
+      ...opts,
+      publicKey: {
+        ...opts.publicKey,
+        extensions: {
+          ...(opts.publicKey.extensions || {}),
+          prf: { eval: { first } },
+        },
+      },
+    }),
+  });
+  return { response: sanitizePasskeyResponse(raw), prf: extractPrf(raw) };
+}
+async function runPasskeyCreate(optionsJSON) {
+  const first = await prfInput(location.origin);
+  const raw = await SimpleWebAuthnBrowser.startRegistration({
+    optionsJSON,
+    overrideCreateOptions: (opts) => ({
+      ...opts,
+      publicKey: {
+        ...opts.publicKey,
+        extensions: {
+          ...(opts.publicKey.extensions || {}),
+          prf: { eval: { first } },
+        },
+      },
+    }),
+  });
+  return { response: sanitizePasskeyResponse(raw), prf: extractPrf(raw) };
+}
+async function applyPasskeyPrf(
+  prf,
+  vaultInfo,
+  credentialId,
+  targetScope,
+  { extractableMaster = false } = {},
+) {
+  try {
+    if (!prf?.bytes) {
+      if (prf?.enabled) vaultState.prfState = "deferred";
+      else if (!getActiveMaster(targetScope))
+        vaultState.prfState = "unsupported";
+      return { unlocked: false, masterTemp: null };
+    }
+    if (!vaultInfo?.salt || !credentialId || !targetScope)
+      return { unlocked: false, masterTemp: null };
+    const salt = vaultInfo.salt;
+    const kekWrap = await deriveVaultKek(
+      prf.bytes,
+      location.origin,
+      targetScope,
+      credentialId,
+      salt,
+      ["wrapKey", "unwrapKey"],
+    );
+    const kekCache = await deriveVaultKek(
+      prf.bytes,
+      location.origin,
+      targetScope,
+      credentialId,
+      salt,
+      ["unwrapKey"],
+    );
+    const existingWrapped =
+      vaultInfo.wrappedMasters?.[credentialId] ??
+      (vaultInfo.credentialId === credentialId
+        ? vaultInfo.wrappedMaster
+        : null);
+    if (existingWrapped) {
+      const mkNonExt = await unwrapMasterKey(
+        existingWrapped,
+        kekCache,
+        location.origin,
+        targetScope,
+        credentialId,
+        salt,
+        false,
+      );
+      setActiveMaster(targetScope, mkNonExt);
+      await cacheVaultKek(targetScope, credentialId, kekCache);
+      vaultState.info = vaultInfo;
+      vaultState.prfState = "active";
+      const masterTemp = extractableMaster
+        ? await unwrapMasterKey(
+            existingWrapped,
+            kekCache,
+            location.origin,
+            targetScope,
+            credentialId,
+            salt,
+            true,
+          )
+        : null;
+      return { unlocked: true, masterTemp };
+    }
+    if (!vaultInfo.hasMaster) {
+      const mkTemp = await createVaultMasterKey(true);
+      const wrapped = await wrapMasterKey(
+        mkTemp,
+        kekWrap,
+        location.origin,
+        targetScope,
+        credentialId,
+        salt,
+      );
+      const init = await api("vault", {
+        op: "initMaster",
+        credential: credentialId,
+        wrapped,
+      });
+      const updated = init.vault;
+      vaultState.info = updated;
+      const winning =
+        updated?.wrappedMasters?.[credentialId] ??
+        updated?.wrappedMaster ??
+        null;
+      if (winning) {
+        const mkNonExt = await unwrapMasterKey(
+          winning,
+          kekCache,
+          location.origin,
+          targetScope,
+          credentialId,
+          updated.salt,
+          false,
+        );
+        setActiveMaster(targetScope, mkNonExt);
+        await cacheVaultKek(targetScope, credentialId, kekCache);
+        vaultState.prfState = "active";
+        const masterTemp = extractableMaster
+          ? await unwrapMasterKey(
+              winning,
+              kekCache,
+              location.origin,
+              targetScope,
+              credentialId,
+              updated.salt,
+              true,
+            )
+          : null;
+        return { unlocked: true, masterTemp };
+      }
+      vaultState.prfState = "unsynced";
+      return { unlocked: false, masterTemp: null };
+    }
+    vaultState.info = vaultInfo;
+    vaultState.prfState = "unsynced";
+    return { unlocked: false, masterTemp: null };
+  } finally {
+    prf?.bytes?.fill(0);
+  }
+}
+async function wrapMasterForCredential(
+  mkTemp,
+  prf,
+  credentialId,
+  salt,
+  targetScope,
+) {
+  try {
+    if (!mkTemp || !prf?.bytes || !credentialId || !salt || !targetScope)
+      return false;
+    const kekWrap = await deriveVaultKek(
+      prf.bytes,
+      location.origin,
+      targetScope,
+      credentialId,
+      salt,
+      ["wrapKey", "unwrapKey"],
+    );
+    const wrapped = await wrapMasterKey(
+      mkTemp,
+      kekWrap,
+      location.origin,
+      targetScope,
+      credentialId,
+      salt,
+    );
+    const res = await api("vault", {
+      op: "wrapMaster",
+      credential: credentialId,
+      wrapped,
+    });
+    if (res.vault) vaultState.info = res.vault;
+    return true;
+  } finally {
+    prf?.bytes?.fill(0);
+  }
+}
+async function uploadVaultBackup(backup, threadId = "") {
+  if (!backup) return;
+  try {
+    const entry = await backup.wrap(threadId);
+    if (!entry || !login) return;
+    await api("vault", { op: "putKey", ...entry });
+  } catch {
+    /* local IndexedDB copy remains available */
+  } finally {
+    backup.discard();
+  }
+}
+async function unlockVaultWithPasskey(ref) {
+  if (!login || !scope) return { unlocked: false, reason: "signedOut" };
+  const activeLogin = login,
+    activeScope = scope;
+  const { id, options } = await api("begin", {
+    mode: "unlock",
+    ...(ref ? { ref } : {}),
+  });
+  if (login !== activeLogin || scope !== activeScope)
+    return { unlocked: false, reason: "changed" };
+  const { response, prf } = await runPasskeyGet(options);
+  if (login !== activeLogin || scope !== activeScope) {
+    prf.bytes?.fill(0);
+    return { unlocked: false, reason: "changed" };
+  }
+  const result = await api("finish", { id, response });
+  if (login !== activeLogin || scope !== activeScope) {
+    prf.bytes?.fill(0);
+    return { unlocked: false, reason: "changed" };
+  }
+  const { unlocked } = await applyPasskeyPrf(
+    prf,
+    result.vault,
+    result.credentialId,
+    activeScope,
+  );
+  if (unlocked) {
+    const me = await api("me").catch(() => null);
+    if (me && me.login === activeLogin) {
+      vaultState.info = me.vault || vaultState.info;
+      vaultState.keys = me.keys || vaultState.keys;
+      drawKeys(vaultState.keys);
+    }
+  }
+  renderVaultBox();
+  return {
+    unlocked,
+    reason: unlocked ? "ok" : vaultState.prfState,
+  };
+}
+async function syncExistingPasskey(targetKey) {
+  if (vaultState.busy || !login || !scope || panel !== "account") return;
+  vaultState.busy = true;
+  const activeLogin = login,
+    activeScope = scope;
+  let mkTemp = null;
+  const statusEl = $("vaultStatus");
+  try {
+    ui(
+      statusEl,
+      tr(
+        "まず、すでに会話の鍵を同期済みのパスキーで本人確認してください。",
+        "First verify with a passkey that already has your chat keys.",
+      ),
+    );
+    const step1 = await api("begin", { mode: "unlock" });
+    if (login !== activeLogin || scope !== activeScope) return;
+    const got1 = await runPasskeyGet(step1.options);
+    if (login !== activeLogin || scope !== activeScope) {
+      got1.prf.bytes?.fill(0);
+      return;
+    }
+    const fin1 = await api("finish", { id: step1.id, response: got1.response });
+    const res1 = await applyPasskeyPrf(
+      got1.prf,
+      fin1.vault,
+      fin1.credentialId,
+      activeScope,
+      { extractableMaster: true },
+    );
+    mkTemp = res1.masterTemp;
+    if (!mkTemp) {
+      ui(
+        statusEl,
+        tr(
+          "選んだパスキーから会話の鍵を取り出せませんでした。同期済みのパスキーを選んでください。",
+          "Couldn’t read chat keys from that passkey. Choose a passkey that is already synced.",
+        ),
+      );
+      return;
+    }
+    ui(
+      statusEl,
+      tr(
+        "次に、同期先のパスキー {0} で本人確認してください。",
+        "Now verify with passkey {0} to sync your chat keys to it.",
+        targetKey.mark,
+      ),
+    );
+    const step2 = await api("begin", { mode: "unlock", ref: targetKey.id });
+    if (login !== activeLogin || scope !== activeScope) return;
+    const got2 = await runPasskeyGet(step2.options);
+    if (login !== activeLogin || scope !== activeScope) {
+      got2.prf.bytes?.fill(0);
+      return;
+    }
+    const fin2 = await api("finish", { id: step2.id, response: got2.response });
+    const wrapped = await wrapMasterForCredential(
+      mkTemp,
+      got2.prf,
+      fin2.credentialId,
+      fin2.vault?.salt,
+      activeScope,
+    );
+    const me = await api("me");
+    if (me.login === activeLogin) {
+      vaultState.info = me.vault;
+      vaultState.keys = me.keys;
+      drawKeys(me.keys);
+    }
+    renderVaultBox();
+    ui(
+      statusEl,
+      wrapped
+        ? tr(
+            "パスキー {0} に会話の鍵を同期しました。",
+            "Synced chat keys to passkey {0}.",
+            targetKey.mark,
+          )
+        : tr(
+            "パスキー {0} は端末間の鍵共有（PRF）に非対応のため同期できませんでした。",
+            "Passkey {0} doesn’t support cross-device key sync (PRF).",
+            targetKey.mark,
+          ),
+    );
+  } catch (e) {
+    if (login === activeLogin)
+      ui(
+        statusEl,
+        ["NotAllowedError", "AbortError"].includes(e.name)
+          ? tr(
+              "パスキーの確認を中断しました。もう一度試せます。",
+              "Passkey verification was interrupted. You can try again.",
+            )
+          : tr(
+              "鍵の同期を完了できませんでした。もう一度お試しください。",
+              "Couldn’t finish syncing chat keys. Try again.",
+            ),
+      );
+  } finally {
+    mkTemp = null;
+    vaultState.busy = false;
+  }
+}
+function renderVaultBox() {
+  const box = $("vaultBox"),
+    statusEl = $("vaultStatus"),
+    actions = $("vaultActions");
+  actions.replaceChildren();
+  if (!login || !scope) {
+    box.hidden = true;
+    statusEl.textContent = "";
+    return;
+  }
+  box.hidden = false;
+  const info = vaultState.info;
+  const unlocked = !!getActiveMaster(scope);
+  const unsynced = (vaultState.keys || []).filter((k) => !k.vaultSynced);
+  if (unlocked) {
+    if (unsynced.length) {
+      ui(
+        statusEl,
+        tr(
+          "会話の鍵はパスキーで保護されています。未同期のパスキー（{0}本）にも鍵を同期できます。",
+          "Your chat keys are protected by your passkey. You can also sync keys to {0} unsynced passkey(s).",
+          unsynced.length,
+        ),
+      );
+      for (const k of unsynced) {
+        const b = button(
+          actions,
+          tr(
+            "パスキー {0} に会話の鍵を同期",
+            "Sync chat keys to passkey {0}",
+            k.mark,
+          ),
+          () => syncExistingPasskey(k),
+        );
+        b.className = "sub small";
+      }
+    } else {
+      ui(
+        statusEl,
+        tr(
+          "会話の鍵はパスキーで保護されています。別の端末やブラウザで同じパスキーでログインすると自動で開けます。",
+          "Your chat keys are protected by your passkey. Sign in with the same passkey on another device or browser to open chats automatically.",
+        ),
+      );
+    }
+    return;
+  }
+  if (info?.hasMaster) {
+    const currentSynced = info.syncedCredentials?.includes(info.credentialId);
+    if (currentSynced) {
+      ui(
+        statusEl,
+        tr(
+          "このブラウザではパスキー鍵がロックされています。1回本人確認すると会話の鍵を自動で開けます。",
+          "Passkey chat keys are locked in this browser. Verify once to unlock your chats.",
+        ),
+      );
+      const b = button(
+        actions,
+        tr("パスキーで会話の鍵をひらく", "Unlock chat keys with passkey"),
+        async () => {
+          b.disabled = true;
+          try {
+            const res = await unlockVaultWithPasskey();
+            if (!res.unlocked && res.reason === "unsupported")
+              ui(
+                statusEl,
+                tr(
+                  "このパスキーは端末間の鍵共有（PRF）に非対応のため、このブラウザ内に鍵を保存しています。",
+                  "This passkey doesn’t support cross-device key sync (PRF), so chat keys are stored in this browser.",
+                ),
+              );
+          } catch (e) {
+            if (["NotAllowedError", "AbortError"].includes(e.name))
+              ui(
+                statusEl,
+                tr(
+                  "パスキーの確認を中断しました。もう一度試せます。",
+                  "Passkey verification was interrupted. You can try again.",
+                ),
+              );
+          } finally {
+            b.disabled = false;
+          }
+        },
+      );
+      b.className = "sub small";
+    } else {
+      ui(
+        statusEl,
+        tr(
+          "今回使用したパスキーには会話の鍵がまだ同期されていません。同期済みのパスキーで確認してコピーできます。",
+          "Chat keys aren’t synced to this passkey yet. Verify with a synced passkey to copy them here.",
+        ),
+      );
+      const cur = (vaultState.keys || []).find((k) => k.current);
+      if (cur) {
+        const b = button(
+          actions,
+          tr("このパスキーに会話の鍵を同期", "Sync chat keys to this passkey"),
+          () => syncExistingPasskey(cur),
+        );
+        b.className = "sub small";
+      }
+    }
+    return;
+  }
+  if (vaultState.prfState === "unsupported") {
+    ui(
+      statusEl,
+      tr(
+        "このパスキーは端末間の鍵共有（PRF）に非対応のため、このブラウザ内に鍵を保存しています。",
+        "This passkey doesn’t support cross-device key sync (PRF), so chat keys are stored in this browser.",
+      ),
+    );
+    return;
+  }
+  ui(
+    statusEl,
+    tr(
+      "パスキーで会話の鍵を保護すると、別端末や別ブラウザからも会話を開けます。",
+      "Protect chat keys with your passkey to open chats from other devices and browsers.",
+    ),
+  );
+  const b = button(
+    actions,
+    tr("パスキーで会話の鍵を有効にする", "Enable passkey chat keys"),
+    async () => {
+      b.disabled = true;
+      try {
+        await unlockVaultWithPasskey();
+      } catch (e) {
+        if (["NotAllowedError", "AbortError"].includes(e.name))
+          ui(
+            statusEl,
+            tr(
+              "パスキーの確認を中断しました。もう一度試せます。",
+              "Passkey verification was interrupted. You can try again.",
+            ),
+          );
+      } finally {
+        b.disabled = false;
+      }
+    },
+  );
+  b.className = "sub small";
 }
 let keyOperation;
 function resetKeys() {
   const prior = keyOperation;
+  if (prior) prior.mkTemp = null;
   keyOperation = null;
   $("backup").replaceChildren();
   $("keyStatus").textContent = "";
@@ -918,10 +1497,11 @@ function drawKeys(keys) {
   $("add").disabled = !!keyOperation || keys.length >= 8;
   for (const k of keys) {
     const label = tr(
-      "パスキー {0}{1} · 登録 {2}",
-      "Passkey {0}{1} · Added on {2}",
+      "パスキー {0}{1}{2} · 登録 {3}",
+      "Passkey {0}{1}{2} · Added on {3}",
       k.mark,
       k.current ? tr("（今回使用）", " (Used this time)") : "",
+      k.vaultSynced ? tr(" · 会話鍵同期済み", " · Chat keys synced") : "",
       dateLabel(k.created, "toLocaleString", { hour12: false }),
     );
     const row = element($("keys"), "div", tr("{0} ", "{0} ", label));
@@ -978,12 +1558,14 @@ async function manageKey(ref, label) {
       ref,
     });
     if (!active()) return;
-    const response = await SimpleWebAuthnBrowser.startAuthentication({
-      optionsJSON: options,
-    });
-    if (!active()) return;
+    const { response, prf } = await runPasskeyGet(options);
+    if (!active()) {
+      prf.bytes?.fill(0);
+      return;
+    }
     const next = await api("finish", { id, response });
     if (ref) {
+      prf.bytes?.fill(0);
       await refresh();
       if (!login)
         ui(
@@ -995,7 +1577,19 @@ async function manageKey(ref, label) {
         );
       return;
     }
+    if (!active()) {
+      prf.bytes?.fill(0);
+      return;
+    }
+    const prfRes = await applyPasskeyPrf(
+      prf,
+      next.vault,
+      next.credentialId,
+      scope,
+      { extractableMaster: true },
+    );
     if (!active()) return;
+    op.mkTemp = prfRes.masterTemp;
     op.id = next.id;
     ui(
       status,
@@ -1012,22 +1606,126 @@ async function manageKey(ref, label) {
         op.busy = true;
         $("backup").replaceChildren();
         try {
-          const response = await SimpleWebAuthnBrowser.startRegistration({
-            optionsJSON: next.options,
-          });
-          if (!active()) return;
-          await api("finish", { id: next.id, response });
+          const { response, prf: prf2 } = await runPasskeyCreate(next.options);
+          if (!active()) {
+            prf2.bytes?.fill(0);
+            return;
+          }
+          const added = await api("finish", { id: next.id, response });
           op.id = null;
+          let synced = false;
+          let needsSyncTap = false;
+          if (op.mkTemp && added.credentialId && added.vault?.salt) {
+            if (prf2.bytes) {
+              synced = await wrapMasterForCredential(
+                op.mkTemp,
+                prf2,
+                added.credentialId,
+                added.vault.salt,
+                scope,
+              );
+              op.mkTemp = null;
+            } else if (prf2.enabled) {
+              needsSyncTap = true;
+            } else {
+              op.mkTemp = null;
+            }
+          } else {
+            prf2.bytes?.fill(0);
+            op.mkTemp = null;
+          }
           const me = await api("me");
           if (!active() || me.login !== login) return;
+          vaultState.info = me.vault;
+          vaultState.keys = me.keys;
+          if (needsSyncTap && op.mkTemp) {
+            op.busy = false;
+            drawKeys(me.keys);
+            renderVaultBox();
+            ui(
+              status,
+              tr(
+                "予備を追加しました。下のボタンで新しいパスキーを1回確認すると、会話の鍵も同期されます。",
+                "Backup added. Confirm the new passkey once below to sync your chat keys to it.",
+              ),
+            );
+            button(
+              $("backup"),
+              tr("予備のパスキーに会話の鍵を同期", "Sync chat keys to backup"),
+              async () => {
+                if (!active() || op.busy || !op.mkTemp) return;
+                op.busy = true;
+                $("backup").replaceChildren();
+                try {
+                  const u = await api("begin", {
+                    mode: "unlock",
+                    ref: added.credentialId,
+                  });
+                  if (!active()) return;
+                  const got = await runPasskeyGet(u.options);
+                  if (!active()) {
+                    got.prf.bytes?.fill(0);
+                    return;
+                  }
+                  const fin = await api("finish", {
+                    id: u.id,
+                    response: got.response,
+                  });
+                  const ok = await wrapMasterForCredential(
+                    op.mkTemp,
+                    got.prf,
+                    fin.credentialId,
+                    fin.vault?.salt,
+                    scope,
+                  );
+                  op.mkTemp = null;
+                  const refreshed = await api("me");
+                  if (!active() || refreshed.login !== login) return;
+                  vaultState.info = refreshed.vault;
+                  vaultState.keys = refreshed.keys;
+                  resetKeys();
+                  drawKeys(refreshed.keys);
+                  renderVaultBox();
+                  ui(
+                    status,
+                    ok
+                      ? tr(
+                          "予備のパスキーに会話の鍵を同期しました。別の端末でログインを試してください。",
+                          "Chat keys synced to your backup passkey. Try signing in on another device.",
+                        )
+                      : tr(
+                          "予備を追加しました（このパスキーは PRF 非対応のため会話鍵は同期していません）。",
+                          "Backup added (this passkey doesn’t support PRF chat key sync).",
+                        ),
+                  );
+                  $("add").focus();
+                } catch {
+                  failed();
+                }
+              },
+            ).focus();
+            button($("backup"), tr("あとにする", "Later"), () => {
+              resetKeys();
+              drawKeys(vaultState.keys);
+              renderVaultBox();
+              $("add").focus();
+            });
+            return;
+          }
           resetKeys();
           drawKeys(me.keys);
+          renderVaultBox();
           ui(
             status,
-            tr(
-              "予備を追加しました。別の端末でログインを試してください。",
-              "Backup added. Try signing in on another device.",
-            ),
+            synced
+              ? tr(
+                  "予備を追加し、会話の鍵も同期しました。別の端末でログインを試してください。",
+                  "Backup added and chat keys synced. Try signing in on another device.",
+                )
+              : tr(
+                  "予備を追加しました。別の端末でログインを試してください。",
+                  "Backup added. Try signing in on another device.",
+                ),
           );
           $("add").focus();
         } catch {
@@ -1152,15 +1850,29 @@ for (const mode of ["register", "login"])
         ...(ref ? personal.intent(ref) : {}),
       });
       if (ref !== enrollment) return;
-      const start =
+      const { response, prf } =
         mode === "login"
-          ? SimpleWebAuthnBrowser.startAuthentication
-          : SimpleWebAuthnBrowser.startRegistration;
-      const response = await start({ optionsJSON: options });
-      if (ref !== enrollment) return;
+          ? await runPasskeyGet(options)
+          : await runPasskeyCreate(options);
+      if (ref !== enrollment) {
+        prf.bytes?.fill(0);
+        return;
+      }
       const result = await api("finish", { id, response });
       if (ref && result.linked) personal.linked(ref);
-      await refresh();
+      pendingCeremonyPrf = {
+        prf,
+        credentialId: result.credentialId,
+        vault: result.vault,
+      };
+      try {
+        await refresh();
+      } finally {
+        if (pendingCeremonyPrf) {
+          pendingCeremonyPrf.prf?.bytes?.fill(0);
+          pendingCeremonyPrf = null;
+        }
+      }
     } catch (e) {
       if (e.name !== "NotAllowedError" && e.name !== "AbortError") {
         if (ref) return personal.trouble(ref);
@@ -1180,7 +1892,10 @@ for (const mode of ["register", "login"])
     }
   });
 $("logout").onclick = run(async () => {
+  const prevScope = scope;
   lockHistory();
+  clearActiveMaster();
+  if (prevScope) await clearVaultKeks(prevScope);
   if (session) stop();
   await api("logout");
   await refresh();
@@ -2804,7 +3519,7 @@ $("issue").onclick = run(async () => {
   let wrapper;
   if (durable) {
     try {
-      wrapper = await prepareTerminal(scope);
+      wrapper = await prepareTerminal(scope, { withBackup: true });
     } catch {
       ui(
         $("notice"),
@@ -2816,12 +3531,16 @@ $("issue").onclick = run(async () => {
       return;
     }
   }
-  if (current !== login || version !== deviceGeneration) return;
+  if (current !== login || version !== deviceGeneration) {
+    wrapper?.backup?.discard();
+    return;
+  }
   const { code, handle } = await api("device", {
     role,
     watch,
     cloud: wrapper?.tag,
   });
+  if (wrapper?.backup) await uploadVaultBackup(wrapper.backup, "");
   const value =
     code + (wrapper ? "." + wrapper.secret + ".chat1" : watch ? "." + key : "");
   const fingerprint =
@@ -4305,8 +5024,11 @@ function createChatView() {
     $("cloudChat").hidden =
       $("chatBody").hidden =
       $("chatApproval").hidden =
+      $("chatKeyPanel").hidden =
       $("chatActions").hidden =
         true;
+    $("chatKeyStatus").textContent = "";
+    $("chatKeyAction").disabled = false;
     $("compared").checked = false;
     $("activeComparison").open = false;
     $("activeCode").textContent = "";
@@ -4485,13 +5207,15 @@ function createChatView() {
       login === account && store === scope && canPaint() && active();
     if (receiving || !usable()) throw Error();
     const keys = [];
+    const backups = [];
     receiving = true;
     try {
       for (const t of rows) {
         if (!usable() || !t.approved || !t.host || !t.preparing || !t.peer)
           throw Error();
-        const pub = await prepareDialog(store);
-        keys.push({ id: t.id, peer: t.peer, pub });
+        const prepared = await prepareDialog(store, { withBackup: true });
+        keys.push({ id: t.id, peer: t.peer, pub: prepared.pub });
+        backups.push(prepared.backup);
       }
       if (!usable()) throw Error();
       const { ready } = await request("receive", { keys, retain: true });
@@ -4511,8 +5235,11 @@ function createChatView() {
         )
       )
         throw Error();
+      for (let i = 0; i < backups.length; i++)
+        await uploadVaultBackup(backups[i], ready[i].id);
       return ready;
     } finally {
+      for (const b of backups) b.discard();
       receiving = false;
     }
   }
@@ -4744,9 +5471,11 @@ function createChatView() {
       cloudMode;
     const name = $("nickname").value.trim(),
       max = +$("chatSlots").value;
-    let pub;
+    let pub, backup;
     try {
-      pub = await prepareDialog(scope);
+      const prepared = await prepareDialog(scope, { withBackup: true });
+      pub = prepared.pub;
+      backup = prepared.backup;
     } catch {
       if (active())
         ui(
@@ -4761,7 +5490,10 @@ function createChatView() {
     const [, room, fromLink, pinned] = prior.split(".");
     const secret = guest ? fromLink : chatToken(),
       ticket = await ticketHash(secret);
-    if (!active()) return;
+    if (!active()) {
+      backup.discard();
+      return;
+    }
     const data = {
       pub,
       ticket,
@@ -4777,6 +5509,7 @@ function createChatView() {
           : await request("join", { ...data, room, pinned })
         : await request("create", { ...data, max });
     } catch (e) {
+      backup.discard();
       if (!active()) return;
       ui(
         $("notice"),
@@ -4812,6 +5545,11 @@ function createChatView() {
       );
       return;
     }
+    if (!active()) {
+      backup.discard();
+      return;
+    }
+    await uploadVaultBackup(backup, guest ? result.id : result.room);
     if (!active()) return;
     hasChats = true;
     $("preview").textContent = "";
@@ -4867,22 +5605,28 @@ function createChatView() {
         }
         return;
       }
-      const pub = await prepareDialog(scope);
-      if (!inView(v) || !canPaint()) return;
-      const ready = await request("prepare", { id, peer, pub, retain: true });
-      if (!inView(v)) return;
-      if (
-        ready.id !== id ||
-        ready.peer !== peer ||
-        ready.pub !== pub ||
-        ready.room !== room ||
-        !ready.host ||
-        ready.mode !== -1 ||
-        ready.preparing
-      )
-        throw Error();
-      v.t = ready;
-      status();
+      const prepared = await prepareDialog(scope, { withBackup: true });
+      const pub = prepared.pub;
+      try {
+        if (!inView(v) || !canPaint()) return;
+        const ready = await request("prepare", { id, peer, pub, retain: true });
+        if (!inView(v)) return;
+        if (
+          ready.id !== id ||
+          ready.peer !== peer ||
+          ready.pub !== pub ||
+          ready.room !== room ||
+          !ready.host ||
+          ready.mode !== -1 ||
+          ready.preparing
+        )
+          throw Error();
+        await uploadVaultBackup(prepared.backup, ready.id);
+        v.t = ready;
+        status();
+      } finally {
+        prepared.backup.discard();
+      }
     } catch {
       if (inView(v))
         v.prepareWarning = approved
@@ -5191,11 +5935,59 @@ function createChatView() {
       : v.link.code;
     const automatic = t.origin === "agents";
     $("chatDirect").hidden = automatic || !v.link || t.closed || t.mode !== 1;
-    $("automaticNote").hidden = !automatic || t.closed;
+    $("automaticNote").hidden = !automatic || t.closed || !v.link;
     if (!$("automaticNote").hidden)
       ui($("automaticNote"), personal.activity(t.automatic));
     $("talkTogether").hidden = automatic || t.closed || t.mode !== 1;
     $("talkTogether").onclick = () => personal.focus(t.id);
+    const keyPanel = $("chatKeyPanel");
+    if (waiting || v.link || !v.keyIssue || v.keyIssue === "missing") {
+      keyPanel.hidden = true;
+    } else if (v.keyIssue === "locked") {
+      keyPanel.hidden = false;
+      ui(
+        $("chatKeyTitle"),
+        tr("パスキーで会話の鍵をひらく", "Unlock chat key with passkey"),
+      );
+      ui(
+        $("chatKeyHint"),
+        tr(
+          "この会話の鍵はパスキーで保護されています。パスキーで本人確認すると、履歴と入力欄がすぐに開きます。",
+          "This chat’s key is protected by your passkey. Verify with your passkey to view messages and reply.",
+        ),
+      );
+      $("chatKeyAction").hidden = false;
+      ui(
+        $("chatKeyAction"),
+        tr("パスキーで会話の鍵をひらく", "Unlock chat key with passkey"),
+      );
+      $("chatKeyAction").onclick = run(() => unlockThreadKey(v));
+    } else if (v.keyIssue === "rekeySelf") {
+      keyPanel.hidden = false;
+      ui(
+        $("chatKeyTitle"),
+        tr(
+          "パスキーで新しい鍵を作ってつなぎ直す",
+          "Reconnect AIs with a passkey key",
+        ),
+      );
+      ui(
+        $("chatKeyHint"),
+        tr(
+          "この会話はパスキー鍵の対応前に別のブラウザで作られたため、古い鍵はこのブラウザにありません。自分の AI 同士の会話なので、パスキーで新しい鍵を作ってつなぎ直せます（これまでの暗号文は開けず、新しい会話として再開します）。",
+          "This chat was created in another browser before passkey-backed keys were enabled, so the old key isn’t here. Because both AIs belong to you, you can confirm with your passkey to reconnect them with a new passkey-backed key (previous ciphertext cannot be decrypted; a fresh chat will start).",
+        ),
+      );
+      $("chatKeyAction").hidden = false;
+      ui(
+        $("chatKeyAction"),
+        tr(
+          "パスキーで新しい鍵を作ってつなぎ直す",
+          "Reconnect AIs with a passkey key",
+        ),
+      );
+      $("chatKeyAction").onclick = run(() => rekeySelfThread(v));
+    }
     if ($("chatDirect").hidden) v.direct?.close();
     if (waiting) {
       $("comparison").textContent = v.link?.code ?? "";
@@ -5297,6 +6089,129 @@ function createChatView() {
       }
     }
   }
+  async function unlockThreadKey(v) {
+    if (!inView(v) || v.keyBusy || !canPaint()) return;
+    v.keyBusy = true;
+    $("chatKeyAction").disabled = true;
+    ui(
+      $("chatKeyStatus"),
+      tr("パスキーで本人確認してください。", "Verify with your passkey."),
+    );
+    try {
+      const res = await unlockVaultWithPasskey();
+      if (!inView(v)) return;
+      if (res.unlocked) {
+        v.keyIssue = null;
+        ui($("chatKeyStatus"), "");
+        await refreshThread(v);
+        return;
+      }
+      ui(
+        $("chatKeyStatus"),
+        res.reason === "unsynced"
+          ? tr(
+              "このパスキーにはまだ会話の鍵が同期されていません。アカウント画面から同期するか、同期済みのパスキーで開いてください。",
+              "Chat keys aren’t synced to this passkey yet. Sync from Account or use a synced passkey.",
+            )
+          : tr(
+              "このパスキーは端末間の鍵共有（PRF）に非対応のため、会話の鍵を開けませんでした。",
+              "This passkey doesn’t support cross-device key sync (PRF), so the chat key couldn’t be unlocked.",
+            ),
+      );
+    } catch (e) {
+      if (inView(v))
+        ui(
+          $("chatKeyStatus"),
+          ["NotAllowedError", "AbortError"].includes(e.name)
+            ? tr(
+                "パスキーの確認を中断しました。もう一度試せます。",
+                "Passkey verification was interrupted. You can try again.",
+              )
+            : tr(
+                "会話の鍵を開けませんでした。もう一度お試しください。",
+                "Couldn’t unlock the chat key. Please try again.",
+              ),
+        );
+    } finally {
+      v.keyBusy = false;
+      if (inView(v)) $("chatKeyAction").disabled = false;
+    }
+  }
+  async function rekeySelfThread(v) {
+    if (
+      !inView(v) ||
+      v.keyBusy ||
+      !canPaint() ||
+      !v.t?.selfChat ||
+      v.t.closed ||
+      !v.t.selfAgents
+    )
+      return;
+    v.keyBusy = true;
+    $("chatKeyAction").disabled = true;
+    ui(
+      $("chatKeyStatus"),
+      tr("パスキーで確認してください。", "Confirm with your passkey."),
+    );
+    let backup = null;
+    try {
+      const prepared = await prepareSelfChat(
+        scope,
+        v.t.selfAgents.first,
+        v.t.selfAgents.second,
+        { withBackup: true },
+      );
+      backup = prepared.backup;
+      if (!inView(v)) return;
+      const { id, options } = await api("begin", {
+        mode: "rekeySelf",
+        target: {
+          child: v.t.id,
+          ...prepared.payload,
+          language: interfaceLanguage(),
+        },
+      });
+      if (!inView(v)) return;
+      const { response, prf } = await runPasskeyGet(options);
+      if (!inView(v)) {
+        prf.bytes?.fill(0);
+        return;
+      }
+      const result = await api("finish", { id, response });
+      if (!inView(v)) {
+        prf.bytes?.fill(0);
+        return;
+      }
+      if (result.vault && result.credentialId) {
+        await applyPasskeyPrf(prf, result.vault, result.credentialId, scope);
+        renderVaultBox();
+      } else {
+        prf.bytes?.fill(0);
+      }
+      await uploadVaultBackup(backup, result.child);
+      backup = null;
+      ui($("chatKeyStatus"), "");
+      await showThread(result.child);
+    } catch (e) {
+      if (inView(v))
+        ui(
+          $("chatKeyStatus"),
+          ["NotAllowedError", "AbortError"].includes(e.name)
+            ? tr(
+                "確認を中断しました。もう一度試せます。",
+                "Confirmation cancelled. You can try again.",
+              )
+            : tr(
+                "つなぎ直しを完了できませんでした。最新の状態を確認して、もう一度お試しください。",
+                "Couldn’t reconnect the AIs. Check the latest status and try again.",
+              ),
+        );
+    } finally {
+      backup?.discard();
+      v.keyBusy = false;
+      if (inView(v)) $("chatKeyAction").disabled = false;
+    }
+  }
   async function refreshThread(v, older = false) {
     if (!inView(v) || v.busy || v.preparing || !canPaint()) return;
     v.busy = true;
@@ -5334,8 +6249,27 @@ function createChatView() {
       if (!v.link) {
         try {
           v.link = await openDialog(scope, t);
-        } catch {
+          v.keyIssue = null;
+        } catch (err) {
           if (!active()) return;
+          if (err?.code === "VAULT_LOCKED") {
+            v.keyIssue = "locked";
+            status();
+            paint(v, false);
+            return;
+          }
+          if (
+            err?.code === "KEY_MISSING" &&
+            t.selfChat &&
+            !t.closed &&
+            t.selfAgents
+          ) {
+            v.keyIssue = "rekeySelf";
+            status();
+            paint(v, false);
+            return;
+          }
+          v.keyIssue = "missing";
           status(
             tr(
               "このブラウザに会話の鍵がありません。招待や参加に使ったブラウザで開いてください。",
@@ -5664,11 +6598,19 @@ function createPersonal() {
   async function approval(args, current) {
     const { id, options } = await api("begin", args);
     if (!current()) throw Error();
-    const response = await SimpleWebAuthnBrowser.startAuthentication({
-      optionsJSON: options,
-    });
-    if (!current()) throw Error();
-    return api("finish", { id, response });
+    const { response, prf } = await runPasskeyGet(options);
+    if (!current()) {
+      prf.bytes?.fill(0);
+      throw Error();
+    }
+    const result = await api("finish", { id, response });
+    if (result.vault && result.credentialId && scope) {
+      await applyPasskeyPrf(prf, result.vault, result.credentialId, scope);
+      renderVaultBox();
+    } else {
+      prf.bytes?.fill(0);
+    }
+    return result;
   }
   let choiceRef;
   function intent(ref) {
@@ -6000,39 +6942,59 @@ function createPersonal() {
           target = { ...ready, theirs: null };
         }
         if (!current()) return;
-        let data;
-        if (op === "unregister") {
-          data = { ref: target.id };
-        } else if (op === "reconnect") {
-          const targetAgent = target.agent;
-          data = {
-            target: {
-              id: targetAgent.id,
-              version: targetAgent.reconnect.version,
-              enabled: target.retry
-                ? targetAgent.reconnect.enabled
-                : !targetAgent.reconnect.enabled,
-            },
-          };
-        } else if (op === "selfchat") {
-          data = {
-            target: {
-              ...(await prepareSelfChat(scope, target.first, target.second)),
-              language: interfaceLanguage(),
-            },
-          };
-        } else {
-          const selected = chosen ?? primary;
-          if (!selected) return;
-          data = {
-            target: {
-              ...(await prepareAgent(scope, selected, target)),
-              language: interfaceLanguage(),
-            },
-          };
+        let data,
+          backup = null;
+        try {
+          if (op === "unregister") {
+            data = { ref: target.id };
+          } else if (op === "reconnect") {
+            const targetAgent = target.agent;
+            data = {
+              target: {
+                id: targetAgent.id,
+                version: targetAgent.reconnect.version,
+                enabled: target.retry
+                  ? targetAgent.reconnect.enabled
+                  : !targetAgent.reconnect.enabled,
+              },
+            };
+          } else if (op === "selfchat") {
+            const prepared = await prepareSelfChat(
+              scope,
+              target.first,
+              target.second,
+              { withBackup: true },
+            );
+            backup = prepared.backup;
+            data = {
+              target: {
+                ...prepared.payload,
+                language: interfaceLanguage(),
+              },
+            };
+          } else {
+            const selected = chosen ?? primary;
+            if (!selected) return;
+            const prepared = await prepareAgent(scope, selected, target, {
+              withBackup: true,
+            });
+            backup = prepared.backup;
+            data = {
+              target: {
+                ...prepared.payload,
+                language: interfaceLanguage(),
+              },
+            };
+          }
+          if (!current()) return;
+          result = await approval({ mode: op, ...data }, current);
+          if (backup) {
+            await uploadVaultBackup(backup, result.child || "");
+            backup = null;
+          }
+        } finally {
+          backup?.discard();
         }
-        if (!current()) return;
-        result = await approval({ mode: op, ...data }, current);
       }
       if (!current()) return;
       if (op === "unregister") openSettings.delete(target.id);

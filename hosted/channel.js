@@ -3371,7 +3371,12 @@ function agentContext(origin, agent, parent, pub, ephemeral) {
     ephemeral,
   ];
 }
-export async function grantAgent(origin, agent, parent) {
+export async function grantAgent(
+  origin,
+  agent,
+  parent,
+  returnExtractable = false,
+) {
   const sender = await identity();
   const keys = await subtle.generateKey(curve, true, ["deriveBits"]);
   const pub = encode(await subtle.exportKey("raw", keys.publicKey));
@@ -3385,7 +3390,9 @@ export async function grantAgent(origin, agent, parent) {
     const privateKey = await subtle.importKey("pkcs8", bytes, curve, false, [
       "deriveBits",
     ]);
-    return { pub, envelope, privateKey };
+    return returnExtractable
+      ? { pub, envelope, privateKey, exportableKey: keys.privateKey }
+      : { pub, envelope, privateKey };
   } finally {
     bytes.fill(0);
   }
@@ -3428,4 +3435,216 @@ export async function companionProof(origin, identity, challenge, body) {
     ),
   );
   return { op: "proof", pub: identity.pub, challenge, body, signature };
+}
+
+// Passkey-derived zero-knowledge vault primitives (WebAuthn Level 3 PRF).
+// PRF outputs, KEKs, the Master Key, and chat private keys never leave the
+// browser in plaintext. Only AES-256-GCM wrapped ciphertexts are sent to the
+// relay, bound via AAD to origin, owner scope, credential/key ID, and thread.
+export async function prfInput(origin) {
+  if (typeof origin !== "string" || !origin) throw Error();
+  return new Uint8Array(
+    await digest(payload(["waa-passkey-vault-prf-v1", origin])),
+  );
+}
+export async function deriveVaultKek(
+  prfBytes,
+  origin,
+  archiveScope,
+  credentialId,
+  vaultSalt,
+  usages = ["unwrapKey"],
+) {
+  if (
+    typeof origin !== "string" ||
+    !origin ||
+    typeof credentialId !== "string" ||
+    !credentialId
+  )
+    throw Error();
+  chatBytes(archiveScope, 32);
+  const salt = chatBytes(vaultSalt, 32);
+  const raw =
+    prfBytes instanceof Uint8Array
+      ? new Uint8Array(prfBytes)
+      : new Uint8Array(prfBytes);
+  if (raw.length !== 32) {
+    raw.fill(0);
+    throw Error();
+  }
+  try {
+    const base = await subtle.importKey("raw", raw, "HKDF", false, [
+      "deriveKey",
+    ]);
+    return await subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt,
+        info: payload([
+          "waa-passkey-kek-v1",
+          origin,
+          archiveScope,
+          credentialId,
+        ]),
+      },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      usages,
+    );
+  } finally {
+    raw.fill(0);
+  }
+}
+export async function createVaultMasterKey(extractable = true) {
+  return subtle.generateKey({ name: "AES-GCM", length: 256 }, extractable, [
+    "wrapKey",
+    "unwrapKey",
+  ]);
+}
+export async function wrapMasterKey(
+  masterKey,
+  kek,
+  origin,
+  archiveScope,
+  credentialId,
+  vaultSalt,
+) {
+  if (
+    typeof origin !== "string" ||
+    !origin ||
+    typeof credentialId !== "string" ||
+    !credentialId
+  )
+    throw Error();
+  chatBytes(archiveScope, 32);
+  chatBytes(vaultSalt, 32);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = payload([
+    "waa-vault-mk-v1",
+    origin,
+    archiveScope,
+    credentialId,
+    vaultSalt,
+  ]);
+  return packed(
+    iv,
+    await subtle.wrapKey("raw", masterKey, kek, {
+      name: "AES-GCM",
+      iv,
+      additionalData: aad,
+    }),
+  );
+}
+export async function unwrapMasterKey(
+  wrapped,
+  kek,
+  origin,
+  archiveScope,
+  credentialId,
+  vaultSalt,
+  extractable = false,
+) {
+  if (
+    typeof origin !== "string" ||
+    !origin ||
+    typeof credentialId !== "string" ||
+    !credentialId
+  )
+    throw Error();
+  chatBytes(archiveScope, 32);
+  chatBytes(vaultSalt, 32);
+  const data = chatBytes(wrapped);
+  if (data.length !== 60) throw Error();
+  const aad = payload([
+    "waa-vault-mk-v1",
+    origin,
+    archiveScope,
+    credentialId,
+    vaultSalt,
+  ]);
+  return subtle.unwrapKey(
+    "raw",
+    data.subarray(12),
+    kek,
+    { name: "AES-GCM", iv: data.subarray(0, 12), additionalData: aad },
+    { name: "AES-GCM", length: 256 },
+    extractable,
+    ["wrapKey", "unwrapKey"],
+  );
+}
+export async function wrapVaultKey(
+  masterKey,
+  key,
+  { origin, archiveScope, kind, keyId, threadId = "" },
+) {
+  if (
+    typeof origin !== "string" ||
+    !origin ||
+    (kind !== "ecdh" && kind !== "wrapper") ||
+    typeof keyId !== "string" ||
+    !keyId ||
+    typeof threadId !== "string"
+  )
+    throw Error();
+  chatBytes(archiveScope, 32);
+  if (kind === "ecdh") chatBytes(keyId, 65);
+  else chatBytes(keyId, 32);
+  if (threadId) chatBytes(threadId, 32);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = payload([
+    "waa-vault-key-v1",
+    origin,
+    archiveScope,
+    kind,
+    keyId,
+    threadId,
+  ]);
+  return packed(
+    iv,
+    await subtle.wrapKey(kind === "wrapper" ? "raw" : "pkcs8", key, masterKey, {
+      name: "AES-GCM",
+      iv,
+      additionalData: aad,
+    }),
+  );
+}
+export async function unwrapVaultKey(
+  masterKey,
+  wrapped,
+  { origin, archiveScope, kind, keyId, threadId = "" },
+) {
+  if (
+    typeof origin !== "string" ||
+    !origin ||
+    (kind !== "ecdh" && kind !== "wrapper") ||
+    typeof keyId !== "string" ||
+    !keyId ||
+    typeof threadId !== "string"
+  )
+    throw Error();
+  chatBytes(archiveScope, 32);
+  if (kind === "ecdh") chatBytes(keyId, 65);
+  else chatBytes(keyId, 32);
+  if (threadId) chatBytes(threadId, 32);
+  const data = chatBytes(wrapped);
+  if (data.length < 44) throw Error();
+  const aad = payload([
+    "waa-vault-key-v1",
+    origin,
+    archiveScope,
+    kind,
+    keyId,
+    threadId,
+  ]);
+  return subtle.unwrapKey(
+    kind === "wrapper" ? "raw" : "pkcs8",
+    data.subarray(12),
+    masterKey,
+    { name: "AES-GCM", iv: data.subarray(0, 12), additionalData: aad },
+    kind === "wrapper" ? { name: "AES-GCM", length: 256 } : curve,
+    false,
+    kind === "wrapper" ? ["encrypt", "decrypt"] : ["deriveBits"],
+  );
 }
