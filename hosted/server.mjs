@@ -1,4 +1,9 @@
-import { publicFiles, attachManifest, metadata } from "./public-build.mjs";
+import {
+  publicFiles,
+  attachManifest,
+  metadata,
+  digest,
+} from "./public-build.mjs";
 import {
   openSync,
   readSync,
@@ -864,8 +869,11 @@ async function api(action, b, req, res, ip) {
     throw Error("draining");
   return dispatch(action, b, s, ip, res);
 }
+const assets = publicFiles(origin);
+const clientSha256 = digest(assets.get("/waa-session.mjs").body);
 const dispatch = rooms({
   origin,
+  clientSha256,
   phoneConfig: JSON.parse(process.env.WAA_PHONE_BOTS || "[]"),
   writable,
   openConnection: () => {
@@ -905,7 +913,6 @@ if (statusFile)
       console.error("Unable to update local room count");
     }
   });
-const assets = publicFiles(origin);
 let manifestInfo = metadata();
 attachManifest(assets, manifestInfo);
 function refreshManifest() {

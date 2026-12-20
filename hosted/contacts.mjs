@@ -66,6 +66,7 @@ function historyReader(sql) {
 // is a reader, never the process responsible for keeping a transcript alive.
 export function dialogStore({
   origin,
+  clientSha256,
   audit,
   db,
   sql,
@@ -463,6 +464,7 @@ export function dialogStore({
     origin &&
     continuousChats({
       origin,
+      clientSha256,
       audit,
       sql,
       db,
@@ -958,6 +960,7 @@ function introductions({
 // Neither the AI nor the relay gets a key for the original human chat.
 function continuousChats({
   origin,
+  clientSha256,
   audit,
   sql,
   db,
@@ -1358,6 +1361,7 @@ function continuousChats({
         engine: d.engine,
         chats,
         pendingTurns,
+        ...(clientSha256 ? { clientSha256 } : {}),
       };
     }
     if (body.op === "reconnect" || body.op === "reconnect-result")
@@ -1369,6 +1373,7 @@ function continuousChats({
       const response = body.state === "ready" ? next(d) : {};
       const setting = reconnect(d);
       if (setting) response.reconnect = { id: d.id, ...setting };
+      if (clientSha256) response.clientSha256 = clientSha256;
       return response;
     }
     if (body.op === "address" || body.op === "topic") return topic(d, body, ip);

@@ -2856,7 +2856,7 @@ function loginManager(dir, platform, post, resuming) {
   const job = loginJob(dir, platform);
   // Keep the verified bundle in memory. Its original download may be
   // temporary, and toggling off deletes the login copy.
-  const source = readFileSync(fileURLToPath(import.meta.url), "utf8");
+  let source = readFileSync(fileURLToPath(import.meta.url), "utf8");
   let device,
     version = 0,
     applied,
@@ -2865,6 +2865,49 @@ function loginManager(dir, platform, post, resuming) {
     const saved = loginReceipt(job);
     check(saved && saved.app === fingerprintOf(source));
     device = saved.id;
+  }
+  function refreshUpdatedApp(oldSha, newSha, newBytes) {
+    try {
+      const saved = loginReceipt(job);
+      if (!saved || saved.app !== oldSha) return;
+      const appPath = job.app;
+      const tmpApp =
+        dirname(appPath) +
+        "/.waa-resume.upd." +
+        randomBytes(6).toString("hex") +
+        ".mjs";
+      try {
+        writeFileSync(tmpApp, newBytes, {
+          flag: "wx",
+          mode: 0o600,
+          flush: true,
+        });
+        renameSync(tmpApp, appPath);
+      } catch (e) {
+        rmSync(tmpApp, { force: true });
+        throw e;
+      }
+      const nextRecord = { ...saved, app: newSha };
+      const tmpRec =
+        dirname(job.receipt) +
+        "/.waa-receipt.upd." +
+        randomBytes(6).toString("hex") +
+        ".json";
+      try {
+        writeFileSync(tmpRec, JSON.stringify(nextRecord), {
+          flag: "wx",
+          mode: 0o600,
+          flush: true,
+        });
+        renameSync(tmpRec, job.receipt);
+      } catch (e) {
+        rmSync(tmpRec, { force: true });
+        throw e;
+      }
+      source = newBytes.toString("utf8");
+    } catch {
+      // Never break an active login item if receipt sync fails.
+    }
   }
   function removed() {
     try {
@@ -2920,6 +2963,7 @@ function loginManager(dir, platform, post, resuming) {
     sync,
     removed,
     resuming,
+    refreshUpdatedApp,
     changed: (r) =>
       r && (r.id !== device || r.version !== version || r.applied !== applied),
   };
@@ -3202,6 +3246,56 @@ async function companionLoop(
     loading,
     active,
     interval;
+  let currentClientSha = "";
+  try {
+    currentClientSha = fingerprintOf(readFileSync(fileURLToPath(import.meta.url)));
+  } catch {}
+  let lastUpdateCheckMs = Date.now(),
+    lastUpdateFailMs = 0,
+    lastUpdateFailHint = null;
+  async function maybeResidentAutoUpdate(hint) {
+    if (process.env.WAA_NO_AUTO_UPDATE === "1") return false;
+    if (!loadTrustRootJs(origin)) return false;
+    const nowMs = Date.now();
+    const validHint =
+      typeof hint === "string" && /^[0-9a-f]{64}$/.test(hint) ? hint : null;
+    if (validHint && currentClientSha && validHint === currentClientSha) {
+      lastUpdateCheckMs = nowMs;
+      return false;
+    }
+    let needCheck = false;
+    if (validHint && validHint !== currentClientSha) {
+      if (
+        !(
+          lastUpdateFailHint === validHint &&
+          nowMs - lastUpdateFailMs < 300000
+        )
+      )
+        needCheck = true;
+    } else if (nowMs - lastUpdateCheckMs >= 2700000) {
+      needCheck = true;
+    }
+    if (!needCheck) return false;
+    try {
+      const res = await performSelfUpdateJs(origin, root, {
+        manual: false,
+        channel: "hosted",
+        serverHint: validHint,
+        onApplied: (oldSha, newSha, newBytes) => {
+          manager?.refreshUpdatedApp?.(oldSha, newSha, newBytes);
+        },
+      });
+      lastUpdateCheckMs = Date.now();
+      lastUpdateFailHint = null;
+      if (res.currentSha256) currentClientSha = res.currentSha256;
+      return res.updated === true;
+    } catch {
+      lastUpdateCheckMs = Date.now();
+      lastUpdateFailMs = Date.now();
+      lastUpdateFailHint = validHint;
+      return false;
+    }
+  }
   async function status(state) {
     const r = await post({ op: "next", state });
     if (r.removed) {
@@ -3284,6 +3378,9 @@ async function companionLoop(
           } finally {
             clearInterval(interval);
           }
+        } else {
+          const updatedNow = await maybeResidentAutoUpdate(r.clientSha256);
+          if (updatedNow && process.env.WAA_AUTO_UPDATE_EXIT === "1") return;
         }
         failures = 0;
         await delay(active ? 1200 : 6000, undefined, { signal });
@@ -3318,6 +3415,1462 @@ async function companionLoop(
   }
 }
 
+// --- Mode A Fail-Closed Signed Self-Update (Sigstore Fulcio P-384 + Rekor v1 P-256 + DSSE SLSA v1) ---
+import {
+  createPublicKey,
+  verify as cryptoVerify,
+  timingSafeEqual,
+  randomBytes,
+} from "node:crypto";
+import { chmodSync } from "node:fs";
+import { createGunzip } from "node:zlib";
+
+const UPD_OFFICIAL_ORIGIN = "https://weareagents.2-38.com";
+const UPD_REPO = "kandotrun/we-are-agents";
+const UPD_REPO_ID = "1459502498";
+const UPD_OWNER_ID = "79746996";
+const UPD_REF = "refs/heads/main";
+const UPD_WORKFLOW = ".github/workflows/hosted-deploy.yml";
+const UPD_SIGNER_URI =
+  "https://github.com/kandotrun/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main";
+const UPD_ISSUER = "https://token.actions.githubusercontent.com";
+const UPD_FULCIO_INTER_SKI = "dfd3e9cf56241196f9a8d8e92855a2c62e18643f";
+const UPD_FULCIO_INTER_PUB =
+  "04f11552ff2b07f8d3afb836723c866d8a581417d3656ab62901df473f5bc104" +
+  "7d54e4257becb492eecd19887e2713b1efee9b52e8bbef47f49393bf7c2d580c" +
+  "ccb949e077887c5ded1d269ec4b718a52012af5912d0dfd1801273ffd8d60a25e7";
+const UPD_FULCIO_INTER_NB = 1649880375;
+const UPD_FULCIO_INTER_NA = 1948975018;
+const UPD_FULCIO_ROOT_SKI = "58c01e5f9145a566a97acc90a19322d02ac5c5fa";
+const UPD_FULCIO_ROOT_PUB =
+  "04fb5de153e2b6f73d01b04b821a8ed2e4dff3a59e981a9e0681725629b1806b" +
+  "e62fb8ca7074edc79bdcb3f43883997717b15faf5ce6256ec89450f87cf4e728" +
+  "be505dee0560251e9892e6c874f87d861c4ed25eb935102e66d53af5f4bf6083dd";
+const UPD_REKOR_LOG_ID =
+  "c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d";
+const UPD_REKOR_PUB =
+  "04d86d98fb6b5a6dd4d5e41706881231d1af5f005c2b9016e62d21ad92ce0bde" +
+  "a5fac98634cee7c19e10bc52bfe2cb9e468563fff40fdb6362e10b7d0cf7e458b7";
+const UPD_MAX_CLIENT = 1048576;
+const UPD_MAX_BUNDLE = 524288;
+const UPD_MAX_ARCHIVE = 67108864;
+const UPD_SCHEME = "sigstore-fulcio-p384+rekor-v1-p256+dsse-slsa-v1";
+const SPKI_PREFIX_P256 = Buffer.from(
+  "3059301306072a8648ce3d020106082a8648ce3d030107034200",
+  "hex",
+);
+const SPKI_PREFIX_P384 = Buffer.from(
+  "3076301006072a8648ce3d020106052b81040022036200",
+  "hex",
+);
+
+function updCheck(ok, msg = "verification_failed") {
+  if (!ok) throw new Error(msg);
+}
+
+function ecKeyFromRawHex(hex, curve) {
+  const raw = Buffer.from(hex, "hex");
+  const prefix = curve === "P-384" ? SPKI_PREFIX_P384 : SPKI_PREFIX_P256;
+  const expectedLen = curve === "P-384" ? 97 : 65;
+  updCheck(raw.length === expectedLen && raw[0] === 4, "ec pub len");
+  return createPublicKey({
+    key: Buffer.concat([prefix, raw]),
+    format: "der",
+    type: "spki",
+  });
+}
+
+function derReadTlvJs(buf, pos = 0) {
+  updCheck(pos + 2 <= buf.length, "der eof");
+  const start = pos;
+  const tag = buf[pos];
+  const lb = buf[pos + 1];
+  pos += 2;
+  let length;
+  if (lb < 0x80) {
+    length = lb;
+  } else {
+    const n = lb & 0x7f;
+    updCheck(n >= 1 && n <= 4 && pos + n <= buf.length, "der len");
+    length = 0;
+    for (let i = 0; i < n; i++) length = length * 256 + buf[pos + i];
+    updCheck(length >= 0x80 && buf[pos] !== 0, "der canonical");
+    pos += n;
+  }
+  const end = pos + length;
+  updCheck(end <= buf.length, "der trunc");
+  return {
+    tag,
+    raw: buf.subarray(start, end),
+    val: buf.subarray(pos, end),
+    end,
+  };
+}
+
+function derDecodeOidJs(buf) {
+  updCheck(buf.length >= 1, "oid empty");
+  const out = [Math.floor(buf[0] / 40), buf[0] % 40];
+  let val = 0;
+  let inArc = false;
+  for (let i = 1; i < buf.length; i++) {
+    const b = buf[i];
+    if (!inArc && b === 0x80) throw new Error("oid noncanonical");
+    inArc = true;
+    val = val * 128 + (b & 0x7f);
+    if ((b & 0x80) === 0) {
+      out.push(val);
+      val = 0;
+      inArc = false;
+    }
+  }
+  updCheck(!inArc, "oid trunc");
+  return out.join(".");
+}
+
+function derParseTimeJs(tag, val) {
+  const s = val.toString("ascii");
+  let year, mo, dd, hh, mm, ss;
+  if (tag === 0x17) {
+    updCheck(/^\d{12}Z$/.test(s), "utctime");
+    const yy = Number(s.slice(0, 2));
+    year = yy >= 50 ? 1900 + yy : 2000 + yy;
+    mo = Number(s.slice(2, 4));
+    dd = Number(s.slice(4, 6));
+    hh = Number(s.slice(6, 8));
+    mm = Number(s.slice(8, 10));
+    ss = Number(s.slice(10, 12));
+  } else if (tag === 0x18) {
+    updCheck(/^\d{14}Z$/.test(s), "gentime");
+    year = Number(s.slice(0, 4));
+    mo = Number(s.slice(4, 6));
+    dd = Number(s.slice(6, 8));
+    hh = Number(s.slice(8, 10));
+    mm = Number(s.slice(10, 12));
+    ss = Number(s.slice(12, 14));
+  } else {
+    throw new Error("time tag");
+  }
+  updCheck(
+    mo >= 1 && mo <= 12 && dd >= 1 && dd <= 31 && hh <= 23 && mm <= 59 && ss <= 59,
+    "time range",
+  );
+  return Math.floor(Date.UTC(year, mo - 1, dd, hh, mm, ss) / 1000);
+}
+
+function parseX509Js(der) {
+  const top = derReadTlvJs(der, 0);
+  updCheck(top.tag === 0x30 && top.end === der.length, "x509 seq");
+  const tbs = derReadTlvJs(top.val, 0);
+  const alg = derReadTlvJs(top.val, tbs.end);
+  const sig = derReadTlvJs(top.val, alg.end);
+  updCheck(
+    tbs.tag === 0x30 &&
+      alg.tag === 0x30 &&
+      sig.tag === 0x03 &&
+      sig.end === top.val.length &&
+      sig.val.length >= 2 &&
+      sig.val[0] === 0,
+    "x509 top",
+  );
+  const sigOidT = derReadTlvJs(alg.val, 0);
+  updCheck(sigOidT.tag === 0x06, "x509 sig oid");
+  const sigAlgOid = derDecodeOidJs(sigOidT.val);
+
+  const vWrap = derReadTlvJs(tbs.val, 0);
+  updCheck(vWrap.tag === 0xa0, "x509 v3");
+  const vInt = derReadTlvJs(vWrap.val, 0);
+  updCheck(
+    vInt.tag === 0x02 &&
+      vInt.val.length === 1 &&
+      vInt.val[0] === 2 &&
+      vInt.end === vWrap.val.length,
+    "x509 version 3",
+  );
+  const ser = derReadTlvJs(tbs.val, vWrap.end);
+  updCheck(ser.tag === 0x02, "x509 serial");
+  const tbsAlg = derReadTlvJs(tbs.val, ser.end);
+  updCheck(tbsAlg.tag === 0x30 && tbsAlg.raw.equals(alg.raw), "x509 alg match");
+  const iss = derReadTlvJs(tbs.val, tbsAlg.end);
+  updCheck(iss.tag === 0x30, "x509 issuer");
+  const valSeq = derReadTlvJs(tbs.val, iss.end);
+  updCheck(valSeq.tag === 0x30, "x509 validity");
+  const nbT = derReadTlvJs(valSeq.val, 0);
+  const naT = derReadTlvJs(valSeq.val, nbT.end);
+  updCheck(naT.end === valSeq.val.length, "x509 val trail");
+  const notBefore = derParseTimeJs(nbT.tag, nbT.val);
+  const notAfter = derParseTimeJs(naT.tag, naT.val);
+  updCheck(notBefore < notAfter, "x509 val order");
+  const sub = derReadTlvJs(tbs.val, valSeq.end);
+  updCheck(sub.tag === 0x30, "x509 subject");
+  const spki = derReadTlvJs(tbs.val, sub.end);
+  updCheck(spki.tag === 0x30, "x509 spki");
+  const kAlg = derReadTlvJs(spki.val, 0);
+  const kBits = derReadTlvJs(spki.val, kAlg.end);
+  updCheck(
+    kAlg.tag === 0x30 &&
+      kBits.tag === 0x03 &&
+      kBits.end === spki.val.length &&
+      kBits.val.length >= 2 &&
+      kBits.val[0] === 0,
+    "x509 key",
+  );
+  const ko1 = derReadTlvJs(kAlg.val, 0);
+  const ko2 = derReadTlvJs(kAlg.val, ko1.end);
+  updCheck(
+    ko1.tag === 0x06 &&
+      ko2.tag === 0x06 &&
+      ko2.end === kAlg.val.length &&
+      derDecodeOidJs(ko1.val) === "1.2.840.10045.2.1",
+    "x509 ec key",
+  );
+  const curveOid = derDecodeOidJs(ko2.val);
+  const pubCurve =
+    curveOid === "1.2.840.10045.3.1.7"
+      ? "P-256"
+      : curveOid === "1.3.132.0.34"
+        ? "P-384"
+        : null;
+  updCheck(pubCurve !== null, "x509 curve");
+  const pubKey = createPublicKey({
+    key: spki.raw,
+    format: "der",
+    type: "spki",
+  });
+
+  const exts = new Map();
+  let p = spki.end;
+  while (p < tbs.val.length) {
+    const extWrap = derReadTlvJs(tbs.val, p);
+    p = extWrap.end;
+    if (extWrap.tag === 0x81 || extWrap.tag === 0x82) continue;
+    updCheck(extWrap.tag === 0xa3 && p === tbs.val.length, "x509 exts");
+    const extSeq = derReadTlvJs(extWrap.val, 0);
+    updCheck(extSeq.tag === 0x30 && extSeq.end === extWrap.val.length, "x509 exts seq");
+    let ep = 0;
+    while (ep < extSeq.val.length) {
+      const ext = derReadTlvJs(extSeq.val, ep);
+      updCheck(ext.tag === 0x30, "x509 ext");
+      ep = ext.end;
+      const oidT = derReadTlvJs(ext.val, 0);
+      updCheck(oidT.tag === 0x06, "x509 ext oid");
+      const oid = derDecodeOidJs(oidT.val);
+      updCheck(!exts.has(oid), "x509 dup ext");
+      let next = derReadTlvJs(ext.val, oidT.end);
+      if (next.tag === 0x01) next = derReadTlvJs(ext.val, next.end);
+      updCheck(next.tag === 0x04 && next.end === ext.val.length, "x509 ext val");
+      exts.set(oid, next.val);
+    }
+  }
+
+  let kuBits = 0;
+  if (exts.has("2.5.29.15")) {
+    const k = derReadTlvJs(exts.get("2.5.29.15"), 0);
+    updCheck(
+      k.tag === 0x03 &&
+        k.end === exts.get("2.5.29.15").length &&
+        k.val.length >= 2,
+      "ku",
+    );
+    kuBits = k.val[1];
+  }
+  let isCa = false;
+  if (exts.has("2.5.29.19")) {
+    const b = derReadTlvJs(exts.get("2.5.29.19"), 0);
+    updCheck(b.tag === 0x30 && b.end === exts.get("2.5.29.19").length, "bc");
+    if (b.val.length) {
+      const b1 = derReadTlvJs(b.val, 0);
+      if (b1.tag === 0x01) isCa = b1.val.length === 1 && b1.val[0] === 0xff;
+    }
+  }
+  const ekus = [];
+  if (exts.has("2.5.29.37")) {
+    const u = derReadTlvJs(exts.get("2.5.29.37"), 0);
+    updCheck(u.tag === 0x30 && u.end === exts.get("2.5.29.37").length, "eku");
+    let up = 0;
+    while (up < u.val.length) {
+      const o = derReadTlvJs(u.val, up);
+      updCheck(o.tag === 0x06, "eku oid");
+      ekus.push(derDecodeOidJs(o.val));
+      up = o.end;
+    }
+  }
+  let ski = null;
+  if (exts.has("2.5.29.14")) {
+    const s = derReadTlvJs(exts.get("2.5.29.14"), 0);
+    updCheck(s.tag === 0x04 && s.end === exts.get("2.5.29.14").length, "ski");
+    ski = s.val.toString("hex");
+  }
+  let aki = null;
+  if (exts.has("2.5.29.35")) {
+    const a = derReadTlvJs(exts.get("2.5.29.35"), 0);
+    updCheck(a.tag === 0x30 && a.end === exts.get("2.5.29.35").length, "aki");
+    let ap = 0;
+    while (ap < a.val.length) {
+      const f = derReadTlvJs(a.val, ap);
+      if (f.tag === 0x80) aki = f.val.toString("hex");
+      ap = f.end;
+    }
+  }
+  const sanUris = [];
+  if (exts.has("2.5.29.17")) {
+    const g = derReadTlvJs(exts.get("2.5.29.17"), 0);
+    updCheck(g.tag === 0x30 && g.end === exts.get("2.5.29.17").length, "san");
+    let gp = 0;
+    while (gp < g.val.length) {
+      const n = derReadTlvJs(g.val, gp);
+      if (n.tag === 0x86) sanUris.push(n.val.toString("utf8"));
+      gp = n.end;
+    }
+  }
+  return {
+    der,
+    tbsRaw: tbs.raw,
+    sigAlgOid,
+    sigDer: sig.val.subarray(1),
+    notBefore,
+    notAfter,
+    pubCurve,
+    pubKey,
+    kuBits,
+    isCa,
+    ekus,
+    ski,
+    aki,
+    sanUris,
+    exts,
+  };
+}
+
+function derUtf8ExtJs(exts, oid) {
+  updCheck(exts.has(oid), "missing fulcio ext " + oid);
+  const raw = exts.get(oid);
+  const t = derReadTlvJs(raw, 0);
+  updCheck(t.tag === 0x0c && t.end === raw.length, "fulcio ext utf8 " + oid);
+  return t.val.toString("utf8");
+}
+
+function loadTrustRootJs(targetOrigin) {
+  if (targetOrigin === UPD_OFFICIAL_ORIGIN) {
+    return {
+      official: true,
+      repository: UPD_REPO,
+      repoId: UPD_REPO_ID,
+      ownerId: UPD_OWNER_ID,
+      ref: UPD_REF,
+      workflow: UPD_WORKFLOW,
+      signerUri: UPD_SIGNER_URI,
+      issuer: UPD_ISSUER,
+      fulcioInterSki: UPD_FULCIO_INTER_SKI,
+      fulcioInterPub: UPD_FULCIO_INTER_PUB,
+      fulcioInterCurve: "P-384",
+      fulcioInterNotBefore: UPD_FULCIO_INTER_NB,
+      fulcioInterNotAfter: UPD_FULCIO_INTER_NA,
+      fulcioRootSki: UPD_FULCIO_ROOT_SKI,
+      fulcioRootPub: UPD_FULCIO_ROOT_PUB,
+      fulcioRootCurve: "P-384",
+      rekorLogId: UPD_REKOR_LOG_ID,
+      rekorPub: UPD_REKOR_PUB,
+      releasesUrl:
+        "https://api.github.com/repos/" + UPD_REPO + "/releases?per_page=10",
+      attestationsBaseUrl:
+        "https://api.github.com/repos/" + UPD_REPO + "/attestations/sha256:",
+    };
+  }
+  // Strictly loopback test hook only. Ignored for official and all self-hosted HTTPS origins.
+  if (targetOrigin === "http://localhost:18476" && process.env.WAA_TEST_TRUST_ROOT) {
+    const raw = readFileSync(process.env.WAA_TEST_TRUST_ROOT);
+    updCheck(raw.length <= 65536, "test trust root size");
+    const cfg = JSON.parse(raw.toString("utf8"));
+    updCheck(cfg && typeof cfg === "object", "test trust root");
+    return { ...cfg, official: false };
+  }
+  return null;
+}
+
+async function fetchBoundedBytesJs(url, maxBytes, timeoutMs = 20000, accept = "application/octet-stream") {
+  const u = new URL(url);
+  updCheck(
+    u.protocol === "https:" ||
+      (u.protocol === "http:" && u.host === "localhost:18476"),
+    "update url scheme",
+  );
+  const res = await fetch(url, {
+    method: "GET",
+    redirect: "error",
+    headers: { "User-Agent": userAgent, Accept: accept },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  updCheck(res.status === 200, "http_" + res.status);
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    total += chunk.length;
+    updCheck(total <= maxBytes, "response exceeds limit");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function pemToDerJs(pemBuf) {
+  const lines = pemBuf
+    .toString("ascii")
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  updCheck(
+    lines.length >= 3 &&
+      lines[0] === "-----BEGIN CERTIFICATE-----" &&
+      lines.at(-1) === "-----END CERTIFICATE-----",
+    "pem markers",
+  );
+  return Buffer.from(lines.slice(1, -1).join(""), "base64");
+}
+
+function verifyCertSigJs(child, issuerKey, issuerCurve) {
+  const expectedOid =
+    issuerCurve === "P-384" ? "1.2.840.10045.4.3.3" : "1.2.840.10045.4.3.2";
+  const alg = issuerCurve === "P-384" ? "sha384" : "sha256";
+  updCheck(child.sigAlgOid === expectedOid, "cert sig alg");
+  updCheck(cryptoVerify(alg, child.tbsRaw, issuerKey, child.sigDer), "cert sig invalid");
+}
+
+function verifyMerkleInclusionJs(leafBytes, logIndex, treeSize, hashesB64, rootB64) {
+  updCheck(
+    Number.isSafeInteger(logIndex) &&
+      Number.isSafeInteger(treeSize) &&
+      logIndex >= 0 &&
+      logIndex < treeSize &&
+      Array.isArray(hashesB64) &&
+      hashesB64.length <= 64,
+    "merkle params",
+  );
+  let r = createHash("sha256")
+    .update(Buffer.from([0x00]))
+    .update(leafBytes)
+    .digest();
+  let fn = logIndex;
+  let sn = treeSize - 1;
+  for (const hB64 of hashesB64) {
+    updCheck(sn !== 0, "merkle extra hashes");
+    const h = Buffer.from(hB64, "base64");
+    updCheck(h.length === 32, "merkle hash len");
+    if ((fn & 1) !== 0 || fn === sn) {
+      r = createHash("sha256")
+        .update(Buffer.from([0x01]))
+        .update(h)
+        .update(r)
+        .digest();
+      while (fn !== 0 && (fn & 1) === 0) {
+        fn = Math.floor(fn / 2);
+        sn = Math.floor(sn / 2);
+      }
+    } else {
+      r = createHash("sha256")
+        .update(Buffer.from([0x01]))
+        .update(r)
+        .update(h)
+        .digest();
+    }
+    fn = Math.floor(fn / 2);
+    sn = Math.floor(sn / 2);
+  }
+  const root = Buffer.from(rootB64, "base64");
+  updCheck(
+    sn === 0 && root.length === 32 && timingSafeEqual(r, root),
+    "merkle root mismatch",
+  );
+}
+
+function verifySigstoreBundleJs(bundle, trust, expectedSubjectName = "waa-hosted.tar.gz") {
+  updCheck(bundle && typeof bundle === "object", "bundle dict");
+  updCheck(
+    [
+      "application/vnd.dev.sigstore.bundle.v0.3+json",
+      "application/vnd.dev.sigstore.bundle+json;version=0.2",
+      "application/vnd.dev.sigstore.bundle+json;version=0.3",
+    ].includes(bundle.mediaType),
+    "bundle mediaType",
+  );
+  const vm = bundle.verificationMaterial;
+  const dsse = bundle.dsseEnvelope;
+  updCheck(vm && typeof vm === "object" && dsse && typeof dsse === "object", "bundle sections");
+
+  let certsDer = [];
+  if (typeof vm.certificate?.rawBytes === "string") {
+    certsDer = [Buffer.from(vm.certificate.rawBytes, "base64")];
+  } else if (Array.isArray(vm.x509CertificateChain?.certificates)) {
+    const chain = vm.x509CertificateChain.certificates;
+    updCheck(chain.length >= 1 && chain.length <= 4, "cert chain len");
+    certsDer = chain.map((c) => Buffer.from(c.rawBytes, "base64"));
+  } else {
+    throw new Error("missing cert");
+  }
+
+  const leaf = parseX509Js(certsDer[0]);
+  updCheck(!leaf.isCa, "leaf is ca");
+  updCheck((leaf.kuBits & 0x80) !== 0, "leaf keyUsage");
+  updCheck(leaf.ekus.includes("1.3.6.1.5.5.7.3.3"), "leaf codeSigning eku");
+  updCheck(leaf.pubCurve === "P-256", "leaf curve p256");
+
+  const interCurve = trust.fulcioInterCurve || "P-384";
+  const interKey = ecKeyFromRawHex(trust.fulcioInterPub, interCurve);
+  let caNb = Number(trust.fulcioInterNotBefore);
+  let caNa = Number(trust.fulcioInterNotAfter);
+  if (leaf.aki === trust.fulcioInterSki) {
+    verifyCertSigJs(leaf, interKey, interCurve);
+  } else if (certsDer.length >= 2 && trust.fulcioRootPub) {
+    const inter = parseX509Js(certsDer[1]);
+    const rootCurve = trust.fulcioRootCurve || "P-384";
+    const rootKey = ecKeyFromRawHex(trust.fulcioRootPub, rootCurve);
+    updCheck(inter.isCa && (inter.kuBits & 0x04) !== 0, "inter ca flags");
+    updCheck(inter.aki === trust.fulcioRootSki, "inter aki");
+    verifyCertSigJs(inter, rootKey, rootCurve);
+    updCheck(leaf.aki === inter.ski, "leaf aki");
+    verifyCertSigJs(leaf, inter.pubKey, inter.pubCurve);
+    caNb = Math.max(caNb, inter.notBefore);
+    caNa = Math.min(caNa, inter.notAfter);
+  } else {
+    throw new Error("untrusted issuer");
+  }
+
+  const exts = leaf.exts;
+  const repo = trust.repository;
+  const signerUri = trust.signerUri;
+  updCheck(leaf.sanUris.length === 1 && leaf.sanUris[0] === signerUri, "san uri mismatch");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.8") === trust.issuer, "oidc issuer");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.9") === signerUri, "signer uri");
+  const commit = derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.10");
+  updCheck(/^[0-9a-f]{40}$/.test(commit), "signer digest");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.11") === "github-hosted", "runner env");
+  updCheck(
+    derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.12") === "https://github.com/" + repo,
+    "source repo uri",
+  );
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.13") === commit, "source digest");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.14") === trust.ref, "source ref");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.15") === trust.repoId, "repo id");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.17") === trust.ownerId, "owner id");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.18") === signerUri, "config uri");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.19") === commit, "config digest");
+  updCheck(derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.20") === "push", "trigger");
+  const invocationUri = derUtf8ExtJs(exts, "1.3.6.1.4.1.57264.1.21");
+  const invRe = new RegExp(
+    "^https://github\\.com/" +
+      repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+      "/actions/runs/([1-9][0-9]{0,19})/attempts/([1-9][0-9]{0,19})$",
+  );
+  const invM = invRe.exec(invocationUri);
+  updCheck(!!invM, "invocation uri");
+  const [, runId, attemptId] = invM;
+
+  updCheck(
+    dsse.payloadType === "application/vnd.in-toto+json" &&
+      typeof dsse.payload === "string" &&
+      Array.isArray(dsse.signatures) &&
+      dsse.signatures.length === 1 &&
+      typeof dsse.signatures[0]?.sig === "string",
+    "dsse envelope",
+  );
+  const payloadBytes = Buffer.from(dsse.payload, "base64");
+  const dsseSigB64 = dsse.signatures[0].sig;
+  const dsseSigDer = Buffer.from(dsseSigB64, "base64");
+  const ptBuf = Buffer.from(dsse.payloadType, "utf8");
+  const pae = Buffer.concat([
+    Buffer.from("DSSEv1 " + ptBuf.length + " ", "ascii"),
+    ptBuf,
+    Buffer.from(" " + payloadBytes.length + " ", "ascii"),
+    payloadBytes,
+  ]);
+  updCheck(cryptoVerify("sha256", pae, leaf.pubKey, dsseSigDer), "dsse sig invalid");
+
+  updCheck(Array.isArray(vm.tlogEntries) && vm.tlogEntries.length >= 1, "missing tlog");
+  const rekorLogId = Buffer.from(trust.rekorLogId, "hex");
+  const rekorLogB64 = rekorLogId.toString("base64");
+  const rekorKey = ecKeyFromRawHex(trust.rekorPub, "P-256");
+  const tlog = vm.tlogEntries.find((e) => e?.logId?.keyId === rekorLogB64);
+  updCheck(!!tlog, "untrusted rekor logId");
+
+  const integratedTime = Number(tlog.integratedTime);
+  const logIndexGlobal = Number(tlog.logIndex);
+  updCheck(
+    Number.isSafeInteger(integratedTime) && Number.isSafeInteger(logIndexGlobal),
+    "tlog ints",
+  );
+  updCheck(
+    leaf.notBefore <= integratedTime && integratedTime <= leaf.notAfter,
+    "cert expired at tlog time",
+  );
+  updCheck(caNb <= integratedTime && integratedTime <= caNa, "ca expired at tlog time");
+
+  updCheck(typeof tlog.canonicalizedBody === "string", "tlog body");
+  const bodyBytes = Buffer.from(tlog.canonicalizedBody, "base64");
+  const bodyObj = JSON.parse(bodyBytes.toString("utf8"));
+  updCheck(bodyObj.kind === "dsse" && bodyObj.apiVersion === "0.0.1", "tlog dsse kind");
+  const spec = bodyObj.spec;
+  updCheck(
+    spec?.payloadHash?.algorithm === "sha256" &&
+      spec?.payloadHash?.value === createHash("sha256").update(payloadBytes).digest("hex"),
+    "tlog payloadHash mismatch",
+  );
+  updCheck(
+    Array.isArray(spec.signatures) &&
+      spec.signatures.length === 1 &&
+      spec.signatures[0].signature === dsseSigB64,
+    "tlog sig mismatch",
+  );
+  const verifierDer = pemToDerJs(Buffer.from(spec.signatures[0].verifier || "", "base64"));
+  updCheck(verifierDer.equals(leaf.der), "tlog verifier cert mismatch");
+
+  updCheck(typeof tlog.inclusionPromise?.signedEntryTimestamp === "string", "missing SET");
+  const setPayload = Buffer.from(
+    JSON.stringify({
+      body: tlog.canonicalizedBody,
+      integratedTime,
+      logID: trust.rekorLogId,
+      logIndex: logIndexGlobal,
+    }),
+    "utf8",
+  );
+  const setSig = Buffer.from(tlog.inclusionPromise.signedEntryTimestamp, "base64");
+  updCheck(cryptoVerify("sha256", setPayload, rekorKey, setSig), "rekor SET invalid");
+
+  const iproof = tlog.inclusionProof;
+  updCheck(iproof && typeof iproof === "object", "missing inclusionProof");
+  const proofIdx = Number(iproof.logIndex);
+  const treeSize = Number(iproof.treeSize);
+  updCheck(typeof iproof.rootHash === "string", "missing rootHash");
+  verifyMerkleInclusionJs(bodyBytes, proofIdx, treeSize, iproof.hashes, iproof.rootHash);
+  const envText = iproof.checkpoint?.envelope;
+  updCheck(typeof envText === "string" && envText.includes("\n\n"), "checkpoint format");
+  const sepIdx = envText.indexOf("\n\n");
+  const noteBody = envText.slice(0, sepIdx);
+  const sigBlock = envText.slice(sepIdx + 2);
+  const noteLines = noteBody.split("\n");
+  updCheck(
+    noteLines.length >= 3 &&
+      Number(noteLines[1]) === treeSize &&
+      noteLines[2] === iproof.rootHash,
+    "checkpoint body mismatch",
+  );
+  let ckptVerified = false;
+  for (const line of sigBlock.split(/\r?\n/)) {
+    if (line.startsWith("\u2014 ")) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length >= 3) {
+        const rawSig = Buffer.from(parts.at(-1), "base64");
+        if (
+          rawSig.length > 4 &&
+          rawSig.subarray(0, 4).equals(rekorLogId.subarray(0, 4)) &&
+          cryptoVerify("sha256", Buffer.from(noteBody + "\n", "utf8"), rekorKey, rawSig.subarray(4))
+        ) {
+          ckptVerified = true;
+          break;
+        }
+      }
+    }
+  }
+  updCheck(ckptVerified, "rekor checkpoint sig invalid");
+
+  const stmt = JSON.parse(payloadBytes.toString("utf8"));
+  updCheck(stmt._type === "https://in-toto.io/Statement/v1", "stmt type");
+  updCheck(stmt.predicateType === "https://slsa.dev/provenance/v1", "predicate type");
+  updCheck(Array.isArray(stmt.subject) && stmt.subject.length === 1, "subject count");
+  const subj = stmt.subject[0];
+  updCheck(subj?.name === expectedSubjectName, "subject name");
+  const subjSha = subj?.digest?.sha256;
+  updCheck(typeof subjSha === "string" && /^[0-9a-f]{64}$/.test(subjSha), "subject sha");
+  const bdef = stmt.predicate?.buildDefinition;
+  const extWf = bdef?.externalParameters?.workflow;
+  const intGh = bdef?.internalParameters?.github;
+  const rdet = stmt.predicate?.runDetails;
+  updCheck(
+    extWf?.repository === "https://github.com/" + repo &&
+      extWf?.path === trust.workflow &&
+      extWf?.ref === trust.ref,
+    "slsa workflow",
+  );
+  updCheck(
+    intGh?.event_name === "push" &&
+      String(intGh?.repository_id) === trust.repoId &&
+      String(intGh?.repository_owner_id) === trust.ownerId &&
+      intGh?.runner_environment === "github-hosted",
+    "slsa github params",
+  );
+  updCheck(rdet?.builder?.id === signerUri, "slsa builder");
+  updCheck(rdet?.metadata?.invocationId === invocationUri, "slsa invocation");
+  const expectedDepUri = "git+https://github.com/" + repo + "@" + trust.ref;
+  updCheck(
+    Array.isArray(bdef?.resolvedDependencies) &&
+      bdef.resolvedDependencies.some(
+        (d) => d?.uri === expectedDepUri && d?.digest?.gitCommit === commit,
+      ),
+    "slsa resolved dep",
+  );
+  return {
+    archiveSha256: subjSha,
+    commit,
+    run: runId,
+    attempt: attemptId,
+    integratedTime,
+  };
+}
+
+function parseStrictSemverJs(tag) {
+  updCheck(
+    typeof tag === "string" &&
+      /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(tag),
+    "invalid semver tag",
+  );
+  const nums = tag
+    .slice(1)
+    .split(".")
+    .map((x) => BigInt(x));
+  updCheck(nums.every((n) => n < 1n << 64n), "semver range");
+  return nums;
+}
+
+function compareSemverJs(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function validateSessionManifestJs(manifest, targetOrigin, repository, currentVersion = null) {
+  const expected = [
+    "asset",
+    "origin",
+    "repository",
+    "schema",
+    "sha256",
+    "size",
+    "source_commit",
+    "tag",
+    "version",
+  ].join(",");
+  updCheck(
+    manifest &&
+      typeof manifest === "object" &&
+      !Array.isArray(manifest) &&
+      Object.keys(manifest).sort().join(",") === expected,
+    "manifest keys",
+  );
+  updCheck(manifest.schema === 1, "manifest schema");
+  updCheck(manifest.repository === repository, "manifest repo");
+  updCheck(manifest.origin === targetOrigin, "manifest origin");
+  updCheck(manifest.asset === "waa-session.mjs", "manifest asset");
+  const ver = parseStrictSemverJs(manifest.tag);
+  updCheck(manifest.version === manifest.tag.slice(1), "manifest version");
+  updCheck(/^[0-9a-f]{40}$/.test(manifest.source_commit), "manifest commit");
+  updCheck(
+    Number.isSafeInteger(manifest.size) &&
+      manifest.size > 0 &&
+      manifest.size <= UPD_MAX_CLIENT,
+    "manifest size",
+  );
+  updCheck(/^[0-9a-f]{64}$/.test(manifest.sha256), "manifest sha256");
+  if (currentVersion) {
+    const cur = parseStrictSemverJs("v" + currentVersion);
+    updCheck(compareSemverJs(ver, cur) >= 0, "manifest downgrade rejected");
+  }
+  return ver;
+}
+
+function parseTarSizeJs(field) {
+  if ((field[0] & 0x80) !== 0) {
+    let val = 0;
+    for (let i = 1; i < field.length; i++) val = val * 256 + field[i];
+    return val;
+  }
+  const s = field.toString("ascii").replace(/\0.*$/, "").trim();
+  return s ? parseInt(s, 8) : 0;
+}
+
+async function buildClientFromVerifiedArchiveJs(targetOrigin, expectedArchiveSha256) {
+  const url = targetOrigin + "/_deploy/artifact";
+  const u = new URL(url);
+  updCheck(
+    u.protocol === "https:" ||
+      (u.protocol === "http:" && u.host === "localhost:18476"),
+    "artifact url",
+  );
+  const res = await fetch(url, {
+    method: "GET",
+    redirect: "error",
+    headers: { "User-Agent": userAgent, Accept: "application/octet-stream" },
+    signal: AbortSignal.timeout(60000),
+  });
+  updCheck(res.status === 200, "artifact http_" + res.status);
+
+  const hash = createHash("sha256");
+  let compressedBytes = 0;
+  let clientBytes = null;
+  let channelBytes = null;
+  let tarBuf = Buffer.alloc(0);
+  let state = "header";
+  let currentFile = null;
+  let remainingFile = 0;
+  let remainingPad = 0;
+  let collected = [];
+  let entryCount = 0;
+
+  function consumeDecompressed(chunk) {
+    tarBuf = tarBuf.length ? Buffer.concat([tarBuf, chunk]) : chunk;
+    while (true) {
+      if (state === "done") {
+        tarBuf = Buffer.alloc(0);
+        return;
+      }
+      if (state === "header") {
+        if (tarBuf.length < 512) return;
+        const hdr = tarBuf.subarray(0, 512);
+        tarBuf = tarBuf.subarray(512);
+        let allZero = true;
+        for (let i = 0; i < 512; i++) {
+          if (hdr[i] !== 0) {
+            allZero = false;
+            break;
+          }
+        }
+        if (allZero) {
+          state = "done";
+          continue;
+        }
+        entryCount++;
+        updCheck(entryCount <= 12000, "tar entry limit");
+        const rawName = hdr.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+        const prefix = hdr.subarray(345, 500).toString("utf8").replace(/\0.*$/, "");
+        const fullName = prefix ? prefix + "/" + rawName : rawName;
+        const norm = fullName.startsWith("./") ? fullName.slice(2) : fullName;
+        const typeflag = hdr[156];
+        const size = parseTarSizeJs(hdr.subarray(124, 136));
+        updCheck(Number.isSafeInteger(size) && size >= 0, "tar size");
+        remainingFile = size;
+        remainingPad = (512 - (size % 512)) % 512;
+        if (norm === "client.mjs" || norm === "channel.js") {
+          updCheck(
+            (typeflag === 0 || typeflag === 48) &&
+              size > 0 &&
+              size <= UPD_MAX_CLIENT,
+            "tar member invalid",
+          );
+          if (norm === "client.mjs") updCheck(clientBytes === null, "dup client.mjs");
+          else updCheck(channelBytes === null, "dup channel.js");
+          currentFile = norm;
+          collected = [];
+        } else {
+          currentFile = null;
+          collected = [];
+        }
+        state = remainingFile > 0 ? "data" : remainingPad > 0 ? "pad" : "header";
+      } else if (state === "data") {
+        if (!tarBuf.length) return;
+        const take = Math.min(remainingFile, tarBuf.length);
+        if (currentFile) collected.push(Buffer.from(tarBuf.subarray(0, take)));
+        tarBuf = tarBuf.subarray(take);
+        remainingFile -= take;
+        if (remainingFile === 0) {
+          if (currentFile === "client.mjs") clientBytes = Buffer.concat(collected);
+          else if (currentFile === "channel.js") channelBytes = Buffer.concat(collected);
+          currentFile = null;
+          collected = [];
+          state = remainingPad > 0 ? "pad" : "header";
+        }
+      } else if (state === "pad") {
+        if (!tarBuf.length) return;
+        const take = Math.min(remainingPad, tarBuf.length);
+        tarBuf = tarBuf.subarray(take);
+        remainingPad -= take;
+        if (remainingPad === 0) state = "header";
+      }
+    }
+  }
+
+  const gunzip = createGunzip();
+  let gunzipError = null;
+  const gunzipDone = new Promise((resolve, reject) => {
+    gunzip.on("data", (chunk) => {
+      try {
+        consumeDecompressed(chunk);
+      } catch (e) {
+        gunzipError = e;
+        gunzip.destroy(e);
+      }
+    });
+    gunzip.on("end", resolve);
+    gunzip.on("error", reject);
+  });
+
+  for await (const chunk of res.body) {
+    compressedBytes += chunk.length;
+    updCheck(compressedBytes <= UPD_MAX_ARCHIVE, "archive size limit");
+    hash.update(chunk);
+    if (!gunzipError) {
+      if (!gunzip.write(chunk)) await once(gunzip, "drain");
+    }
+  }
+  gunzip.end();
+  await gunzipDone;
+  if (gunzipError) throw gunzipError;
+
+  const actualArchiveSha = hash.digest("hex");
+  updCheck(
+    timingSafeEqual(
+      Buffer.from(actualArchiveSha, "hex"),
+      Buffer.from(expectedArchiveSha256, "hex"),
+    ),
+    "archive sha256 mismatch",
+  );
+  updCheck(clientBytes && channelBytes, "missing client sources");
+  const depB64 = channelBytes.toString("base64");
+  const depMarker = '"./' + 'channel.js"';
+  const originMarker = "const origin = " + "process.env." + "WAA_ORIGIN;";
+  const envMarker = "process.env." + "WAA_ORIGIN";
+  const built = clientBytes
+    .toString("utf8")
+    .replace(depMarker, JSON.stringify("data:text/javascript;base64," + depB64))
+    .replace(originMarker, "const origin = " + JSON.stringify(targetOrigin) + ";");
+  updCheck(
+    !built.includes(depMarker) && !built.includes(envMarker),
+    "client transform incomplete",
+  );
+  return Buffer.from(built, "utf8");
+}
+
+function validateAndAtomicReplaceJs(scriptPath, candidateBytes, targetOrigin) {
+  updCheck(
+    candidateBytes.length > 0 && candidateBytes.length <= UPD_MAX_CLIENT,
+    "candidate size",
+  );
+  const text = candidateBytes.toString("utf8");
+  updCheck(text.startsWith("1 // 1; _WAA_JS = r" + '""' + '"\n'), "candidate header");
+  updCheck(
+    text.includes("const origin = " + JSON.stringify(targetOrigin) + ";"),
+    "candidate origin",
+  );
+  updCheck(text.includes('from "data:text/javascript;base64,'), "candidate dep");
+  updCheck(text.includes("def _waa_py_main():"), "candidate py main");
+  updCheck(text.trimEnd().endsWith("# *" + "/"), "candidate footer");
+
+  const st = lstatSync(scriptPath);
+  updCheck(st.isFile(), "script not regular file");
+  const mode = (st.mode & 0o777) || 0o600;
+  const tmpPath =
+    dirname(scriptPath) +
+    "/.waa-session.upd." +
+    randomBytes(6).toString("hex") +
+    ".mjs";
+  try {
+    writeFileSync(tmpPath, candidateBytes, {
+      flag: "wx",
+      mode,
+      flush: true,
+    });
+    // Non-executing ESM syntax check using this exact Node binary.
+    execFileSync(process.execPath, ["--check", tmpPath], {
+      stdio: "ignore",
+      timeout: 10000,
+    });
+    chmodSync(tmpPath, mode);
+    renameSync(tmpPath, scriptPath);
+  } catch (e) {
+    rmSync(tmpPath, { force: true });
+    throw e;
+  }
+}
+
+function loadUpdateStateJs(rootDir) {
+  const path = rootDir + "/update-state.json";
+  try {
+    const parsed = JSON.parse(secretFile(path));
+    if (parsed && typeof parsed === "object") return parsed;
+  } catch {}
+  return {};
+}
+
+function saveUpdateStateJs(rootDir, obj) {
+  const path = rootDir + "/update-state.json";
+  const tmp = path + ".tmp." + randomBytes(6).toString("hex");
+  try {
+    writeFileSync(tmp, JSON.stringify(obj), {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+function checkNotDowngradeJs(updState, verified) {
+  const newRun = BigInt(verified.run);
+  const newAtt = BigInt(verified.attempt);
+  const newIt = Number(verified.integratedTime);
+  if (
+    Number.isSafeInteger(updState.lastAppliedRun) &&
+    Number.isSafeInteger(updState.lastAppliedAttempt)
+  ) {
+    const prevRun = BigInt(updState.lastAppliedRun);
+    const prevAtt = BigInt(updState.lastAppliedAttempt);
+    updCheck(
+      newRun > prevRun || (newRun === prevRun && newAtt >= prevAtt),
+      "downgrade run rejected",
+    );
+  }
+  if (Number.isSafeInteger(updState.lastAppliedIntegratedTime)) {
+    updCheck(newIt >= updState.lastAppliedIntegratedTime, "downgrade time rejected");
+  }
+}
+
+async function performSelfUpdateJs(
+  targetOrigin,
+  stateRoot,
+  { manual = false, channel = "hosted", serverHint = null, onApplied = null } = {},
+) {
+  const scriptPath = realpathSync(fileURLToPath(import.meta.url));
+  const currentBytes = readFileSync(scriptPath);
+  updCheck(
+    currentBytes.length > 0 && currentBytes.length <= UPD_MAX_CLIENT,
+    "local script size",
+  );
+  const currentSha = fingerprintOf(currentBytes);
+  const trust = loadTrustRootJs(targetOrigin);
+  if (!trust) {
+    return {
+      status: "skipped_unverified_origin",
+      channel,
+      origin: targetOrigin,
+      scriptPath,
+      currentSha256: currentSha,
+      updated: false,
+      verified: false,
+    };
+  }
+  const rootDir = privateDir(stateRoot);
+  let updLock = null;
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    updLock = new DatabaseSync(rootDir + "/update.lock.sqlite");
+    updLock.exec("pragma busy_timeout=10000; begin exclusive");
+  } catch {
+    updLock?.close();
+    updLock = null;
+  }
+  try {
+    return await _performSelfUpdateJsLocked(
+      targetOrigin,
+      rootDir,
+      trust,
+      scriptPath,
+      { manual, channel, serverHint, onApplied },
+    );
+  } finally {
+    try {
+      updLock?.exec("rollback");
+    } catch {}
+    try {
+      updLock?.close();
+    } catch {}
+  }
+}
+
+async function _performSelfUpdateJsLocked(
+  targetOrigin,
+  rootDir,
+  trust,
+  scriptPath,
+  { manual = false, channel = "hosted", serverHint = null, onApplied = null } = {},
+) {
+  const currentBytes = readFileSync(scriptPath);
+  updCheck(
+    currentBytes.length > 0 && currentBytes.length <= UPD_MAX_CLIENT,
+    "local script size",
+  );
+  const currentSha = fingerprintOf(currentBytes);
+  const updState = loadUpdateStateJs(rootDir);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (channel === "stable") {
+    let raw;
+    try {
+      raw = await fetchBoundedBytesJs(
+        trust.releasesUrl,
+        UPD_MAX_CLIENT,
+        15000,
+        "application/json",
+      );
+    } catch (e) {
+      if (e.message === "http_404") {
+        return {
+          status: "no_stable_release",
+          channel: "stable",
+          origin: targetOrigin,
+          scriptPath,
+          currentSha256: currentSha,
+          updated: false,
+          verified: false,
+        };
+      }
+      throw e;
+    }
+    const releases = JSON.parse(raw.toString("utf8"));
+    updCheck(Array.isArray(releases), "releases list");
+    const cands = [];
+    for (const rel of releases) {
+      if (!rel || typeof rel !== "object" || rel.draft || rel.prerelease) continue;
+      try {
+        cands.push([parseStrictSemverJs(rel.tag_name), rel]);
+      } catch {}
+    }
+    if (!cands.length) {
+      return {
+        status: "no_stable_release",
+        channel: "stable",
+        origin: targetOrigin,
+        scriptPath,
+        currentSha256: currentSha,
+        updated: false,
+        verified: false,
+      };
+    }
+    cands.sort((a, b) => compareSemverJs(b[0], a[0]));
+    const latest = cands[0][1];
+    const assetMap = new Map(
+      (latest.assets || []).map((a) => [a?.name, a?.browser_download_url]),
+    );
+    const manifestUrl = assetMap.get("session-manifest.json");
+    const clientUrl = assetMap.get("waa-session.mjs");
+    updCheck(
+      typeof manifestUrl === "string" && typeof clientUrl === "string",
+      "missing stable assets",
+    );
+    const manifestBytes = await fetchBoundedBytesJs(
+      manifestUrl,
+      65536,
+      15000,
+      "application/json",
+    );
+    const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    validateSessionManifestJs(
+      manifest,
+      targetOrigin,
+      trust.repository,
+      updState.lastAppliedStableVersion || null,
+    );
+    const manifestSha = fingerprintOf(manifestBytes);
+    const mAtt = JSON.parse(
+      (
+        await fetchBoundedBytesJs(
+          trust.attestationsBaseUrl + manifestSha,
+          UPD_MAX_BUNDLE,
+          15000,
+          "application/json",
+        )
+      ).toString("utf8"),
+    );
+    const cAtt = JSON.parse(
+      (
+        await fetchBoundedBytesJs(
+          trust.attestationsBaseUrl + manifest.sha256,
+          UPD_MAX_BUNDLE,
+          15000,
+          "application/json",
+        )
+      ).toString("utf8"),
+    );
+    updCheck(
+      Array.isArray(mAtt?.attestations) &&
+        mAtt.attestations.length >= 1 &&
+        Array.isArray(cAtt?.attestations) &&
+        cAtt.attestations.length >= 1,
+      "missing stable attestation",
+    );
+    const mVer = verifySigstoreBundleJs(
+      mAtt.attestations[0].bundle,
+      trust,
+      "session-manifest.json",
+    );
+    const cVer = verifySigstoreBundleJs(
+      cAtt.attestations[0].bundle,
+      trust,
+      "waa-session.mjs",
+    );
+    updCheck(mVer.archiveSha256 === manifestSha, "manifest att sha");
+    updCheck(cVer.archiveSha256 === manifest.sha256, "client att sha");
+    updCheck(
+      mVer.commit === manifest.source_commit &&
+        cVer.commit === manifest.source_commit,
+      "att commit",
+    );
+    if (currentSha === manifest.sha256) {
+      saveUpdateStateJs(rootDir, {
+        ...updState,
+        lastAppliedStableVersion: manifest.version,
+        currentSha256: currentSha,
+        lastUpdateCheckAt: nowSec,
+      });
+      return {
+        status: "up_to_date",
+        channel: "stable",
+        origin: targetOrigin,
+        scriptPath,
+        currentSha256: currentSha,
+        latestSha256: currentSha,
+        version: manifest.version,
+        tag: manifest.tag,
+        commit: manifest.source_commit,
+        updated: false,
+        verified: true,
+        signatureScheme: UPD_SCHEME,
+      };
+    }
+    const candidate = await fetchBoundedBytesJs(clientUrl, UPD_MAX_CLIENT, 30000);
+    updCheck(
+      candidate.length === manifest.size &&
+        fingerprintOf(candidate) === manifest.sha256,
+      "stable client hash mismatch",
+    );
+    validateAndAtomicReplaceJs(scriptPath, candidate, targetOrigin);
+    onApplied?.(currentSha, manifest.sha256, candidate);
+    saveUpdateStateJs(rootDir, {
+      ...updState,
+      lastAppliedStableVersion: manifest.version,
+      previousSha256: currentSha,
+      currentSha256: manifest.sha256,
+      lastUpdateCheckAt: nowSec,
+    });
+    return {
+      status: "updated",
+      channel: "stable",
+      origin: targetOrigin,
+      scriptPath,
+      previousSha256: currentSha,
+      currentSha256: manifest.sha256,
+      latestSha256: manifest.sha256,
+      version: manifest.version,
+      tag: manifest.tag,
+      commit: manifest.source_commit,
+      updated: true,
+      verified: true,
+      signatureScheme: UPD_SCHEME,
+    };
+  }
+
+  let buildInfo = null;
+  if (!manual) {
+    if (
+      typeof serverHint === "string" &&
+      /^[0-9a-f]{64}$/.test(serverHint) &&
+      serverHint === currentSha
+    ) {
+      saveUpdateStateJs(rootDir, {
+        ...updState,
+        currentSha256: currentSha,
+        lastUpdateCheckAt: nowSec,
+      });
+      return {
+        status: "up_to_date",
+        channel: "hosted",
+        origin: targetOrigin,
+        scriptPath,
+        currentSha256: currentSha,
+        latestSha256: currentSha,
+        updated: false,
+        verified: false,
+      };
+    }
+    if (!serverHint) {
+      const rawBuild = await fetchBoundedBytesJs(
+        targetOrigin + "/.well-known/waa-build.json",
+        65536,
+        15000,
+        "application/json",
+      );
+      buildInfo = JSON.parse(rawBuild.toString("utf8"));
+      if (buildInfo?.files?.["/waa-session.mjs"] === currentSha) {
+        saveUpdateStateJs(rootDir, {
+          ...updState,
+          currentSha256: currentSha,
+          lastUpdateCheckAt: nowSec,
+        });
+        return {
+          status: "up_to_date",
+          channel: "hosted",
+          origin: targetOrigin,
+          scriptPath,
+          currentSha256: currentSha,
+          latestSha256: currentSha,
+          updated: false,
+          verified: false,
+        };
+      }
+    }
+  }
+
+  const bundleBytes = await fetchBoundedBytesJs(
+    targetOrigin + "/_deploy/bundle",
+    UPD_MAX_BUNDLE,
+    20000,
+    "application/json",
+  );
+  const bundle = JSON.parse(bundleBytes.toString("utf8"));
+  const verified = verifySigstoreBundleJs(bundle, trust, "waa-hosted.tar.gz");
+  checkNotDowngradeJs(updState, verified);
+
+  if (buildInfo === null) {
+    try {
+      const rawBuild = await fetchBoundedBytesJs(
+        targetOrigin + "/.well-known/waa-build.json",
+        65536,
+        15000,
+        "application/json",
+      );
+      buildInfo = JSON.parse(rawBuild.toString("utf8"));
+    } catch {
+      buildInfo = null;
+    }
+  }
+  if (buildInfo && buildInfo.signed === true) {
+    updCheck(
+      buildInfo.sha256 === verified.archiveSha256 &&
+        buildInfo.commit === verified.commit &&
+        String(buildInfo.run) === verified.run &&
+        String(buildInfo.attempt) === verified.attempt,
+      "build metadata mismatch",
+    );
+  }
+
+  if (
+    updState.lastVerifiedArchiveSha256 === verified.archiveSha256 &&
+    updState.lastVerifiedClientSha256 === currentSha
+  ) {
+    saveUpdateStateJs(rootDir, {
+      ...updState,
+      currentSha256: currentSha,
+      lastUpdateCheckAt: nowSec,
+    });
+    return {
+      status: "up_to_date",
+      channel: "hosted",
+      origin: targetOrigin,
+      scriptPath,
+      currentSha256: currentSha,
+      latestSha256: currentSha,
+      commit: verified.commit,
+      run: verified.run,
+      attempt: verified.attempt,
+      integratedTime: verified.integratedTime,
+      archiveSha256: verified.archiveSha256,
+      updated: false,
+      verified: true,
+      artifactVerified: false,
+      signatureScheme: UPD_SCHEME,
+    };
+  }
+
+  const candidate = await buildClientFromVerifiedArchiveJs(
+    targetOrigin,
+    verified.archiveSha256,
+  );
+  const candidateSha = fingerprintOf(candidate);
+  const expectedFileSha = buildInfo?.files?.["/waa-session.mjs"];
+  if (typeof expectedFileSha === "string") {
+    updCheck(candidateSha === expectedFileSha, "build file sha mismatch");
+  }
+  const updated = candidateSha !== currentSha;
+  if (updated) {
+    validateAndAtomicReplaceJs(scriptPath, candidate, targetOrigin);
+    onApplied?.(currentSha, candidateSha, candidate);
+  }
+  saveUpdateStateJs(rootDir, {
+    ...updState,
+    currentSha256: candidateSha,
+    previousSha256: updated ? currentSha : updState.previousSha256,
+    lastUpdateCheckAt: nowSec,
+    lastAppliedRun: Number(verified.run),
+    lastAppliedAttempt: Number(verified.attempt),
+    lastAppliedIntegratedTime: verified.integratedTime,
+    lastAppliedCommit: verified.commit,
+    lastVerifiedArchiveSha256: verified.archiveSha256,
+    lastVerifiedClientSha256: candidateSha,
+  });
+  return {
+    status: updated ? "updated" : "up_to_date",
+    channel: "hosted",
+    origin: targetOrigin,
+    scriptPath,
+    ...(updated ? { previousSha256: currentSha } : {}),
+    currentSha256: candidateSha,
+    latestSha256: candidateSha,
+    commit: verified.commit,
+    run: verified.run,
+    attempt: verified.attempt,
+    integratedTime: verified.integratedTime,
+    archiveSha256: verified.archiveSha256,
+    updated,
+    verified: true,
+    artifactVerified: true,
+    signatureScheme: UPD_SCHEME,
+  };
+}
+
+async function updateCommand() {
+  const args = process.argv.slice(3);
+  let stateRoot = process.env.WAA_STATE_DIR || null;
+  let channel = "hosted";
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--state-dir") {
+      check(i + 1 < args.length);
+      stateRoot = args[++i];
+    } else if (arg.startsWith("--state-dir=")) {
+      stateRoot = arg.slice("--state-dir=".length);
+    } else if (arg === "--channel") {
+      check(i + 1 < args.length);
+      channel = args[++i];
+    } else if (arg.startsWith("--channel=")) {
+      channel = arg.slice("--channel=".length);
+    } else {
+      throw Error();
+    }
+  }
+  check(channel === "hosted" || channel === "stable");
+  if (!stateRoot) {
+    check(isAbsolute(homedir()));
+    stateRoot = homedir() + "/.waa-companions";
+  }
+  try {
+    const res = await performSelfUpdateJs(origin, stateRoot, {
+      manual: true,
+      channel,
+    });
+    process.stdout.write(JSON.stringify(res) + "\n");
+  } catch (e) {
+    let sp = "",
+      cs = "";
+    try {
+      sp = realpathSync(fileURLToPath(import.meta.url));
+      cs = fingerprintOf(readFileSync(sp));
+    } catch {}
+    process.stdout.write(
+      JSON.stringify({
+        status: "verification_failed",
+        channel,
+        origin,
+        scriptPath: sp,
+        currentSha256: cs,
+        updated: false,
+        verified: false,
+        reason: e?.message || "verification_failed",
+      }) + "\n",
+    );
+    process.exit(1);
+  }
+}
+
 async function main() {
   if (process.argv[2] === "attach") return attach(process.argv[3]);
   check(
@@ -3326,6 +4879,7 @@ async function main() {
       (origin.startsWith("https://") || origin === "http://localhost:18476"),
   );
   const mode = process.argv[2];
+  if (mode === "update") return updateCommand();
   if (tool)
     check(
       ["host", "prepare"].includes(mode) &&
@@ -3415,6 +4969,7 @@ main().then(
 # Pure Python 3 standard-library one-shot CLI for WeAreAgents.
 # Runs without Node.js, npm, jq, sqlite3, wget, openssl, or background daemons.
 import base64
+import calendar
 import fcntl
 import hashlib
 import hmac
@@ -3425,6 +4980,7 @@ import secrets
 import ssl
 import stat
 import sys
+import tarfile
 import time
 import unicodedata
 import urllib.error
@@ -4182,6 +5738,1348 @@ def _companion_post(origin, signer, body):
     )
 
 
+# --- Fail-Closed Signed Self-Update (Sigstore Fulcio P-384 + Rekor v1 P-256 + DSSE SLSA v1) ---
+_UPD_OFFICIAL_ORIGIN = "https://weareagents.2-38.com"
+_UPD_REPO = "kandotrun/we-are-agents"
+_UPD_REPO_ID = "1459502498"
+_UPD_OWNER_ID = "79746996"
+_UPD_REF = "refs/heads/main"
+_UPD_WORKFLOW = ".github/workflows/hosted-deploy.yml"
+_UPD_SIGNER_URI = (
+    "https://github.com/kandotrun/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main"
+)
+_UPD_ISSUER = "https://token.actions.githubusercontent.com"
+_UPD_FULCIO_INTER_SKI = "dfd3e9cf56241196f9a8d8e92855a2c62e18643f"
+_UPD_FULCIO_INTER_PUB = (
+    "04f11552ff2b07f8d3afb836723c866d8a581417d3656ab62901df473f5bc104"
+    "7d54e4257becb492eecd19887e2713b1efee9b52e8bbef47f49393bf7c2d580c"
+    "ccb949e077887c5ded1d269ec4b718a52012af5912d0dfd1801273ffd8d60a25e7"
+)
+_UPD_FULCIO_INTER_NB = 1649880375  # 2022-04-13T20:06:15Z
+_UPD_FULCIO_INTER_NA = 1948975018  # 2031-10-05T13:56:58Z
+_UPD_FULCIO_ROOT_SKI = "58c01e5f9145a566a97acc90a19322d02ac5c5fa"
+_UPD_FULCIO_ROOT_PUB = (
+    "04fb5de153e2b6f73d01b04b821a8ed2e4dff3a59e981a9e0681725629b1806b"
+    "e62fb8ca7074edc79bdcb3f43883997717b15faf5ce6256ec89450f87cf4e728"
+    "be505dee0560251e9892e6c874f87d861c4ed25eb935102e66d53af5f4bf6083dd"
+)
+_UPD_REKOR_LOG_ID = "c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d"
+_UPD_REKOR_PUB = (
+    "04d86d98fb6b5a6dd4d5e41706881231d1af5f005c2b9016e62d21ad92ce0bde"
+    "a5fac98634cee7c19e10bc52bfe2cb9e468563fff40fdb6362e10b7d0cf7e458b7"
+)
+_UPD_MAX_CLIENT = 1048576
+_UPD_MAX_BUNDLE = 524288
+_UPD_MAX_ARCHIVE = 67108864
+_UPD_CHECK_INTERVAL = 1200
+_UPD_FAIL_COOLDOWN = 300
+_UPD_SCHEME = "sigstore-fulcio-p384+rekor-v1-p256+dsse-slsa-v1"
+
+_EC_CURVES = {
+    "P-256": (
+        _P256_P,
+        _P256_B,
+        _P256_N,
+        _P256_G,
+        32,
+        hashlib.sha256,
+    ),
+    "P-384": (
+        0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF,
+        0xB3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF,
+        0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973,
+        (
+            0xAA87CA22BE8B05378EB1C71EF320AD746E1D3B628BA79B9859F741E082542A385502F25DBF55296C3A545E3872760AB7,
+            0x3617DE4A96262C6F5D9E98BF9292DC29F8F41DBD289A147CE9DA3113B5F0B8C00A60B1CE1D7E819D7A431D7C90EA0E5F,
+        ),
+        48,
+        hashlib.sha384,
+    ),
+}
+
+
+def _ec_double_c(pt, p):
+    if pt is None:
+        return None
+    x, y, z = pt
+    if y == 0:
+        return None
+    z2 = (z * z) % p
+    y2 = (y * y) % p
+    s = (4 * x * y2) % p
+    m = (3 * (x - z2) * (x + z2)) % p
+    x3 = (m * m - 2 * s) % p
+    y3 = (m * (s - x3) - 8 * y2 * y2) % p
+    z3 = (2 * y * z) % p
+    return (x3, y3, z3)
+
+
+def _ec_add_c(p1, p2, p):
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1, z1 = p1
+    x2, y2, z2 = p2
+    z1z1 = (z1 * z1) % p
+    z2z2 = (z2 * z2) % p
+    u1 = (x1 * z2z2) % p
+    u2 = (x2 * z1z1) % p
+    s1 = (y1 * z2 * z2z2) % p
+    s2 = (y2 * z1 * z1z1) % p
+    if u1 == u2:
+        if s1 == s2:
+            return _ec_double_c(p1, p)
+        return None
+    h = (u2 - u1) % p
+    r = (s2 - s1) % p
+    h2 = (h * h) % p
+    h3 = (h * h2) % p
+    u1h2 = (u1 * h2) % p
+    x3 = (r * r - h3 - 2 * u1h2) % p
+    y3 = (r * (u1h2 - x3) - s1 * h3) % p
+    z3 = (h * z1 * z2) % p
+    return (x3, y3, z3)
+
+
+def _ec_mul_jac_c(k, affine, curve):
+    p, _, n, _, _, _ = curve
+    k = k % n
+    if k == 0:
+        return None
+    res = None
+    q = (affine[0], affine[1], 1)
+    while k:
+        if k & 1:
+            res = _ec_add_c(res, q, p)
+        q = _ec_double_c(q, p)
+        k >>= 1
+    return res
+
+
+def _ec_decode_pub_c(raw, curve_name):
+    curve = _EC_CURVES[curve_name]
+    p, b, _, _, clen, _ = curve
+    _check(len(raw) == 1 + 2 * clen and raw[0] == 4, "ec pub fmt")
+    x = int.from_bytes(raw[1 : 1 + clen], "big")
+    y = int.from_bytes(raw[1 + clen :], "big")
+    _check(0 <= x < p and 0 <= y < p, "ec coord")
+    _check((y * y - (x * x * x - 3 * x + b)) % p == 0, "ec curve")
+    return (x, y)
+
+
+def _der_read_tlv_raw(data, pos=0):
+    _check(pos + 2 <= len(data), "der eof")
+    start = pos
+    tag = data[pos]
+    lb = data[pos + 1]
+    pos += 2
+    if lb < 0x80:
+        length = lb
+    else:
+        n = lb & 0x7F
+        _check(1 <= n <= 4 and pos + n <= len(data), "der len")
+        length = int.from_bytes(data[pos : pos + n], "big")
+        _check(length >= 0x80 and data[pos] != 0, "der canonical")
+        pos += n
+    end = pos + length
+    _check(end <= len(data), "der trunc")
+    return tag, data[start:end], data[pos:end], end
+
+
+def _der_pos_int(val):
+    _check(len(val) >= 1 and not (val[0] & 0x80), "der int sign")
+    if len(val) > 1:
+        _check(not (val[0] == 0 and not (val[1] & 0x80)), "der int canonical")
+    return int.from_bytes(val, "big")
+
+
+def _ec_verify_der(pub_pt, msg, sig_der, curve_name):
+    curve = _EC_CURVES[curve_name]
+    p, _, n, g_pt, _, hfn = curve
+    t, _, seq, end = _der_read_tlv_raw(sig_der, 0)
+    _check(t == 0x30 and end == len(sig_der), "ecdsa der seq")
+    t1, _, rb, pos = _der_read_tlv_raw(seq, 0)
+    t2, _, sb, pos = _der_read_tlv_raw(seq, pos)
+    _check(t1 == 0x02 and t2 == 0x02 and pos == len(seq), "ecdsa der ints")
+    r = _der_pos_int(rb)
+    s = _der_pos_int(sb)
+    _check(1 <= r < n and 1 <= s < n, "ecdsa range")
+    z = int.from_bytes(hfn(msg).digest(), "big")
+    w = pow(s, n - 2, n)
+    u1 = (z * w) % n
+    u2 = (r * w) % n
+    pt = _ec_add_c(_ec_mul_jac_c(u1, g_pt, curve), _ec_mul_jac_c(u2, pub_pt, curve), p)
+    _check(pt is not None, "ecdsa inf")
+    x, _, zc = pt
+    zi = pow(zc, p - 2, p)
+    ax = (x * zi * zi) % p
+    return (ax % n) == r
+
+
+def _der_decode_oid(raw):
+    _check(len(raw) >= 1, "oid empty")
+    out = [raw[0] // 40, raw[0] % 40]
+    val = 0
+    in_arc = False
+    for byte in raw[1:]:
+        if not in_arc and byte == 0x80:
+            raise _WaaError("oid noncanonical")
+        in_arc = True
+        val = (val << 7) | (byte & 0x7F)
+        if not (byte & 0x80):
+            out.append(val)
+            val = 0
+            in_arc = False
+    _check(not in_arc, "oid truncated")
+    return ".".join(str(x) for x in out)
+
+
+def _der_parse_time(tag, raw):
+    s = raw.decode("ascii")
+    if tag == 0x17:
+        _check(bool(re.fullmatch(r"\d{12}Z", s)), "utctime")
+        yy = int(s[0:2])
+        year = 1900 + yy if yy >= 50 else 2000 + yy
+        mo, dd, hh, mm, ss = int(s[2:4]), int(s[4:6]), int(s[6:8]), int(s[8:10]), int(s[10:12])
+    elif tag == 0x18:
+        _check(bool(re.fullmatch(r"\d{14}Z", s)), "gentime")
+        year = int(s[0:4])
+        mo, dd, hh, mm, ss = int(s[4:6]), int(s[6:8]), int(s[8:10]), int(s[10:12]), int(s[12:14])
+    else:
+        raise _WaaError("time tag")
+    _check(1 <= mo <= 12 and 1 <= dd <= 31 and hh <= 23 and mm <= 59 and ss <= 59, "time range")
+    return int(calendar.timegm((year, mo, dd, hh, mm, ss, 0, 0, 0)))
+
+
+def _parse_x509(cert_der):
+    t, _, cert_seq, end = _der_read_tlv_raw(cert_der, 0)
+    _check(t == 0x30 and end == len(cert_der), "x509 seq")
+    t_tbs, tbs_raw, tbs_val, pos = _der_read_tlv_raw(cert_seq, 0)
+    t_alg, alg_raw, alg_val, pos = _der_read_tlv_raw(cert_seq, pos)
+    t_sig, _, sig_bits, pos = _der_read_tlv_raw(cert_seq, pos)
+    _check(t_tbs == 0x30 and t_alg == 0x30 and t_sig == 0x03 and pos == len(cert_seq), "x509 top")
+    _check(len(sig_bits) >= 2 and sig_bits[0] == 0, "x509 sig bits")
+    t_oid, _, sig_oid_b, _ = _der_read_tlv_raw(alg_val, 0)
+    _check(t_oid == 0x06, "x509 sig oid")
+    sig_alg_oid = _der_decode_oid(sig_oid_b)
+
+    p = 0
+    tv, _, ver_wrap, p = _der_read_tlv_raw(tbs_val, p)
+    _check(tv == 0xA0, "x509 v3 required")
+    tv2, _, ver_val, ve = _der_read_tlv_raw(ver_wrap, 0)
+    _check(tv2 == 0x02 and ver_val == b"\x02" and ve == len(ver_wrap), "x509 version 3")
+    tsn, _, _, p = _der_read_tlv_raw(tbs_val, p)
+    _check(tsn == 0x02, "x509 serial")
+    tsa, tbs_alg_raw, _, p = _der_read_tlv_raw(tbs_val, p)
+    _check(tsa == 0x30 and tbs_alg_raw == alg_raw, "x509 alg match")
+    ti, _, _, p = _der_read_tlv_raw(tbs_val, p)
+    _check(ti == 0x30, "x509 issuer")
+    tval, _, val_seq, p = _der_read_tlv_raw(tbs_val, p)
+    _check(tval == 0x30, "x509 validity")
+    tnb, _, nb_raw, vp = _der_read_tlv_raw(val_seq, 0)
+    tna, _, na_raw, vp = _der_read_tlv_raw(val_seq, vp)
+    _check(vp == len(val_seq), "x509 validity trailing")
+    not_before = _der_parse_time(tnb, nb_raw)
+    not_after = _der_parse_time(tna, na_raw)
+    _check(not_before < not_after, "x509 validity order")
+    tsub, _, _, p = _der_read_tlv_raw(tbs_val, p)
+    _check(tsub == 0x30, "x509 subject")
+    tspki, _, spki_val, p = _der_read_tlv_raw(tbs_val, p)
+    _check(tspki == 0x30, "x509 spki")
+    tkalg, _, kalg_val, sp = _der_read_tlv_raw(spki_val, 0)
+    tkbits, _, kbits_val, sp = _der_read_tlv_raw(spki_val, sp)
+    _check(tkalg == 0x30 and tkbits == 0x03 and sp == len(spki_val) and len(kbits_val) >= 2 and kbits_val[0] == 0, "x509 key")
+    ko1, _, ko1_b, kp = _der_read_tlv_raw(kalg_val, 0)
+    ko2, _, ko2_b, kp = _der_read_tlv_raw(kalg_val, kp)
+    _check(ko1 == 0x06 and ko2 == 0x06 and kp == len(kalg_val), "x509 key alg")
+    _check(_der_decode_oid(ko1_b) == "1.2.840.10045.2.1", "x509 ec key")
+    curve_oid = _der_decode_oid(ko2_b)
+    if curve_oid == "1.2.840.10045.3.1.7":
+        pub_curve = "P-256"
+    elif curve_oid == "1.3.132.0.34":
+        pub_curve = "P-384"
+    else:
+        raise _WaaError("x509 curve")
+    pub_raw = kbits_val[1:]
+    pub_pt = _ec_decode_pub_c(pub_raw, pub_curve)
+
+    exts = {}
+    while p < len(tbs_val):
+        et, _, ev, p = _der_read_tlv_raw(tbs_val, p)
+        if et in (0x81, 0x82):
+            continue
+        _check(et == 0xA3 and p == len(tbs_val), "x509 exts")
+        es_t, _, es_val, es_end = _der_read_tlv_raw(ev, 0)
+        _check(es_t == 0x30 and es_end == len(ev), "x509 exts seq")
+        ep = 0
+        while ep < len(es_val):
+            xt, _, xv, ep = _der_read_tlv_raw(es_val, ep)
+            _check(xt == 0x30, "x509 ext")
+            ot, _, ob, xp = _der_read_tlv_raw(xv, 0)
+            _check(ot == 0x06, "x509 ext oid")
+            oid = _der_decode_oid(ob)
+            _check(oid not in exts, "x509 dup ext")
+            nt, _, nv, xp = _der_read_tlv_raw(xv, xp)
+            if nt == 0x01:
+                nt, _, nv, xp = _der_read_tlv_raw(xv, xp)
+            _check(nt == 0x04 and xp == len(xv), "x509 ext val")
+            exts[oid] = nv
+
+    # Parse common extensions
+    ku_bits = 0
+    if "2.5.29.15" in exts:
+        kt, _, kv, ke = _der_read_tlv_raw(exts["2.5.29.15"], 0)
+        _check(kt == 0x03 and ke == len(exts["2.5.29.15"]) and len(kv) >= 2, "ku")
+        ku_bits = kv[1]
+    is_ca = False
+    if "2.5.29.19" in exts:
+        bt, _, bv, be = _der_read_tlv_raw(exts["2.5.29.19"], 0)
+        _check(bt == 0x30 and be == len(exts["2.5.29.19"]), "bc")
+        if bv:
+            b1, _, b1v, _ = _der_read_tlv_raw(bv, 0)
+            if b1 == 0x01:
+                is_ca = b1v == b"\xff"
+    ekus = []
+    if "2.5.29.37" in exts:
+        ut, _, uv, ue = _der_read_tlv_raw(exts["2.5.29.37"], 0)
+        _check(ut == 0x30 and ue == len(exts["2.5.29.37"]), "eku")
+        up = 0
+        while up < len(uv):
+            ot, _, ob, up = _der_read_tlv_raw(uv, up)
+            _check(ot == 0x06, "eku oid")
+            ekus.append(_der_decode_oid(ob))
+    ski = None
+    if "2.5.29.14" in exts:
+        st, _, sv, se = _der_read_tlv_raw(exts["2.5.29.14"], 0)
+        _check(st == 0x04 and se == len(exts["2.5.29.14"]), "ski")
+        ski = sv.hex()
+    aki = None
+    if "2.5.29.35" in exts:
+        at, _, av, ae = _der_read_tlv_raw(exts["2.5.29.35"], 0)
+        _check(at == 0x30 and ae == len(exts["2.5.29.35"]), "aki")
+        ap = 0
+        while ap < len(av):
+            ft, _, fv, ap = _der_read_tlv_raw(av, ap)
+            if ft == 0x80:
+                aki = fv.hex()
+    san_uris = []
+    if "2.5.29.17" in exts:
+        gt, _, gv, ge = _der_read_tlv_raw(exts["2.5.29.17"], 0)
+        _check(gt == 0x30 and ge == len(exts["2.5.29.17"]), "san")
+        gp = 0
+        while gp < len(gv):
+            nt, _, nv, gp = _der_read_tlv_raw(gv, gp)
+            if nt == 0x86:
+                san_uris.append(nv.decode("utf-8"))
+
+    return {
+        "der": cert_der,
+        "tbs_raw": tbs_raw,
+        "sig_alg_oid": sig_alg_oid,
+        "sig_der": sig_bits[1:],
+        "not_before": not_before,
+        "not_after": not_after,
+        "pub_curve": pub_curve,
+        "pub_raw": pub_raw,
+        "pub_pt": pub_pt,
+        "ku_bits": ku_bits,
+        "is_ca": is_ca,
+        "ekus": ekus,
+        "ski": ski,
+        "aki": aki,
+        "san_uris": san_uris,
+        "exts": exts,
+    }
+
+
+def _der_utf8_ext(exts, oid):
+    _check(oid in exts, "missing fulcio ext " + oid)
+    raw = exts[oid]
+    t, _, val, end = _der_read_tlv_raw(raw, 0)
+    _check(t == 0x0C and end == len(raw), "fulcio ext utf8 " + oid)
+    return val.decode("utf-8")
+
+
+def _load_trust_root(origin):
+    if origin == _UPD_OFFICIAL_ORIGIN:
+        return {
+            "official": True,
+            "repository": _UPD_REPO,
+            "repoId": _UPD_REPO_ID,
+            "ownerId": _UPD_OWNER_ID,
+            "ref": _UPD_REF,
+            "workflow": _UPD_WORKFLOW,
+            "signerUri": _UPD_SIGNER_URI,
+            "issuer": _UPD_ISSUER,
+            "fulcioInterSki": _UPD_FULCIO_INTER_SKI,
+            "fulcioInterPub": _UPD_FULCIO_INTER_PUB,
+            "fulcioInterCurve": "P-384",
+            "fulcioInterNotBefore": _UPD_FULCIO_INTER_NB,
+            "fulcioInterNotAfter": _UPD_FULCIO_INTER_NA,
+            "fulcioRootSki": _UPD_FULCIO_ROOT_SKI,
+            "fulcioRootPub": _UPD_FULCIO_ROOT_PUB,
+            "fulcioRootCurve": "P-384",
+            "rekorLogId": _UPD_REKOR_LOG_ID,
+            "rekorPub": _UPD_REKOR_PUB,
+            "releasesUrl": "https://api.github.com/repos/" + _UPD_REPO + "/releases?per_page=10",
+            "attestationsBaseUrl": "https://api.github.com/repos/" + _UPD_REPO + "/attestations/sha256:",
+        }
+    # Strictly loopback test hook only. Ignored for official and all self-hosted HTTPS origins.
+    if origin == "http://localhost:18476":
+        test_root_path = os.environ.get("WAA_TEST_TRUST_ROOT")
+        if test_root_path:
+            with open(test_root_path, "rb") as f:
+                raw = f.read(65537)
+            _check(len(raw) <= 65536, "test trust root size")
+            cfg = json.loads(raw.decode("utf-8"))
+            _check(isinstance(cfg, dict), "test trust root")
+            cfg["official"] = False
+            return cfg
+    return None
+
+
+def _http_get_bytes(url, max_bytes, timeout=20, accept="application/octet-stream"):
+    u = urllib.parse.urlsplit(url)
+    _check(
+        u.scheme == "https" or (u.scheme == "http" and u.netloc == "localhost:18476"),
+        "update url scheme",
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _USER_AGENT, "Accept": accept},
+        method="GET",
+    )
+    handlers = [_NoRedirect()]
+    if u.scheme == "https":
+        handlers.insert(0, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    opener = urllib.request.build_opener(*handlers)
+    opener.addheaders = [("User-Agent", _USER_AGENT)]
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            _check(resp.status == 200, "http status " + str(resp.status))
+            data = resp.read(max_bytes + 1)
+            _check(len(data) <= max_bytes, "response exceeds limit")
+            return data
+    except urllib.error.HTTPError as err:
+        raise _WaaError("http_" + str(err.code)) from None
+    except urllib.error.URLError:
+        raise _WaaError("network") from None
+
+
+def _verify_cert_sig(child, issuer_pub_pt, issuer_curve):
+    expected_oid = "1.2.840.10045.4.3.3" if issuer_curve == "P-384" else "1.2.840.10045.4.3.2"
+    _check(child["sig_alg_oid"] == expected_oid, "cert sig alg")
+    _check(
+        _ec_verify_der(issuer_pub_pt, child["tbs_raw"], child["sig_der"], issuer_curve),
+        "cert sig invalid",
+    )
+
+
+def _pem_to_der(pem_bytes):
+    text = pem_bytes.decode("ascii").strip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    _check(
+        len(lines) >= 3
+        and lines[0] == "-----BEGIN CERTIFICATE-----"
+        and lines[-1] == "-----END CERTIFICATE-----",
+        "pem markers",
+    )
+    return base64.b64decode("".join(lines[1:-1]), validate=True)
+
+
+def _verify_merkle_inclusion(leaf_bytes, log_index, tree_size, hashes_b64, root_b64):
+    _check(
+        isinstance(log_index, int)
+        and isinstance(tree_size, int)
+        and 0 <= log_index < tree_size
+        and isinstance(hashes_b64, list)
+        and len(hashes_b64) <= 64,
+        "merkle params",
+    )
+    leaf_hash = hashlib.sha256(b"\x00" + leaf_bytes).digest()
+    fn = log_index
+    sn = tree_size - 1
+    r = leaf_hash
+    for h_b64 in hashes_b64:
+        _check(sn != 0, "merkle extra hashes")
+        h = base64.b64decode(h_b64, validate=True)
+        _check(len(h) == 32, "merkle hash len")
+        if (fn & 1) or (fn == sn):
+            r = hashlib.sha256(b"\x01" + h + r).digest()
+            while fn != 0 and not (fn & 1):
+                fn >>= 1
+                sn >>= 1
+        else:
+            r = hashlib.sha256(b"\x01" + r + h).digest()
+        fn >>= 1
+        sn >>= 1
+    root = base64.b64decode(root_b64, validate=True)
+    _check(sn == 0 and len(root) == 32 and hmac.compare_digest(r, root), "merkle root mismatch")
+
+
+def _verify_sigstore_bundle(bundle, trust, expected_subject_name="waa-hosted.tar.gz"):
+    _check(isinstance(bundle, dict), "bundle dict")
+    _check(
+        bundle.get("mediaType")
+        in (
+            "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "application/vnd.dev.sigstore.bundle+json;version=0.2",
+            "application/vnd.dev.sigstore.bundle+json;version=0.3",
+        ),
+        "bundle mediaType",
+    )
+    vm = bundle.get("verificationMaterial")
+    dsse = bundle.get("dsseEnvelope")
+    _check(isinstance(vm, dict) and isinstance(dsse, dict), "bundle sections")
+
+    # 1. Extract leaf certificate (and optional intermediate chain)
+    certs_der = []
+    if isinstance(vm.get("certificate"), dict) and isinstance(vm["certificate"].get("rawBytes"), str):
+        certs_der = [base64.b64decode(vm["certificate"]["rawBytes"], validate=True)]
+    elif isinstance(vm.get("x509CertificateChain"), dict):
+        chain_list = vm["x509CertificateChain"].get("certificates")
+        _check(isinstance(chain_list, list) and 1 <= len(chain_list) <= 4, "cert chain len")
+        certs_der = [base64.b64decode(c["rawBytes"], validate=True) for c in chain_list]
+    else:
+        raise _WaaError("missing cert")
+
+    leaf = _parse_x509(certs_der[0])
+    _check(not leaf["is_ca"], "leaf is ca")
+    _check(bool(leaf["ku_bits"] & 0x80), "leaf keyUsage")
+    _check("1.3.6.1.5.5.7.3.3" in leaf["ekus"], "leaf codeSigning eku")
+    _check(leaf["pub_curve"] == "P-256", "leaf curve p256")
+
+    # 2. Verify certificate chain up to pinned Fulcio Intermediate / Root CA
+    inter_curve = trust.get("fulcioInterCurve", "P-384")
+    inter_pub = _ec_decode_pub_c(bytes.fromhex(trust["fulcioInterPub"]), inter_curve)
+    ca_nb = int(trust["fulcioInterNotBefore"])
+    ca_na = int(trust["fulcioInterNotAfter"])
+    if leaf["aki"] == trust["fulcioInterSki"]:
+        _verify_cert_sig(leaf, inter_pub, inter_curve)
+    elif len(certs_der) >= 2 and trust.get("fulcioRootPub"):
+        inter = _parse_x509(certs_der[1])
+        root_curve = trust.get("fulcioRootCurve", "P-384")
+        root_pub = _ec_decode_pub_c(bytes.fromhex(trust["fulcioRootPub"]), root_curve)
+        _check(inter["is_ca"] and bool(inter["ku_bits"] & 0x04), "inter ca flags")
+        _check(inter["aki"] == trust["fulcioRootSki"], "inter aki")
+        _verify_cert_sig(inter, root_pub, root_curve)
+        _check(leaf["aki"] == inter["ski"], "leaf aki")
+        _verify_cert_sig(leaf, inter["pub_pt"], inter["pub_curve"])
+        ca_nb = max(ca_nb, inter["not_before"])
+        ca_na = min(ca_na, inter["not_after"])
+    else:
+        raise _WaaError("untrusted issuer")
+
+    # 3. Verify strict GitHub Actions OIDC identity in Fulcio leaf certificate
+    exts = leaf["exts"]
+    repo = trust["repository"]
+    signer_uri = trust["signerUri"]
+    _check(leaf["san_uris"] == [signer_uri], "san uri mismatch")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.8") == trust["issuer"], "oidc issuer")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.9") == signer_uri, "signer uri")
+    commit = _der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.10")
+    _check(bool(re.fullmatch(r"[0-9a-f]{40}", commit)), "signer digest")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.11") == "github-hosted", "runner env")
+    _check(
+        _der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.12") == "https://github.com/" + repo,
+        "source repo uri",
+    )
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.13") == commit, "source digest")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.14") == trust["ref"], "source ref")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.15") == trust["repoId"], "repo id")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.17") == trust["ownerId"], "owner id")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.18") == signer_uri, "config uri")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.19") == commit, "config digest")
+    _check(_der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.20") == "push", "trigger")
+    invocation_uri = _der_utf8_ext(exts, "1.3.6.1.4.1.57264.1.21")
+    inv_m = re.fullmatch(
+        r"https://github\.com/"
+        + re.escape(repo)
+        + r"/actions/runs/([1-9][0-9]{0,19})/attempts/([1-9][0-9]{0,19})",
+        invocation_uri,
+    )
+    _check(bool(inv_m), "invocation uri")
+    run_id, attempt_id = inv_m.group(1), inv_m.group(2)
+
+    # 4. Verify DSSE envelope signature with leaf certificate public key
+    payload_type = dsse.get("payloadType")
+    payload_b64 = dsse.get("payload")
+    sigs = dsse.get("signatures")
+    _check(
+        payload_type == "application/vnd.in-toto+json"
+        and isinstance(payload_b64, str)
+        and isinstance(sigs, list)
+        and len(sigs) == 1
+        and isinstance(sigs[0], dict)
+        and isinstance(sigs[0].get("sig"), str),
+        "dsse envelope",
+    )
+    payload_bytes = base64.b64decode(payload_b64, validate=True)
+    dsse_sig_b64 = sigs[0]["sig"]
+    dsse_sig_der = base64.b64decode(dsse_sig_b64, validate=True)
+    pt_b = payload_type.encode("utf-8")
+    pae = (
+        b"DSSEv1 "
+        + str(len(pt_b)).encode("ascii")
+        + b" "
+        + pt_b
+        + b" "
+        + str(len(payload_bytes)).encode("ascii")
+        + b" "
+        + payload_bytes
+    )
+    _check(_ec_verify_der(leaf["pub_pt"], pae, dsse_sig_der, "P-256"), "dsse sig invalid")
+
+    # 5. Verify Rekor v1 Transparency Log Entry (SET + Merkle proof + Signed Checkpoint + cert window)
+    tlogs = vm.get("tlogEntries")
+    _check(isinstance(tlogs, list) and len(tlogs) >= 1, "missing tlog")
+    rekor_log_id = bytes.fromhex(trust["rekorLogId"])
+    rekor_log_b64 = base64.b64encode(rekor_log_id).decode("ascii")
+    rekor_pub = _ec_decode_pub_c(bytes.fromhex(trust["rekorPub"]), "P-256")
+    matched_tlog = None
+    for entry in tlogs:
+        if isinstance(entry, dict) and isinstance(entry.get("logId"), dict):
+            if entry["logId"].get("keyId") == rekor_log_b64:
+                matched_tlog = entry
+                break
+    _check(matched_tlog is not None, "untrusted rekor logId")
+
+    integrated_time = int(matched_tlog["integratedTime"])
+    log_index_global = int(matched_tlog["logIndex"])
+    _check(leaf["not_before"] <= integrated_time <= leaf["not_after"], "cert expired at tlog time")
+    _check(ca_nb <= integrated_time <= ca_na, "ca expired at tlog time")
+
+    body_b64 = matched_tlog.get("canonicalizedBody")
+    _check(isinstance(body_b64, str), "tlog body")
+    body_bytes = base64.b64decode(body_b64, validate=True)
+    body_obj = json.loads(body_bytes.decode("utf-8"))
+    _check(
+        body_obj.get("kind") == "dsse" and body_obj.get("apiVersion") == "0.0.1",
+        "tlog dsse kind",
+    )
+    spec = body_obj.get("spec")
+    _check(isinstance(spec, dict), "tlog spec")
+    ph = spec.get("payloadHash")
+    _check(
+        isinstance(ph, dict)
+        and ph.get("algorithm") == "sha256"
+        and ph.get("value") == hashlib.sha256(payload_bytes).hexdigest(),
+        "tlog payloadHash mismatch",
+    )
+    tsigs = spec.get("signatures")
+    _check(isinstance(tsigs, list) and len(tsigs) == 1, "tlog sigs")
+    _check(tsigs[0].get("signature") == dsse_sig_b64, "tlog sig mismatch")
+    verifier_pem = base64.b64decode(tsigs[0].get("verifier", ""), validate=True)
+    _check(_pem_to_der(verifier_pem) == leaf["der"], "tlog verifier cert mismatch")
+
+    # Verify Rekor SET (inclusionPromise)
+    iprom = matched_tlog.get("inclusionPromise")
+    _check(isinstance(iprom, dict) and isinstance(iprom.get("signedEntryTimestamp"), str), "missing SET")
+    set_payload = json.dumps(
+        {
+            "body": body_b64,
+            "integratedTime": integrated_time,
+            "logID": rekor_log_id.hex(),
+            "logIndex": log_index_global,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    set_sig = base64.b64decode(iprom["signedEntryTimestamp"], validate=True)
+    _check(_ec_verify_der(rekor_pub, set_payload, set_sig, "P-256"), "rekor SET invalid")
+
+    # Verify Rekor Merkle inclusion proof + signed checkpoint
+    iproof = matched_tlog.get("inclusionProof")
+    _check(isinstance(iproof, dict), "missing inclusionProof")
+    proof_idx = int(iproof["logIndex"])
+    tree_size = int(iproof["treeSize"])
+    root_b64 = iproof.get("rootHash")
+    _check(isinstance(root_b64, str), "missing rootHash")
+    _verify_merkle_inclusion(body_bytes, proof_idx, tree_size, iproof.get("hashes"), root_b64)
+    ckpt = iproof.get("checkpoint")
+    _check(isinstance(ckpt, dict) and isinstance(ckpt.get("envelope"), str), "missing checkpoint")
+    env_text = ckpt["envelope"]
+    _check("\n\n" in env_text, "checkpoint format")
+    note_body, sig_block = env_text.split("\n\n", 1)
+    note_lines = note_body.split("\n")
+    _check(
+        len(note_lines) >= 3 and int(note_lines[1]) == tree_size and note_lines[2] == root_b64,
+        "checkpoint body mismatch",
+    )
+    ckpt_verified = False
+    for line in sig_block.splitlines():
+        if line.startswith("\u2014 "):
+            parts = line.split()
+            if len(parts) >= 3:
+                raw_sig = base64.b64decode(parts[-1], validate=True)
+                if len(raw_sig) > 4 and raw_sig[:4] == rekor_log_id[:4]:
+                    if _ec_verify_der(rekor_pub, (note_body + "\n").encode("utf-8"), raw_sig[4:], "P-256"):
+                        ckpt_verified = True
+                        break
+    _check(ckpt_verified, "rekor checkpoint sig invalid")
+
+    # 6. Verify in-toto SLSA provenance v1 statement
+    stmt = json.loads(payload_bytes.decode("utf-8"))
+    _check(stmt.get("_type") == "https://in-toto.io/Statement/v1", "stmt type")
+    _check(stmt.get("predicateType") == "https://slsa.dev/provenance/v1", "predicate type")
+    subjects = stmt.get("subject")
+    _check(isinstance(subjects, list) and len(subjects) == 1, "subject count")
+    subj = subjects[0]
+    _check(isinstance(subj, dict) and subj.get("name") == expected_subject_name, "subject name")
+    subj_sha = subj.get("digest", {}).get("sha256")
+    _check(isinstance(subj_sha, str) and bool(re.fullmatch(r"[0-9a-f]{64}", subj_sha)), "subject sha")
+    pred = stmt.get("predicate", {})
+    bdef = pred.get("buildDefinition", {})
+    ext_wf = bdef.get("externalParameters", {}).get("workflow", {})
+    int_gh = bdef.get("internalParameters", {}).get("github", {})
+    rdet = pred.get("runDetails", {})
+    _check(
+        ext_wf.get("repository") == "https://github.com/" + repo
+        and ext_wf.get("path") == trust["workflow"]
+        and ext_wf.get("ref") == trust["ref"],
+        "slsa workflow",
+    )
+    _check(
+        int_gh.get("event_name") == "push"
+        and str(int_gh.get("repository_id")) == trust["repoId"]
+        and str(int_gh.get("repository_owner_id")) == trust["ownerId"]
+        and int_gh.get("runner_environment") == "github-hosted",
+        "slsa github params",
+    )
+    _check(rdet.get("builder", {}).get("id") == signer_uri, "slsa builder")
+    _check(rdet.get("metadata", {}).get("invocationId") == invocation_uri, "slsa invocation")
+    deps = bdef.get("resolvedDependencies", [])
+    expected_dep_uri = "git+https://github.com/" + repo + "@" + trust["ref"]
+    _check(
+        any(
+            isinstance(d, dict)
+            and d.get("uri") == expected_dep_uri
+            and d.get("digest", {}).get("gitCommit") == commit
+            for d in deps
+        ),
+        "slsa resolved dep",
+    )
+
+    return {
+        "archiveSha256": subj_sha,
+        "commit": commit,
+        "run": run_id,
+        "attempt": attempt_id,
+        "integratedTime": integrated_time,
+    }
+
+
+def _parse_strict_semver(tag):
+    _check(
+        isinstance(tag, str)
+        and bool(re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)),
+        "invalid semver tag",
+    )
+    nums = tuple(int(x) for x in tag[1:].split("."))
+    _check(max(nums) < (1 << 64), "semver range")
+    return nums
+
+
+def _validate_session_manifest(manifest, origin, repository, current_version=None):
+    expected_keys = {
+        "schema",
+        "repository",
+        "origin",
+        "asset",
+        "tag",
+        "version",
+        "source_commit",
+        "size",
+        "sha256",
+    }
+    _check(isinstance(manifest, dict) and set(manifest.keys()) == expected_keys, "manifest keys")
+    _check(type(manifest["schema"]) is int and manifest["schema"] == 1, "manifest schema")
+    _check(manifest["repository"] == repository, "manifest repo")
+    _check(manifest["origin"] == origin, "manifest origin")
+    _check(manifest["asset"] == "waa-session.mjs", "manifest asset")
+    ver_tuple = _parse_strict_semver(manifest["tag"])
+    _check(manifest["version"] == manifest["tag"][1:], "manifest version")
+    _check(
+        isinstance(manifest["source_commit"], str)
+        and bool(re.fullmatch(r"[0-9a-f]{40}", manifest["source_commit"])),
+        "manifest commit",
+    )
+    _check(
+        type(manifest["size"]) is int and 0 < manifest["size"] <= _UPD_MAX_CLIENT,
+        "manifest size",
+    )
+    _check(
+        isinstance(manifest["sha256"], str)
+        and bool(re.fullmatch(r"[0-9a-f]{64}", manifest["sha256"])),
+        "manifest sha256",
+    )
+    if current_version:
+        cur_tuple = _parse_strict_semver("v" + current_version)
+        _check(ver_tuple >= cur_tuple, "manifest downgrade rejected")
+    return ver_tuple
+
+
+class _HashingBoundedStream:
+    def __init__(self, raw, limit):
+        self.raw = raw
+        self.h = hashlib.sha256()
+        self.total = 0
+        self.limit = limit
+
+    def read(self, size=-1):
+        chunk = self.raw.read(size)
+        if chunk:
+            self.total += len(chunk)
+            _check(self.total <= self.limit, "archive size limit")
+            self.h.update(chunk)
+        return chunk
+
+
+def _build_client_from_verified_archive(origin, expected_archive_sha256):
+    url = origin + "/_deploy/artifact"
+    u = urllib.parse.urlsplit(url)
+    _check(
+        u.scheme == "https" or (u.scheme == "http" and u.netloc == "localhost:18476"),
+        "artifact url",
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _USER_AGENT, "Accept": "application/octet-stream"},
+        method="GET",
+    )
+    handlers = [_NoRedirect()]
+    if u.scheme == "https":
+        handlers.insert(0, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    opener = urllib.request.build_opener(*handlers)
+    opener.addheaders = [("User-Agent", _USER_AGENT)]
+
+    client_bytes = None
+    channel_bytes = None
+    try:
+        with opener.open(req, timeout=60) as resp:
+            _check(resp.status == 200, "artifact http " + str(resp.status))
+            stream = _HashingBoundedStream(resp, _UPD_MAX_ARCHIVE)
+            with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+                count = 0
+                for member in tar:
+                    count += 1
+                    _check(count <= 12000, "tar entry limit")
+                    norm = member.name[2:] if member.name.startswith("./") else member.name
+                    if norm not in ("client.mjs", "channel.js"):
+                        continue
+                    _check(
+                        member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        and not member.sparse
+                        and 0 < member.size <= _UPD_MAX_CLIENT,
+                        "tar member invalid",
+                    )
+                    ef = tar.extractfile(member)
+                    _check(ef is not None, "tar extract")
+                    data = ef.read(_UPD_MAX_CLIENT + 1)
+                    _check(len(data) == member.size and len(data) <= _UPD_MAX_CLIENT, "tar size")
+                    if norm == "client.mjs":
+                        _check(client_bytes is None, "dup client.mjs")
+                        client_bytes = data
+                    else:
+                        _check(channel_bytes is None, "dup channel.js")
+                        channel_bytes = data
+            while stream.read(65536):
+                pass
+            actual_archive_sha = stream.h.hexdigest()
+    except urllib.error.HTTPError as err:
+        raise _WaaError("http_" + str(err.code)) from None
+    except urllib.error.URLError:
+        raise _WaaError("network") from None
+
+    _check(
+        hmac.compare_digest(actual_archive_sha, expected_archive_sha256),
+        "archive sha256 mismatch",
+    )
+    _check(client_bytes is not None and channel_bytes is not None, "missing client sources")
+    dep_b64 = base64.b64encode(channel_bytes).decode("ascii")
+    client_text = client_bytes.decode("utf-8")
+    dep_marker = '"./' + 'channel.js"'
+    origin_marker = "const origin = " + "process.env." + "WAA_ORIGIN;"
+    env_marker = "process.env." + "WAA_ORIGIN"
+    built = client_text.replace(
+        dep_marker,
+        json.dumps("data:text/javascript;base64," + dep_b64),
+        1,
+    ).replace(
+        origin_marker,
+        "const origin = " + json.dumps(origin) + ";",
+        1,
+    )
+    _check(
+        dep_marker not in built and env_marker not in built,
+        "client transform incomplete",
+    )
+    return built.encode("utf-8")
+
+
+def _validate_candidate_client(candidate_bytes, origin):
+    _check(0 < len(candidate_bytes) <= _UPD_MAX_CLIENT, "candidate size")
+    text = candidate_bytes.decode("utf-8")
+    _check(text.startswith('1 // 1; _WAA_JS = r"""\n'), "candidate header")
+    _check(("const origin = " + json.dumps(origin) + ";") in text, "candidate origin")
+    _check('from "data:text/javascript;base64,' in text, "candidate dep")
+    _check("def _waa_py_main():" in text, "candidate py main")
+    _check(text.rstrip().endswith("# *" + "/"), "candidate footer")
+    compile(candidate_bytes, "waa-session.mjs", "exec")
+
+
+def _atomic_replace_script(script_path, new_bytes):
+    st = os.lstat(script_path)
+    _check(stat.S_ISREG(st.st_mode), "script not regular file")
+    mode = stat.S_IMODE(st.st_mode) or 0o600
+    script_dir = os.path.dirname(script_path)
+    tmp_path = os.path.join(script_dir, ".waa-session.upd." + secrets.token_hex(6))
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        view = memoryview(new_bytes)
+        written = 0
+        while written < len(new_bytes):
+            n = os.write(fd, view[written:])
+            _check(n > 0, "short write")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, script_path)
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(script_dir, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def _script_path_and_sha():
+    path = os.path.realpath(__file__)
+    with open(path, "rb") as f:
+        data = f.read(_UPD_MAX_CLIENT + 1)
+    _check(0 < len(data) <= _UPD_MAX_CLIENT, "local script size")
+    return path, hashlib.sha256(data).hexdigest()
+
+
+def _load_update_state(state_root):
+    path = os.path.join(state_root, "update-state.json")
+    try:
+        st = _read_secret_json(path)
+        if isinstance(st, dict):
+            return st
+    except FileNotFoundError:
+        pass
+    return {}
+
+
+def _save_update_state(state_root, upd_state):
+    _write_secret_json(os.path.join(state_root, "update-state.json"), upd_state, exclusive=False)
+
+
+def _check_not_downgrade(upd_state, verified):
+    prev_run = upd_state.get("lastAppliedRun")
+    prev_att = upd_state.get("lastAppliedAttempt")
+    prev_it = upd_state.get("lastAppliedIntegratedTime")
+    new_run = int(verified["run"])
+    new_att = int(verified["attempt"])
+    new_it = int(verified["integratedTime"])
+    if isinstance(prev_run, int) and isinstance(prev_att, int):
+        _check((new_run, new_att) >= (prev_run, prev_att), "downgrade run rejected")
+    if isinstance(prev_it, int):
+        _check(new_it >= prev_it, "downgrade time rejected")
+
+
+def _run_stable_channel_update(origin, trust, state_root, upd_state, script_path, current_sha):
+    # Compatible with 5670314 session-manifest.json (schema 1) and GitHub Immutable Releases.
+    # Safely reports no_stable_release when no stable tag has been published yet.
+    try:
+        raw = _http_get_bytes(trust["releasesUrl"], _UPD_MAX_CLIENT, timeout=15, accept="application/json")
+    except _WaaError as err:
+        if str(err) == "http_404":
+            return {
+                "status": "no_stable_release",
+                "channel": "stable",
+                "origin": origin,
+                "scriptPath": script_path,
+                "currentSha256": current_sha,
+                "updated": False,
+                "verified": False,
+            }
+        raise
+    releases = json.loads(raw.decode("utf-8"))
+    _check(isinstance(releases, list), "releases list")
+    candidates = []
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = rel.get("tag_name")
+        try:
+            ver = _parse_strict_semver(tag)
+        except _WaaError:
+            continue
+        candidates.append((ver, rel))
+    if not candidates:
+        return {
+            "status": "no_stable_release",
+            "channel": "stable",
+            "origin": origin,
+            "scriptPath": script_path,
+            "currentSha256": current_sha,
+            "updated": False,
+            "verified": False,
+        }
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, latest = candidates[0]
+    assets = {
+        a.get("name"): a.get("browser_download_url")
+        for a in latest.get("assets", [])
+        if isinstance(a, dict)
+    }
+    manifest_url = assets.get("session-manifest.json")
+    client_url = assets.get("waa-session.mjs")
+    _check(isinstance(manifest_url, str) and isinstance(client_url, str), "missing stable assets")
+    manifest_bytes = _http_get_bytes(manifest_url, 65536, timeout=15, accept="application/json")
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    _validate_session_manifest(
+        manifest,
+        origin,
+        trust["repository"],
+        current_version=upd_state.get("lastAppliedStableVersion"),
+    )
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    # Require cryptographic attestation for BOTH session-manifest.json and waa-session.mjs.
+    att_base = trust.get("attestationsBaseUrl")
+    _check(isinstance(att_base, str), "missing attestations endpoint")
+    m_att = json.loads(
+        _http_get_bytes(att_base + manifest_sha, _UPD_MAX_BUNDLE, timeout=15, accept="application/json").decode("utf-8")
+    )
+    c_att = json.loads(
+        _http_get_bytes(att_base + manifest["sha256"], _UPD_MAX_BUNDLE, timeout=15, accept="application/json").decode("utf-8")
+    )
+    m_bundles = m_att.get("attestations") if isinstance(m_att, dict) else None
+    c_bundles = c_att.get("attestations") if isinstance(c_att, dict) else None
+    _check(isinstance(m_bundles, list) and len(m_bundles) >= 1, "missing manifest attestation")
+    _check(isinstance(c_bundles, list) and len(c_bundles) >= 1, "missing client attestation")
+    m_ver = _verify_sigstore_bundle(m_bundles[0]["bundle"], trust, expected_subject_name="session-manifest.json")
+    c_ver = _verify_sigstore_bundle(c_bundles[0]["bundle"], trust, expected_subject_name="waa-session.mjs")
+    _check(hmac.compare_digest(m_ver["archiveSha256"], manifest_sha), "manifest att sha")
+    _check(hmac.compare_digest(c_ver["archiveSha256"], manifest["sha256"]), "client att sha")
+    _check(m_ver["commit"] == manifest["source_commit"] and c_ver["commit"] == manifest["source_commit"], "att commit")
+    if current_sha == manifest["sha256"]:
+        upd_state["lastAppliedStableVersion"] = manifest["version"]
+        upd_state["currentSha256"] = current_sha
+        upd_state["lastUpdateCheckAt"] = int(time.time())
+        _save_update_state(state_root, upd_state)
+        return {
+            "status": "up_to_date",
+            "channel": "stable",
+            "origin": origin,
+            "scriptPath": script_path,
+            "currentSha256": current_sha,
+            "latestSha256": current_sha,
+            "version": manifest["version"],
+            "tag": manifest["tag"],
+            "commit": manifest["source_commit"],
+            "updated": False,
+            "verified": True,
+            "signatureScheme": _UPD_SCHEME,
+        }
+    candidate = _http_get_bytes(client_url, _UPD_MAX_CLIENT, timeout=30)
+    _check(
+        len(candidate) == manifest["size"]
+        and hmac.compare_digest(hashlib.sha256(candidate).hexdigest(), manifest["sha256"]),
+        "stable client hash mismatch",
+    )
+    _validate_candidate_client(candidate, origin)
+    _atomic_replace_script(script_path, candidate)
+    upd_state["lastAppliedStableVersion"] = manifest["version"]
+    upd_state["currentSha256"] = manifest["sha256"]
+    upd_state["previousSha256"] = current_sha
+    upd_state["lastUpdateCheckAt"] = int(time.time())
+    _save_update_state(state_root, upd_state)
+    return {
+        "status": "updated",
+        "channel": "stable",
+        "origin": origin,
+        "scriptPath": script_path,
+        "previousSha256": current_sha,
+        "currentSha256": manifest["sha256"],
+        "latestSha256": manifest["sha256"],
+        "version": manifest["version"],
+        "tag": manifest["tag"],
+        "commit": manifest["source_commit"],
+        "updated": True,
+        "verified": True,
+        "signatureScheme": _UPD_SCHEME,
+    }
+
+
+def _perform_self_update(origin, state_root, manual=False, channel="hosted", server_hint=None):
+    script_path, current_sha = _script_path_and_sha()
+    trust = _load_trust_root(origin)
+    if trust is None:
+        return {
+            "status": "skipped_unverified_origin",
+            "channel": channel,
+            "origin": origin,
+            "scriptPath": script_path,
+            "currentSha256": current_sha,
+            "updated": False,
+            "verified": False,
+        }
+    root = _private_dir(state_root)
+    lock_path = os.path.join(root, "update.lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        # Re-read script hash after acquiring update lock in case a sibling just updated it.
+        script_path, current_sha = _script_path_and_sha()
+        upd_state = _load_update_state(root)
+        now_sec = int(time.time())
+
+        if channel == "stable":
+            return _run_stable_channel_update(origin, trust, root, upd_state, script_path, current_sha)
+
+        # Lightweight build metadata hint check (never trusted without Sigstore bundle + archive).
+        build_info = None
+        if not manual:
+            if (
+                isinstance(server_hint, str)
+                and bool(re.fullmatch(r"[0-9a-f]{64}", server_hint))
+                and server_hint == current_sha
+            ):
+                upd_state["currentSha256"] = current_sha
+                upd_state["lastUpdateCheckAt"] = now_sec
+                _save_update_state(root, upd_state)
+                return {
+                    "status": "up_to_date",
+                    "channel": "hosted",
+                    "origin": origin,
+                    "scriptPath": script_path,
+                    "currentSha256": current_sha,
+                    "latestSha256": current_sha,
+                    "updated": False,
+                    "verified": False,
+                }
+            if not server_hint:
+                raw_build = _http_get_bytes(
+                    origin + "/.well-known/waa-build.json",
+                    65536,
+                    timeout=15,
+                    accept="application/json",
+                )
+                build_info = json.loads(raw_build.decode("utf-8"))
+                hint_client = (
+                    build_info.get("files", {}).get("/waa-session.mjs")
+                    if isinstance(build_info, dict)
+                    else None
+                )
+                if isinstance(hint_client, str) and hint_client == current_sha:
+                    upd_state["currentSha256"] = current_sha
+                    upd_state["lastUpdateCheckAt"] = now_sec
+                    _save_update_state(root, upd_state)
+                    return {
+                        "status": "up_to_date",
+                        "channel": "hosted",
+                        "origin": origin,
+                        "scriptPath": script_path,
+                        "currentSha256": current_sha,
+                        "latestSha256": current_sha,
+                        "updated": False,
+                        "verified": False,
+                    }
+
+        # Fetch and cryptographically verify /_deploy/bundle BEFORE touching /_deploy/artifact.
+        bundle_bytes = _http_get_bytes(
+            origin + "/_deploy/bundle",
+            _UPD_MAX_BUNDLE,
+            timeout=20,
+            accept="application/json",
+        )
+        bundle = json.loads(bundle_bytes.decode("utf-8"))
+        verified = _verify_sigstore_bundle(bundle, trust, expected_subject_name="waa-hosted.tar.gz")
+        _check_not_downgrade(upd_state, verified)
+
+        # Cross-check /.well-known/waa-build.json if available.
+        if build_info is None:
+            try:
+                raw_build = _http_get_bytes(
+                    origin + "/.well-known/waa-build.json",
+                    65536,
+                    timeout=15,
+                    accept="application/json",
+                )
+                build_info = json.loads(raw_build.decode("utf-8"))
+            except Exception:
+                build_info = None
+        if isinstance(build_info, dict):
+            if build_info.get("signed") is True:
+                _check(
+                    build_info.get("sha256") == verified["archiveSha256"]
+                    and build_info.get("commit") == verified["commit"]
+                    and str(build_info.get("run")) == verified["run"]
+                    and str(build_info.get("attempt")) == verified["attempt"],
+                    "build metadata mismatch",
+                )
+
+        # Skip 45 MiB artifact download only when this exact verified archive & client hash are already cached.
+        if (
+            upd_state.get("lastVerifiedArchiveSha256") == verified["archiveSha256"]
+            and upd_state.get("lastVerifiedClientSha256") == current_sha
+        ):
+            upd_state["currentSha256"] = current_sha
+            upd_state["lastUpdateCheckAt"] = now_sec
+            _save_update_state(root, upd_state)
+            return {
+                "status": "up_to_date",
+                "channel": "hosted",
+                "origin": origin,
+                "scriptPath": script_path,
+                "currentSha256": current_sha,
+                "latestSha256": current_sha,
+                "commit": verified["commit"],
+                "run": verified["run"],
+                "attempt": verified["attempt"],
+                "integratedTime": verified["integratedTime"],
+                "archiveSha256": verified["archiveSha256"],
+                "updated": False,
+                "verified": True,
+                "artifactVerified": False,
+                "signatureScheme": _UPD_SCHEME,
+            }
+
+        # Stream /_deploy/artifact, verify compressed SHA-256 against signed DSSE subject, reconstruct client.
+        candidate = _build_client_from_verified_archive(origin, verified["archiveSha256"])
+        candidate_sha = hashlib.sha256(candidate).hexdigest()
+        if isinstance(build_info, dict) and isinstance(build_info.get("files"), dict):
+            expected_file_sha = build_info["files"].get("/waa-session.mjs")
+            if isinstance(expected_file_sha, str):
+                _check(
+                    hmac.compare_digest(candidate_sha, expected_file_sha),
+                    "build file sha mismatch",
+                )
+        _validate_candidate_client(candidate, origin)
+
+        updated = candidate_sha != current_sha
+        if updated:
+            _atomic_replace_script(script_path, candidate)
+
+        upd_state.update(
+            {
+                "currentSha256": candidate_sha,
+                "previousSha256": current_sha if updated else upd_state.get("previousSha256"),
+                "lastUpdateCheckAt": now_sec,
+                "lastAppliedRun": int(verified["run"]),
+                "lastAppliedAttempt": int(verified["attempt"]),
+                "lastAppliedIntegratedTime": int(verified["integratedTime"]),
+                "lastAppliedCommit": verified["commit"],
+                "lastVerifiedArchiveSha256": verified["archiveSha256"],
+                "lastVerifiedClientSha256": candidate_sha,
+            }
+        )
+        _save_update_state(root, upd_state)
+        res = {
+            "status": "updated" if updated else "up_to_date",
+            "channel": "hosted",
+            "origin": origin,
+            "scriptPath": script_path,
+            "currentSha256": candidate_sha,
+            "latestSha256": candidate_sha,
+            "commit": verified["commit"],
+            "run": verified["run"],
+            "attempt": verified["attempt"],
+            "integratedTime": verified["integratedTime"],
+            "archiveSha256": verified["archiveSha256"],
+            "updated": updated,
+            "verified": True,
+            "artifactVerified": True,
+            "signatureScheme": _UPD_SCHEME,
+        }
+        if updated:
+            res["previousSha256"] = current_sha
+        return res
+    finally:
+        os.close(lock_fd)
+
+
+def _maybe_auto_update(origin, state_root, device_dir, state, server_hint, no_auto_update):
+    if no_auto_update or os.environ.get("WAA_NO_AUTO_UPDATE") == "1":
+        return None
+    if _load_trust_root(origin) is None:
+        return None
+    try:
+        _, current_sha = _script_path_and_sha()
+        now_sec = int(time.time())
+        state["currentSha256"] = current_sha
+        hint = (
+            server_hint
+            if isinstance(server_hint, str) and bool(re.fullmatch(r"[0-9a-f]{64}", server_hint))
+            else None
+        )
+        last_check = state.get("lastUpdateCheckAt", 0)
+        if not isinstance(last_check, int):
+            last_check = 0
+        if hint and hint == current_sha:
+            state["lastUpdateCheckAt"] = now_sec
+            _save_state(device_dir, state)
+            return None
+        need_check = False
+        if hint and hint != current_sha:
+            last_fail_at = state.get("lastUpdateFailAt", 0)
+            last_fail_hint = state.get("lastUpdateFailHint")
+            if not (
+                isinstance(last_fail_at, int)
+                and last_fail_hint == hint
+                and (now_sec - last_fail_at) < _UPD_FAIL_COOLDOWN
+            ):
+                need_check = True
+        elif (now_sec - last_check) >= _UPD_CHECK_INTERVAL:
+            need_check = True
+        if not need_check:
+            return None
+        result = _perform_self_update(
+            origin, state_root, manual=False, channel="hosted", server_hint=hint
+        )
+        state["lastUpdateCheckAt"] = now_sec
+        state["currentSha256"] = result.get("currentSha256", current_sha)
+        state.pop("lastUpdateFailAt", None)
+        state.pop("lastUpdateFailHint", None)
+        _save_state(device_dir, state)
+        if result.get("updated"):
+            return {
+                "from": result.get("previousSha256"),
+                "to": result.get("currentSha256"),
+                "commit": result.get("commit"),
+            }
+        return None
+    except Exception:
+        try:
+            state["lastUpdateCheckAt"] = int(time.time())
+            state["lastUpdateFailAt"] = int(time.time())
+            if isinstance(server_hint, str):
+                state["lastUpdateFailHint"] = server_hint
+            _save_state(device_dir, state)
+        except Exception:
+            pass
+        return None
+
+
 # --- Private State Storage (0700 dir, 0600 files, flock) ---
 def _private_dir(path):
     path = os.path.abspath(path)
@@ -4291,10 +7189,12 @@ def _resolve_origin():
 def _parse_args(argv):
     _check(len(argv) >= 2, "usage")
     cmd = argv[1]
-    _check(cmd in ("register", "status", "poll", "send", "topic"), "unknown command")
+    _check(cmd in ("register", "status", "poll", "send", "topic", "update"), "unknown command")
     name = None
     state_root = os.environ.get("WAA_STATE_DIR") or None
     include_pending = False
+    no_auto_update = False
+    channel = "hosted"
     rest = argv[2:]
     i = 0
     while i < len(rest):
@@ -4317,12 +7217,24 @@ def _parse_args(argv):
             _check(cmd == "poll", "--include-pending only valid for poll")
             include_pending = True
             i += 1
+        elif arg == "--no-auto-update":
+            no_auto_update = True
+            i += 1
+        elif arg == "--channel":
+            _check(cmd == "update" and i + 1 < len(rest), "missing --channel")
+            channel = rest[i + 1]
+            i += 2
+        elif arg.startswith("--channel="):
+            _check(cmd == "update", "--channel only valid for update")
+            channel = arg.split("=", 1)[1]
+            i += 1
         elif arg.startswith("-"):
             raise _WaaError("unknown option: " + arg)
         else:
             _check(name is None, "unexpected extra argument")
             name = arg
             i += 1
+    _check(channel in ("hosted", "stable"), "invalid channel")
     if name is None:
         name = "My AI"
     _check(_valid_name(name), "invalid name")
@@ -4330,7 +7242,7 @@ def _parse_args(argv):
         home = os.path.expanduser("~")
         _check(bool(home) and os.path.isabs(home), "no home directory; pass --state-dir")
         state_root = os.path.join(home, ".waa-companions")
-    return cmd, name, state_root, include_pending
+    return cmd, name, state_root, include_pending, no_auto_update, channel
 
 
 def _emit(obj):
@@ -4407,7 +7319,30 @@ def _waa_py_main():
     os.umask(0o077)
     try:
         origin = _resolve_origin()
-        cmd, name, state_root, include_pending = _parse_args(sys.argv)
+        cmd, name, state_root, include_pending, no_auto_update, channel = _parse_args(sys.argv)
+        if cmd == "update":
+            try:
+                res = _perform_self_update(origin, state_root, manual=True, channel=channel)
+                _emit(res)
+                return
+            except Exception as err:
+                try:
+                    sp, cs = _script_path_and_sha()
+                except Exception:
+                    sp, cs = "", ""
+                _emit(
+                    {
+                        "status": "verification_failed",
+                        "channel": channel,
+                        "origin": origin,
+                        "scriptPath": sp,
+                        "currentSha256": cs,
+                        "updated": False,
+                        "verified": False,
+                        "reason": str(err) if isinstance(err, _WaaError) else type(err).__name__,
+                    }
+                )
+                sys.exit(1)
         root = _private_dir(state_root)
         slot = hashlib.sha256(_json_bytes([origin, name])).hexdigest()
         device_dir = _private_dir(os.path.join(root, slot))
@@ -4536,19 +7471,23 @@ def _waa_py_main():
                     return
                 state["linked"] = True
                 _save_state(device_dir, state)
-                _emit(
-                    {
-                        "status": "linked",
-                        "linked": True,
-                        "id": st.get("id"),
-                        "name": st.get("name", name),
-                        "engine": st.get("engine", "agent"),
-                        "chats": st.get("chats", 0),
-                        "pendingTurns": st.get("pendingTurns", 0),
-                        "awaitingLocalReply": list(state["pending"].keys()),
-                        "stateDir": device_dir,
-                    }
+                upd_info = _maybe_auto_update(
+                    origin, state_root, device_dir, state, st.get("clientSha256"), no_auto_update
                 )
+                out_st = {
+                    "status": "linked",
+                    "linked": True,
+                    "id": st.get("id"),
+                    "name": st.get("name", name),
+                    "engine": st.get("engine", "agent"),
+                    "chats": st.get("chats", 0),
+                    "pendingTurns": st.get("pendingTurns", 0),
+                    "awaitingLocalReply": list(state["pending"].keys()),
+                    "stateDir": device_dir,
+                }
+                if upd_info:
+                    out_st["clientUpdated"] = upd_info
+                _emit(out_st)
                 return
 
             if cmd == "poll":
@@ -4668,19 +7607,23 @@ def _waa_py_main():
                     )
                     return
                 state["linked"] = True
+                upd_info = _maybe_auto_update(
+                    origin, state_root, device_dir, state, nxt.get("clientSha256"), no_auto_update
+                )
                 job = nxt.get("job")
                 if not job:
                     _save_state(device_dir, state)
-                    _emit(
-                        {
-                            "status": "linked",
-                            "linked": True,
-                            "hasWork": False,
-                            "alreadyDelivered": False,
-                            "unreadCount": 0,
-                            "newMessages": [],
-                        }
-                    )
+                    out_idle = {
+                        "status": "linked",
+                        "linked": True,
+                        "hasWork": False,
+                        "alreadyDelivered": False,
+                        "unreadCount": 0,
+                        "newMessages": [],
+                    }
+                    if upd_info:
+                        out_idle["clientUpdated"] = upd_info
+                    _emit(out_idle)
                     return
 
                 thread = job["thread"]

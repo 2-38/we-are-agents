@@ -3,6 +3,7 @@ import { ECDH, randomInt, createPublicKey, verify } from "node:crypto";
 import { encode, decode } from "./channel.js";
 export function rooms({
   origin,
+  clientSha256,
   phoneConfig = [],
   writable,
   openConnection = writable,
@@ -34,6 +35,7 @@ export function rooms({
   const saved = contacts(db, sql, check, token);
   const dialogs = dialogStore({
     origin,
+    clientSha256,
     audit,
     hash,
     registered: (owner, bot) => phone.canOffer({ owner }, bot),
