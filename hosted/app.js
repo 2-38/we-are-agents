@@ -5931,6 +5931,33 @@ function createChatView() {
   $("chatPendingChip").onclick = () => {
     if (view?.isGroup && view.id) void groupManager.openManage(view.id);
   };
+  function sendFailed(v, error) {
+    const message =
+      error.name === "QuotaExceededError"
+        ? tr(
+            "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。",
+            "Couldn’t send because cloud storage is full. Your draft is still here.",
+          )
+        : error.name === "RateLimitError"
+          ? tr(
+              "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。",
+              "The service is busy. Your draft is still here. Try sending again in a moment.",
+            )
+          : tr(
+              "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
+              "We couldn’t confirm delivery. If the message hasn’t arrived, try sending the same text again.",
+            );
+    if (v.pending) v.pending.warning = message;
+    status(message);
+  }
+  function readSucceeded(v) {
+    // A failed poll temporarily replaces the send warning. A successful read
+    // only confirms delivery if it contains the authenticated pending message.
+    if (!v.pending) status();
+    else if (v.readFailed)
+      status(v.input?.value === v.pending.text ? v.pending.warning : "");
+    v.readFailed = false;
+  }
   function compose(v) {
     const t = v.t;
     if (!t || t.closed || !v.link || t.mode < 0 || (!t.host && !t.mode)) {
@@ -5976,8 +6003,9 @@ function createChatView() {
       }
       send.disabled = true;
       input.readOnly = true;
+      let packet;
       try {
-        const packet =
+        packet =
           v.pending?.text === text ? v.pending.packet : await v.link.seal(text);
         if (!inView(v)) return;
         v.pending = { text, packet };
@@ -5992,23 +6020,9 @@ function createChatView() {
         status();
         await refreshThread(v);
       } catch (error) {
-        if (inView(v))
-          status(
-            error.name === "QuotaExceededError"
-              ? tr(
-                  "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。",
-                  "Couldn’t send because cloud storage is full. Your draft is still here.",
-                )
-              : error.name === "RateLimitError"
-                ? tr(
-                    "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。",
-                    "The service is busy. Your draft is still here. Try sending again in a moment.",
-                  )
-                : tr(
-                    "送信結果を確認できませんでした。届いていなければ、同じ内容で再試行できます。",
-                    "We couldn’t confirm delivery. If the message hasn’t arrived, try sending the same text again.",
-                  ),
-          );
+        // A read may already have authenticated this packet despite a lost response.
+        if (inView(v) && (!packet || v.pending?.packet === packet))
+          sendFailed(v, error);
       } finally {
         input.readOnly = false;
         send.disabled = false;
@@ -6611,7 +6625,7 @@ function createChatView() {
         v.rows.push(...rows);
         v.after = rows.at(-1).seq;
       }
-      if (!v.pending) status();
+      readSucceeded(v);
       paint(v, older);
       // An outgoing-only page and reopening an already-read chat need no receipt.
       // If delivery failed, the next read still carries our previous cursor.
@@ -6634,6 +6648,7 @@ function createChatView() {
       if (page.after && t.more) setTimeout(() => refreshThread(v), 0);
     } catch (e) {
       if (!active()) return;
+      v.readFailed = true;
       const offline = ["TypeError", "TimeoutError", "RateLimitError"].includes(
         e.name,
       );
@@ -6761,13 +6776,14 @@ function createChatView() {
       }
       send.disabled = true;
       input.readOnly = true;
+      let packet;
       try {
         const epoch = v.t.keyEpoch;
         if (!v.link.hasEpoch(epoch)) {
           await refreshGroup(v);
           if (!inView(v) || !v.link?.hasEpoch(v.t.keyEpoch)) throw Error();
         }
-        const packet =
+        packet =
           v.pending?.text === text && v.pending?.epoch === v.t.keyEpoch
             ? v.pending.packet
             : await v.link.seal(text, v.t.keyEpoch);
@@ -6784,23 +6800,9 @@ function createChatView() {
         status();
         await refreshGroup(v);
       } catch (error) {
-        if (inView(v))
-          status(
-            error.name === "QuotaExceededError"
-              ? tr(
-                  "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。",
-                  "Couldn’t send because cloud storage is full. Your draft is still here.",
-                )
-              : error.name === "RateLimitError"
-                ? tr(
-                    "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。",
-                    "The service is busy. Your draft is still here. Try sending again in a moment.",
-                  )
-                : tr(
-                    "送信結果を確認できませんでした。鍵が更新された可能性があるため、もう一度送信できます。",
-                    "We couldn’t confirm delivery. The group key may have rotated—please try again.",
-                  ),
-          );
+        // A read may already have authenticated this packet despite a lost response.
+        if (inView(v) && (!packet || v.pending?.packet === packet))
+          sendFailed(v, error);
       } finally {
         input.readOnly = false;
         send.disabled = false;
@@ -7107,7 +7109,7 @@ function createChatView() {
         v.rows.push(...rows);
         v.after = rows.at(-1).seq;
       }
-      if (!v.pending) status();
+      readSucceeded(v);
       paintGroup(v, older);
       if (
         !older &&
@@ -7133,6 +7135,7 @@ function createChatView() {
       if (page.after && g.more) setTimeout(() => refreshGroup(v), 0);
     } catch (e) {
       if (!active()) return;
+      v.readFailed = true;
       const offline = ["TypeError", "TimeoutError", "RateLimitError"].includes(
         e.name,
       );

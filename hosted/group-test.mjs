@@ -1,3 +1,4 @@
+import { retryOfflineDraft } from "./offline-test.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -230,8 +231,7 @@ test("Pattern 1 (3 own AIs) + PRF vault cross-browser decrypt + zero-plaintext D
 
   // Owner sends first topic from Watch
   const ownerSecretMsg = "保存ボタンの文言を3体で相談して！";
-  await alice.page.fill("#chatComposer textarea", ownerSecretMsg);
-  await alice.page.click("#chatSend");
+  await retryOfflineDraft(alice.page, ownerSecretMsg);
   await alice.page.waitForSelector(
     `#chatLog .message p:has-text("${ownerSecretMsg}")`,
   );

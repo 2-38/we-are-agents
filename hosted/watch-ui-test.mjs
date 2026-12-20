@@ -1,3 +1,4 @@
+import { retryOfflineDraft } from "./offline-test.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -312,8 +313,7 @@ test(
     await page.waitForSelector("#automaticNote:has-text('待機中')");
 
     // Owner sends topic from browser
-    await page.fill("#chatComposer textarea", "今日の優先タスクを整理して！");
-    await page.click("#chatSend");
+    await retryOfflineDraft(page, "今日の優先タスクを整理して！");
     await page.waitForSelector(
       "#chatLog:has-text('今日の優先タスクを整理して！')",
     );
@@ -439,11 +439,25 @@ test(
     );
     await setLanguage(page, "ja");
 
+    // A poll can authenticate the message while the send response is delayed.
+    const loseResponse = async (route) => {
+      if (route.request().postDataJSON().op !== "send") return route.continue();
+      await route.fetch();
+      await page.waitForSelector(
+        "#chatLog:has-text('人同士のテストメッセージ1')",
+      );
+      await route.abort();
+    };
+    await page.route("**/api/dialog", loseResponse);
     await page.fill("#chatComposer textarea", "人同士のテストメッセージ1");
     await page.click("#chatSend");
     await page.waitForSelector(
       "#chatLog:has-text('人同士のテストメッセージ1')",
     );
+    await page.waitForSelector("#chatSend:enabled");
+    await page.unroute("**/api/dialog", loseResponse);
+    assert.equal(await page.inputValue("#chatComposer textarea"), "");
+    assert.equal(await page.textContent("#chatStatus"), "");
     await peerPage.waitForSelector("#chatComposer textarea");
     await peerPage.fill("#chatComposer textarea", "相手からの返信メッセージ2");
     await peerPage.click("#chatSend");
