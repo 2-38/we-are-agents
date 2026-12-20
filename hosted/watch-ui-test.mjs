@@ -1619,3 +1619,61 @@ chatTest(
     }
   },
 );
+chatTest(
+  "sharing form keeps unsaved edits through Back, Escape and cancelled save",
+  async ({ page, input, back, open }) => {
+    const note = page.locator("#boundaryNote");
+    const dialog = page.locator("#boundaryDialog");
+    const edit = async () => {
+      if (!(await page.isVisible("#chatBoundaryEdit")))
+        await page.click("#chatMenuToggle");
+      await page.click("#chatBoundaryEdit");
+      await note.waitFor();
+    };
+    await edit();
+    await note.fill("最初の変更");
+    page.once("dialog", (d) => d.dismiss());
+    await page.goBack();
+    assert.ok(await input.isVisible(), "Back navigated behind the editor");
+    assert.ok(await dialog.isVisible());
+    assert.ok((await note.inputValue()) === "最初の変更");
+    await page.click("#boundarySave");
+    await page.click("#cancelStepUp");
+    await page.waitForSelector("#boundarySave:enabled");
+    assert.match(await page.innerText("#boundaryStatus"), /未保存/);
+    assert.ok((await note.inputValue()) === "最初の変更");
+    await page.click("#boundarySave");
+    await page.click("#signStepUp");
+    await dialog.waitFor({ state: "hidden" });
+    await setLanguage(page, "en");
+    await edit();
+    assert.ok((await note.inputValue()) === "最初の変更");
+    await note.fill("Unsaved note");
+    page.once("dialog", (d) => d.dismiss());
+    await page.keyboard.press("Escape");
+    assert.ok(await dialog.isVisible());
+    assert.ok((await note.inputValue()) === "Unsaved note");
+    page.once("dialog", (d) => d.accept());
+    await page.click("#boundaryCancel");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await note.count(), 0);
+    await edit();
+    assert.ok((await note.inputValue()) === "最初の変更");
+    await page.click("#boundaryCancel");
+    await back();
+    await open(false);
+    await edit();
+    assert.ok(!(await note.inputValue()));
+    await note.fill("Revised");
+    await page.click("#boundarySave");
+    await page.click("#signStepUp");
+    await dialog.waitFor({ state: "hidden" });
+    await edit();
+    assert.ok((await note.inputValue()) === "Revised");
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
+    assert.ok(await input.isVisible());
+    await page.goBack();
+    await page.waitForSelector("#cloudIndex button.cloudRow:visible");
+  },
+);

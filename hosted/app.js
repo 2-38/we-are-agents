@@ -6603,6 +6603,13 @@ function createChatView() {
   addEventListener("popstate", (event) => {
     if (!inView(view) || !view.source || event.state?.waaChat || location.hash)
       return;
+    // Back dismisses the editor first. Keep the underlying chat and its
+    // original Back destination, without putting form contents in history.
+    if ($("boundaryDialog").open) {
+      history.pushState({ waaChat: true }, "", "/");
+      boundaryEditor.requestClose();
+      return;
+    }
     const { panel: source, top } = view.source;
     navigate(source);
     scrollTo(0, top);
@@ -9483,6 +9490,8 @@ function createBoundaryEditor() {
   let ctx = null,
     activePreset = "custom",
     baseRevision = 0,
+    initial = null,
+    saving = false,
     busy = false,
     epoch = 0;
 
@@ -9566,6 +9575,7 @@ function createBoundaryEditor() {
     }
   }
   function unmountFields() {
+    initial = null;
     fieldsHost.replaceChildren();
     shareInput = neverInput = blockedInput = noteInput = null;
   }
@@ -9593,11 +9603,57 @@ function createBoundaryEditor() {
     blockedInput.value = (policy?.blockedTerms ?? []).join("\n");
     noteInput.value = policy?.note ?? "";
     setPresetUi(policy?.preset ?? "custom");
+    initial = fieldValues();
+  }
+  function fieldValues() {
+    return [
+      activePreset,
+      shareInput.value,
+      neverInput.value,
+      blockedInput.value,
+      noteInput.value,
+    ];
+  }
+  function hasChanges() {
+    return (
+      initial && fieldValues().some((value, index) => value !== initial[index])
+    );
+  }
+  function changed() {
+    setStatus(
+      hasChanges()
+        ? tr("未保存の変更があります。", "You have unsaved changes.")
+        : "",
+    );
+  }
+  fieldsHost.addEventListener("input", changed);
+  function requestClose() {
+    if (saving) return;
+    if (
+      hasChanges() &&
+      !confirm(
+        tr("保存していない変更を破棄しますか？", "Discard unsaved changes?"),
+      )
+    )
+      return;
+    close();
+  }
+  function beforeUnload(event) {
+    if (!hasChanges()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }
+  function setSaving(value) {
+    saving = cancelBtn.disabled = value;
+    for (const field of fieldsHost.querySelectorAll("textarea"))
+      field.readOnly = value;
+    setBusy(value);
   }
   function close() {
     epoch++;
     ctx = null;
-    busy = false;
+    removeEventListener("beforeunload", beforeUnload);
+    setSaving(false);
     setStatus("");
     unmountFields();
     lockedBox.hidden = true;
@@ -9706,7 +9762,7 @@ function createBoundaryEditor() {
       neverInput.value = tpl.neverShare;
       noteInput.value = tpl.note;
       setPresetUi(key);
-      setStatus("");
+      changed();
     };
   }
   unlockBtn.onclick = run(async () => {
@@ -9758,26 +9814,25 @@ function createBoundaryEditor() {
     clearBtn.hidden = false;
     setStatus("");
   };
-  cancelBtn.onclick = () => close();
-  dialog.addEventListener("cancel", () => {
-    epoch++;
-    ctx = null;
-    unmountFields();
+  cancelBtn.onclick = requestClose;
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    requestClose();
   });
   clearBtn.onclick = run(async () => {
     if (!ctx || busy || baseRevision < 1) return;
     if (
       !confirm(
         tr(
-          "この会話の共有の境界設定を削除しますか？",
-          "Clear the sharing boundary for this chat?",
+          "この会話の境界を削除しますか？ 未保存の変更も破棄されます。",
+          "Clear the boundary for this chat? Any unsaved changes will be discarded.",
         ),
       )
     )
       return;
     const cur = ctx,
       runEpoch = epoch;
-    setBusy(true);
+    setSaving(true);
     setStatus(tr("削除しています…", "Clearing…"));
     try {
       await api("personal", {
@@ -9798,7 +9853,7 @@ function createBoundaryEditor() {
           ),
         );
     } finally {
-      if (runEpoch === epoch) setBusy(false);
+      if (runEpoch === epoch) setSaving(false);
     }
   });
   form.onsubmit = (e) => {
@@ -9851,7 +9906,7 @@ function createBoundaryEditor() {
         );
         return;
       }
-      setBusy(true);
+      setSaving(true);
       setStatus(tr("暗号化して保存しています…", "Encrypting and saving…"));
       try {
         const nextRevision = baseRevision + 1;
@@ -9895,22 +9950,28 @@ function createBoundaryEditor() {
         if (runEpoch !== epoch || !ctx) return;
         cur.onSaved?.(res.boundary);
         close();
-      } catch {
+      } catch (error) {
         if (runEpoch === epoch && ctx)
           setStatus(
-            tr(
-              "保存できませんでした。別端末で更新された場合は一度閉じて開き直してください。",
-              "Couldn’t save. If updated on another device, close and reopen.",
-            ),
+            error.approvalMessage
+              ? tr(
+                  "{0} 入力内容は未保存です。この画面からもう一度保存できます。",
+                  "{0} Your edits are unsaved. You can save again here.",
+                  error.approvalMessage,
+                )
+              : tr(
+                  "保存結果を確認できません。入力は残っています。通信を確認してください。別の画面で更新した場合は、閉じて開き直すと最新の設定を確認できます。",
+                  "Could not confirm the save. Your edits are still here. Check your connection. If you edited elsewhere, close and reopen to see the latest settings.",
+                ),
           );
       } finally {
-        if (runEpoch === epoch) setBusy(false);
+        if (runEpoch === epoch) setSaving(false);
       }
     })();
   };
   return {
     open(options) {
-      if (!login || !scope) return;
+      if (!login || !scope || dialog.open) return;
       const runEpoch = ++epoch;
       ctx = { ...options };
       const agentNames = (options.agents || [])
@@ -9928,10 +9989,13 @@ function createBoundaryEditor() {
             )
           : tr("対象：{0}", "Target: {0}", options.title),
       );
-      if (!dialog.open) dialog.showModal();
+      addEventListener("beforeunload", beforeUnload);
+      dialog.showModal();
+      dialog.scrollTop = 0;
       void loadCurrent(ctx, runEpoch);
     },
     close,
+    requestClose,
   };
 }
 const boundaryEditor = createBoundaryEditor();
