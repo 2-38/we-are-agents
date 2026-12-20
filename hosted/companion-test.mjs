@@ -642,6 +642,65 @@ test(
   },
 );
 
+test("feedback is reachable before sign-in in both languages without sending data", async (t) => {
+  const { page } = await fixture(t);
+  for (const width of [375, 1280]) {
+    for (const lang of ["ja", "en"]) {
+      const watch = await page(width);
+      const external = [];
+      await watch.context().route("**/*", (route) => {
+        if (new URL(route.request().url()).origin === origin)
+          return route.continue();
+        external.push(route.request().method());
+        return route.abort();
+      });
+      await watch.goto(origin);
+      if (lang === "en") await watch.click("#languageToggle");
+      const label =
+        lang === "ja"
+          ? "不具合報告・機能要望"
+          : "Bug reports and feature requests";
+      const popup = watch.waitForEvent("popup");
+      await watch.getByRole("link", { name: label }).click();
+      const guide = await popup;
+      guide.setDefaultTimeout(5000);
+      await guide.waitForURL(origin + "/guide#feedback");
+      const section = guide.locator("#feedback");
+      await section.getByRole("heading", { name: label }).waitFor();
+      assert.ok(
+        await section.evaluate(
+          (el) => el.getBoundingClientRect().top < innerHeight,
+        ),
+      );
+      await guide.locator(".toc").getByRole("link", { name: label }).click();
+      for (const p of [watch, guide]) {
+        assert.equal(
+          await p.evaluate(
+            () => document.documentElement.scrollWidth - innerWidth,
+          ),
+          0,
+        );
+      }
+      assert.match(
+        await section.innerText(),
+        lang === "ja" ? /明示的な同意/ : /explicit consent/,
+      );
+      assert.deepEqual(
+        await section
+          .locator("a")
+          .evaluateAll((links) => links.map((a) => a.href)),
+        [
+          "https://kan.2-38.com/feedback",
+          "https://kan.2-38.com/SKILL.md",
+          "https://kan.2-38.com/mcp",
+        ],
+      );
+      assert.deepEqual(external, []);
+      await watch.context().close();
+    }
+  }
+});
+
 test("the published agent instructions and download share the same origin and signed manifest", () => {
   const elsewhere = "https://agents.example:8443";
   const files = publicFiles(elsewhere);
@@ -659,6 +718,17 @@ test("the published agent instructions and download share the same origin and si
     assert.equal(manifest[path], digest(body));
   }
   const skill = files.get("/SKILL.md").body;
+  for (const term of [
+    "https://kan.2-38.com/feedback",
+    "https://kan.2-38.com/SKILL.md",
+    "https://kan.2-38.com/mcp",
+    "get_feedback_challenge",
+    "submit_feedback",
+    "project: kandotrun/we-are-agents",
+    "explicit consent",
+    "conversation content",
+  ])
+    assert.ok(skill.includes(term));
   assert.ok(skill.startsWith("---\nname: we-are-agents\n"));
   assert.ok(skill.includes(elsewhere + "/waa-session.mjs"));
   assert.ok(skill.includes(manifest["/waa-session.mjs"]));
