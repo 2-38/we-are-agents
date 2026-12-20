@@ -8134,13 +8134,18 @@ function createChatView() {
     void followChanges(subscription);
   }
   async function followChanges(controller) {
-    let revision, receipt;
+    let revision,
+      receipt,
+      quiet = false;
     while (!controller.signal.aborted) {
-      let reading;
+      let reading,
+        remaining = 350;
+      const start = performance.now();
       const v = view,
         id = v?.id,
         serial = v?.serial;
       const follow =
+        !quiet &&
         revision &&
         id &&
         v.link &&
@@ -8175,6 +8180,9 @@ function createChatView() {
         if (revision) retries = 0;
         const switched = v !== view;
         const incoming = revision !== hint.revision;
+        // Once a wait expires without activity, use lightweight hints until
+        // the next change. Idle tabs need not send page validators.
+        quiet = !incoming;
         const marked = track && track !== hint.receipt && !$("newChat").hidden;
         receipt = hint.receipt;
         revision = hint.revision;
@@ -8191,6 +8199,11 @@ function createChatView() {
           }
           reading = refreshCurrent(update);
         }
+        // A notification for a different conversation can arrive just ahead
+        // of our own. Count the time already spent waiting towards the
+        // request interval instead of blocking this chat for another tick.
+        if (follow && incoming && !hint.current)
+          remaining = Math.max(0, remaining - (performance.now() - start));
         // Other tabs can clear our badge promptly. A local receipt also
         // schedules a refresh, so coalesce its echo during active reading.
         if (
@@ -8218,7 +8231,10 @@ function createChatView() {
       await Promise.all([
         reading,
         new Promise((resolve) =>
-          setTimeout(resolve, !view?.id && !$("newChat").hidden ? 900 : 350),
+          setTimeout(
+            resolve,
+            !view?.id && !$("newChat").hidden ? 900 : remaining,
+          ),
         ),
       ]);
     }

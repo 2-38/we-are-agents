@@ -1416,3 +1416,34 @@ chatTest(
     assert.ok(sent[1] > sent[0]);
   },
 );
+
+chatTest(
+  "a dropped following read recovers the last message once without an online event",
+  async ({ page, back, open, input, first }) => {
+    await back();
+    await open(false);
+    const dropped = Promise.withResolvers();
+    let intercept = true;
+    await page.route("**/api/dialog", async (route) => {
+      if (!intercept || !route.request().postDataJSON().follow)
+        return route.continue();
+      intercept = false;
+      const response = await route.fetch();
+      const { page: update } = await response.json();
+      dropped.resolve(update?.messages?.length);
+      await route.abort("failed");
+    });
+    const waiting = page.waitForRequest(
+      (r) => r.url().endsWith("/api/dialog") && r.postDataJSON().follow,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await waiting;
+    await input.fill("keep this draft");
+    await runOneAgentTurn(first, "last packet");
+    assert.equal(await dropped.promise, 1);
+    await page.getByText("last packet", { exact: true }).waitFor();
+    assert.equal(await page.locator("#chatLog .message").count(), 1);
+    assert.equal(await input.inputValue(), "keep this draft");
+    assert.ok(await input.evaluate((el) => document.activeElement === el));
+  },
+);
