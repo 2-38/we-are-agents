@@ -19,6 +19,29 @@ import {
 } from "./vault.js";
 import { createHash, createPublicKey, verify } from "node:crypto";
 
+// Display only. Use public object IDs, never credentials, ticket material,
+// keys or verification codes. A member ID belongs to one group only.
+function displayTag(kind, id) {
+  return createHash("sha256")
+    .update("watch-display/" + kind + "/" + id)
+    .digest("hex")
+    .slice(0, 8)
+    .toUpperCase();
+}
+
+function tagNamesakes(rows, kind, title) {
+  const firstByName = new Map();
+  for (const row of rows) {
+    const key = title(row).normalize("NFKC").toLowerCase();
+    const first = firstByName.get(key);
+    if (!first) firstByName.set(key, row);
+    else {
+      first.displayTag ??= displayTag(kind, first.id);
+      row.displayTag = displayTag(kind, row.id);
+    }
+  }
+}
+
 // A saved permission limits one named recipient. It never admits anyone.
 export function contacts(db, sql, check, token) {
   db.exec(`pragma foreign_keys=ON;
@@ -399,6 +422,11 @@ export function dialogStore({
       order by (t.grant_mode=-1) desc,t.changed desc,t.id`)
         .all(s.owner, s.owner, s.owner, s.owner, now() - day)
         .map((t) => ({ ...visible(t, s.owner), unread: !!t.unread }));
+    tagNamesakes(
+      threads.filter((t) => t.mode >= 0),
+      "thread",
+      (t) => (t.selfChat ? t.selfName + " ↔ " + t.name : t.name),
+    );
     offers?.addTo(s, invites, threads);
     const groups = agents?.groupList?.(s) ?? [];
     return groups.length ? { invites, threads, groups } : { invites, threads };
@@ -2005,15 +2033,6 @@ function continuousChats({
       return { ok: true };
     });
   }
-  // Display only. Use public object IDs, never credentials, ticket material,
-  // keys or verification codes. A member ID belongs to one group only.
-  function displayTag(kind, id) {
-    return createHash("sha256")
-      .update("watch-display/" + kind + "/" + id)
-      .digest("hex")
-      .slice(0, 8)
-      .toUpperCase();
-  }
   function overview(s) {
     const own = devices(s.owner).map((d) => ({
       ...describe(d),
@@ -2718,12 +2737,9 @@ function continuousChats({
        where m.owner=? and m.hidden=0
        order by (m.status='pending') desc, (m.role='owner' and pending_count>0) desc, g.changed desc, g.id`,
     ).all(s.owner);
-    const labels = new Map();
     const groups = rows.map((r) => {
       const parts = groupParticipants(r.id, s.owner);
       const displayName = groupDisplayName(r, parts);
-      const label = displayName.normalize("NFKC").toLowerCase();
-      labels.set(label, (labels.get(label) || 0) + 1);
       const bSummary =
         r.member_status === "active"
           ? boundarySummary(s.owner, "group", r.id)
@@ -2765,11 +2781,7 @@ function continuousChats({
         ...(bSummary ? { boundary: bSummary } : {}),
       };
     });
-    for (const group of groups) {
-      const label = group.displayName.normalize("NFKC").toLowerCase();
-      if (labels.get(label) > 1)
-        group.displayTag = displayTag("group", group.id);
-    }
+    tagNamesakes(groups, "group", (g) => g.displayName);
     return groups;
   }
   function prepareGroupCreate(s, x) {

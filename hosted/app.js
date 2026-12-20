@@ -5934,6 +5934,7 @@ function createChatView() {
   function reset() {
     hasChats = false;
     groupTags.clear();
+    threadTags.clear();
     discardDrafts();
     leaveView();
     clearIndex();
@@ -5994,13 +5995,18 @@ function createChatView() {
             ? tr("未読", "Unread")
             : tr("会話中", "Active");
   }
+  const threadTags = new Map();
+  function threadLabel(t) {
+    const title = t.selfChat ? t.selfName + " ↔ " + t.name : t.name;
+    return taggedName(title, t.displayTag || threadTags.get(t.id));
+  }
   function addThread(container, t) {
     const row = button(container, "", () => showThread(t.id));
     row.className = "cloudRow";
     // Keep pending approvals visible alongside the action covering all of them.
     if (t.mode < 0 || t.approved) row.classList.add("pendingChat");
     const name = element(row, "span");
-    element(name, "b", t.selfChat ? t.selfName + " ↔ " + t.name : t.name);
+    element(name, "b", threadLabel(t));
     element(
       name,
       "small",
@@ -6211,6 +6217,9 @@ function createChatView() {
   }
   function drawIndex({ threads, invites, groups = [] }) {
     rememberGroupTags(groups);
+    threadTags.clear();
+    for (const t of threads)
+      if (t.displayTag) threadTags.set(t.id, t.displayTag);
     for (const t of threads)
       if (t.closed) discardDraft(drafts.get(draftKey(t.id, false)));
     for (const g of groups)
@@ -6644,7 +6653,7 @@ function createChatView() {
           : tr("この申請を断りますか？", "Decline this request?")
         : tr("この申請を取り消しますか？", "Withdraw this request?"),
     }[op];
-    if (warning && !confirm(warning)) return;
+    if (warning && !confirm(warning + "\n" + $("chatName").textContent)) return;
     v.saving = true;
     try {
       await request(op, {
@@ -7038,9 +7047,7 @@ function createChatView() {
       waiting = t.mode < 0;
     syncChatLayout(!waiting && !!v.link);
     $("cloudChat").hidden = false;
-    $("chatName").textContent = t.selfChat
-      ? t.selfName + " ↔ " + t.name
-      : t.name;
+    $("chatName").textContent = threadLabel(t);
     ui($("chatState"), rowTitle({ ...t, unread: false }));
     const sourceText = tr(
       "{0}{1}{2}",
@@ -7100,7 +7107,7 @@ function createChatView() {
         boundaryEditor.open({
           targetKind: bm.targetKind,
           targetId: bm.targetId,
-          title: t.selfChat ? t.selfName + " ↔ " + t.name : t.name,
+          title: threadLabel(t),
           agents: bm.agents,
           allAgents: bm.agents,
           onSaved(nextSummary) {
@@ -7567,7 +7574,13 @@ function createChatView() {
       ),
       decline: tr("参加申請を取り消しますか？", "Withdraw your join request?"),
     }[op];
-    if (warning && !confirm(warning)) return;
+    if (
+      warning &&
+      !confirm(
+        op === "leave" ? warning : warning + "\n" + $("chatName").textContent,
+      )
+    )
+      return;
     v.saving = true;
     try {
       await api("group", {

@@ -58,3 +58,24 @@ test("history pages remain chronological and grant checks stay live across reads
   assert.throws(() => call("read"));
   assert.equal(call("read", {}, "b").messages.length, 50);
 });
+
+test("only visible namesakes get stable chat labels regardless of list order", (t) => {
+  const { db, call } = fixture();
+  t.after(() => db.close());
+  const list = () => call("list").threads;
+  assert.equal(list()[0].displayTag, undefined);
+  db.exec("insert into users values('c')");
+  db.prepare(
+    "insert into chat_threads(id,room,guest,pub,label,origin,grant_mode,created,changed) values(?,'room','c','other','Ｂ','watch',1,1,1)",
+  ).run("c".repeat(43));
+  const both = list();
+  assert.equal(both.length, 2);
+  for (const row of both) assert.match(row.displayTag, /^[A-F0-9]{8}$/);
+  assert.notEqual(both[0].displayTag, both[1].displayTag);
+  db.exec("update chat_threads set changed=2 where guest='b'");
+  assert.equal(list()[0].displayTag, both[1].displayTag);
+  assert.equal(list()[1].displayTag, both[0].displayTag);
+  db.exec("update chat_threads set host_hidden=1 where guest='c'");
+  assert.equal(list().length, 1);
+  assert.equal(list()[0].displayTag, undefined);
+});
