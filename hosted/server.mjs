@@ -319,6 +319,9 @@ async function beginPasskey(b, s, sid, ip) {
       "autochat",
       "selfchat",
       "rekeySelf",
+      "groupCreate",
+      "groupApply",
+      "groupAddAgents",
       "unlock",
       "reconnect",
       "unregister",
@@ -336,6 +339,9 @@ async function beginPasskey(b, s, sid, ip) {
       "autochat",
       "selfchat",
       "rekeySelf",
+      "groupCreate",
+      "groupApply",
+      "groupAddAgents",
       "reconnect",
       "unregister",
     ].includes(mode);
@@ -367,23 +373,29 @@ async function beginPasskey(b, s, sid, ip) {
           ? agents.prepareSelf(s, b.target)
           : mode === "rekeySelf"
             ? agents.prepareRekeySelf(s, b.target)
-            : mode === "unlock"
-              ? (b.ref ?? null)
-              : mode === "unregister"
-                ? b.ref
-                : phone
-                  ? dispatch.phone.prepare(s, mode, b.ref)
-                  : mode === "remove"
-                    ? b.ref
-                    : mode === "lost"
-                      ? [...sessions.values()].find(
-                          (x) =>
-                            x.ref === b.ref &&
-                            x !== s &&
-                            x.owner === owner &&
-                            x.end > now(),
-                        )
-                      : null;
+            : mode === "groupCreate"
+              ? agents.prepareGroupCreate(s, b.target)
+              : mode === "groupApply"
+                ? agents.prepareGroupApply(s, b.target)
+                : mode === "groupAddAgents"
+                  ? agents.prepareGroupAddAgents(s, b.target)
+                  : mode === "unlock"
+                    ? (b.ref ?? null)
+                    : mode === "unregister"
+                      ? b.ref
+                      : phone
+                        ? dispatch.phone.prepare(s, mode, b.ref)
+                        : mode === "remove"
+                          ? b.ref
+                          : mode === "lost"
+                            ? [...sessions.values()].find(
+                                (x) =>
+                                  x.ref === b.ref &&
+                                  x !== s &&
+                                  x.owner === owner &&
+                                  x.end > now(),
+                              )
+                            : null;
   if (mode === "lost") check(target);
   if (confirming) check(s);
   const user = confirming ? owner : token();
@@ -462,6 +474,33 @@ async function confirmAccountChange(p, owner, checkKeys, credentialId) {
     return {
       retained: true,
       ...agents.rekeySelf(session, p.target),
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
+  }
+  if (p.mode === "groupCreate") {
+    ensureVaultSalt(owner);
+    return {
+      retained: true,
+      ...agents.createGroup(session, p.target),
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
+  }
+  if (p.mode === "groupApply") {
+    ensureVaultSalt(owner);
+    return {
+      retained: true,
+      ...agents.applyGroup(session, p.target),
+      credentialId,
+      vault: vaultView(owner, credentialId),
+    };
+  }
+  if (p.mode === "groupAddAgents") {
+    ensureVaultSalt(owner);
+    return {
+      retained: true,
+      ...agents.addGroupAgents(session, p.target),
       credentialId,
       vault: vaultView(owner, credentialId),
     };
@@ -688,6 +727,10 @@ async function api(action, b, req, res, ip) {
   if (action === "companion") {
     check(!s && b.login === undefined);
     return agents.request(b, ip);
+  }
+  if (action === "group") {
+    check(s && b.login === sid);
+    return agents.groupHandle(s, b, ip);
   }
   if (action === "personal") {
     if (b.op === "preview" || b.op === "cancel") {

@@ -44,6 +44,8 @@ async function api(action, body = {}) {
     ["me", "permissions", "bots", "contacts", "preview"].includes(action) ||
     (action === "personal" &&
       ["preview", "overview", "getBoundary"].includes(body.op)) ||
+    (action === "group" &&
+      ["list", "read", "previewInvite"].includes(body.op)) ||
     (action === "dialog" &&
       ["read", "list", "preview", "offerPreview"].includes(body.op));
   const r = await traffic(() => {
@@ -153,9 +155,15 @@ import {
   tryUnlockCachedVault,
   sealOwnerBoundary,
   openOwnerBoundary,
+  prepareGroupCreate,
+  openGroupChannel,
+  sealGroupEpochForTargets,
+  sealCurrentGroupKeyForAgents,
 } from "./vault.js";
 import {
   chatFormat,
+  groupInviteFormat,
+  groupInviteCode,
   chatToken,
   prfInput,
   deriveVaultKek,
@@ -968,6 +976,11 @@ async function refresh() {
   if (login && me.login === login) {
     drawKeys(vaultState.keys);
     renderVaultBox();
+    if (pendingGroupInvite && !session) {
+      const inv = pendingGroupInvite;
+      pendingGroupInvite = null;
+      void groupManager.openJoin(inv);
+    }
   }
 }
 let pendingCeremonyPrf = null;
@@ -2802,6 +2815,8 @@ history.replaceState(null, "", "/");
 const enrollFormat = /^enroll\.([\w-]{43})$/;
 let enrollment = enrollFormat.exec(fragment)?.[1];
 if (enrollment) fragment = "devices";
+let pendingGroupInvite = groupInviteFormat.test(fragment) ? fragment : null;
+if (pendingGroupInvite) fragment = "watch";
 if (["first", "first-pickle"].includes(fragment)) {
   $("role").value = "agent";
   $("role").onchange?.();
@@ -2831,13 +2846,18 @@ let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
 const mirrors = new Map();
 const initialIntro = labelOf($("intro")),
   initialStart = labelOf($("start"));
-if (joining)
+if (joining || pendingGroupInvite)
   ui(
     $("intro"),
-    tr(
-      "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
-      "You’re invited. Sign in or create an account in this tab to review the invite before you request to join.",
-    ),
+    pendingGroupInvite
+      ? tr(
+          "グループ会話の招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
+          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite before you request to join.",
+        )
+      : tr(
+          "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
+          "You’re invited. Sign in or create an account in this tab to review the invite before you request to join.",
+        ),
   );
 function navigate(target) {
   $("simpleInvite").hidden = true;
@@ -3135,6 +3155,47 @@ function drawMessages(feed, items, limit) {
       continue;
     }
     const line = element(feed, "div");
+    if (m.group) {
+      const isOwnWatch = m.via === "watch" && m.isOwnAccount;
+      const author =
+        m.via === "watch"
+          ? m.isOwnAccount
+            ? tr("自分（オーナー）", "You (owner)")
+            : tr("{0}（オーナー）", "{0} (owner)", m.senderOwnerName || "Owner")
+          : m.isOwnAccount
+            ? m.senderAgentName || tr("自分の AI", "Your AI")
+            : m.senderOwnerName && m.senderAgentName
+              ? m.senderOwnerName + " / " + m.senderAgentName
+              : m.senderAgentName ||
+                m.senderOwnerName ||
+                tr("相手の AI", "Their AI");
+      line.className = isOwnWatch
+        ? "message outgoing owner-msg"
+        : m.isOwnAccount
+          ? "message outgoing"
+          : "message";
+      const avatarChar =
+        typeof author === "string"
+          ? Array.from(author)[0] || "?"
+          : tr(
+              Array.from(author.ja)[0] || "?",
+              Array.from(author.en)[0] || "?",
+            );
+      element(line, "span", avatarChar).className = "avatar";
+      element(line, "strong", author);
+      element(
+        line,
+        "span",
+        m.via === "cli"
+          ? m.isOwnAccount
+            ? tr("自分の AI", "Your AI")
+            : tr("相手の AI", "Their AI")
+          : "Watch",
+      ).className = "tag via";
+      element(line, "time", clockFormat.format(m.at));
+      element(line, "p", m.text);
+      continue;
+    }
     const isOwnerWatch = m.automatic && m.via === "watch" && m.sent;
     const author =
       m.automatic && m.via === "watch"
@@ -3649,6 +3710,12 @@ $("inspect").onclick = run(async () => {
   if (!login || session || !value.startsWith(location.origin + "/#"))
     throw Error();
   fragment = value.slice(location.origin.length + 2);
+  if (groupInviteFormat.test(fragment)) {
+    const inv = fragment;
+    fragment = "";
+    await groupManager.openJoin(inv);
+    return;
+  }
   if (!validInvite(fragment)) {
     fragment = "";
     throw Error();
@@ -3767,6 +3834,21 @@ addEventListener("hashchange", () => {
     enrollment = ref;
     navigate("devices");
     scrollTo(0, 0);
+    return;
+  }
+  if (groupInviteFormat.test(candidate) && !session) {
+    if (login) {
+      void groupManager.openJoin(candidate);
+    } else {
+      pendingGroupInvite = candidate;
+      ui(
+        $("intro"),
+        tr(
+          "グループ会話の招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
+          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite before you request to join.",
+        ),
+      );
+    }
     return;
   }
   if (panels.includes(candidate)) return navigate(candidate);
@@ -5075,8 +5157,13 @@ function createChatView() {
     status();
     $("chatMenu").open = false;
     $("chatMenu").hidden = true;
+    $("groupMenuBar").hidden = true;
+    $("groupLeaveBtn").hidden = true;
+    $("chatPendingChip").hidden = true;
+    $("chatPendingChip").textContent = "";
     $("chatBoundaryChip").hidden = true;
     $("chatBoundaryChip").textContent = "";
+    ui($("chatEnd"), tr("会話を終了", "End chat"));
     $("cloudChat").hidden =
       $("chatBody").hidden =
       $("chatApproval").hidden =
@@ -5149,7 +5236,10 @@ function createChatView() {
   }
   function resume() {
     if (!canPaint()) return;
-    if (view?.id) void refreshThread(view);
+    if (view?.id) {
+      if (view.isGroup) void refreshGroup(view);
+      else void refreshThread(view);
+    }
     if (hasChats || view?.room) void refreshIndex();
   }
   function sourceFor(t) {
@@ -5352,15 +5442,60 @@ function createChatView() {
     open.id = "receiveApproved";
     open.className = "";
   }
-  function drawIndex({ threads, invites }) {
+  function groupRowBadge(g) {
+    if (g.closed) return tr("終了", "Ended");
+    if (g.memberStatus === "pending")
+      return tr("承認待ち", "Awaiting approval");
+    if (g.memberStatus === "removed") return tr("退出済み", "Left");
+    if (g.pendingCount > 0)
+      return tr("参加申請 {0}", "{0} request", g.pendingCount);
+    if (g.unread) return tr("未読", "Unread");
+    return tr("グループ", "Group");
+  }
+  function addGroupRow(container, g) {
+    const row = button(container, "", () => showGroup(g.id));
+    row.className = "cloudRow groupRow";
+    row.dataset.groupId = g.id;
+    const name = element(row, "span");
+    element(name, "b", g.displayName);
+    element(
+      name,
+      "small",
+      joinLabels(
+        [
+          tr(
+            "グループ · メンバー {0}人 · AI {1}台",
+            "Group · {0} member(s) · {1} AI(s)",
+            g.memberCount,
+            g.agentCount,
+          ),
+          formatChatDate(g.changed),
+        ],
+        " · ",
+      ),
+    );
+    const badge = element(row, "span", groupRowBadge(g));
+    badge.className = "chatBadge";
+    if (!g.closed && (g.unread || g.pendingCount > 0))
+      badge.classList.add("attention");
+  }
+  function drawIndex({ threads, invites, groups = [] }) {
     const open = threads.filter((t) => !t.closed);
     const pending = open.filter((t) => t.mode < 0 && !t.approved);
     const approved = open.filter((t) => t.approved);
     const deliveries = approved.filter((t) => t.host && t.preparing);
+    const activeGroups = groups.filter(
+      (g) => !g.closed && g.memberStatus !== "removed",
+    );
+    const endedGroups = groups.filter(
+      (g) => g.closed || g.memberStatus === "removed",
+    );
     const list = $("cloudIndex"),
       history = $("cloudHistory");
-    $("newChat").hidden = !open.some((t) => t.unread || (t.mode < 0 && t.host));
-    list.hidden = !open.length && !invites.length;
+    $("newChat").hidden =
+      !open.some((t) => t.unread || (t.mode < 0 && t.host)) &&
+      !activeGroups.some((g) => g.unread || g.pendingCount > 0);
+    list.hidden = !open.length && !invites.length && !activeGroups.length;
     ui(
       $("homeTitle"),
       list.hidden ? tr("会話を始める", "Start a chat") : tr("会話", "Chats"),
@@ -5378,6 +5513,18 @@ function createChatView() {
     group(list, tr("承認済み", "Approved"), approved);
     if (deliveries.length) addDelivery(list, deliveries);
     group(list, tr("参加申請", "Join request"), pending);
+    if (activeGroups.length) {
+      const head = element(list, "div");
+      head.className = "cloudIndexHead";
+      element(head, "h2", tr("グループ会話（E2EE）", "Group chats (E2EE)"));
+      const createBtn = button(head, tr("グループを作る", "Create group"), () =>
+        groupManager.openCreate(),
+      );
+      createBtn.className = "sub small";
+      const box = element(list, "div");
+      box.className = "cloudRows";
+      for (const g of activeGroups) addGroupRow(box, g);
+    }
     group(
       list,
       tr("クラウド会話", "Cloud chats"),
@@ -5385,9 +5532,10 @@ function createChatView() {
     );
     group(list, tr("送った招待", "Sent invitations"), invites, addInvite);
     const records = threads.filter((t) => t.mode >= 0);
+    const hasHistory = records.length > 0 || groups.length > 0;
     ui(
       $("cloudHistoryHint"),
-      records.length
+      hasHistory
         ? tr(
             "本文は暗号化して期限なしで保存しています。会話を始めたブラウザで開いてください。",
             "Encrypted messages are stored indefinitely. Open each chat in the browser where you started it.",
@@ -5399,8 +5547,20 @@ function createChatView() {
     );
     group(
       history,
+      tr("継続中のグループ", "Active groups"),
+      activeGroups.filter((g) => g.memberStatus === "active"),
+      addGroupRow,
+    );
+    group(
+      history,
       tr("継続中", "Active"),
       records.filter((t) => !t.closed),
+    );
+    group(
+      history,
+      tr("終了したグループ", "Ended groups"),
+      endedGroups,
+      addGroupRow,
     );
     group(
       history,
@@ -5749,15 +5909,28 @@ function createChatView() {
   };
   $("bothWays").onclick = run(() => decide("allow", true));
   $("oneWay").onclick = run(() => decide("allow", false));
-  $("declineChat").onclick = run(() => decide("decline"));
+  $("declineChat").onclick = run(() =>
+    view?.isGroup ? decideGroup("decline") : decide("decline"),
+  );
   $("chatEnd").onclick = run(() => {
     $("chatMenu").open = false;
-    return decide("end");
+    return view?.isGroup ? decideGroup("end") : decide("end");
   });
   $("chatForget").onclick = run(() => {
     $("chatMenu").open = false;
-    return decide("forget");
+    return view?.isGroup ? decideGroup("forget") : decide("forget");
   });
+  $("groupLeaveBtn").onclick = run(() => {
+    $("chatMenu").open = false;
+    return decideGroup("leave");
+  });
+  $("groupManageBtn").onclick = () => {
+    $("chatMenu").open = false;
+    if (view?.isGroup && view.id) void groupManager.openManage(view.id);
+  };
+  $("chatPendingChip").onclick = () => {
+    if (view?.isGroup && view.id) void groupManager.openManage(view.id);
+  };
   function compose(v) {
     const t = v.t;
     if (!t || t.closed || !v.link || t.mode < 0 || (!t.host && !t.mode)) {
@@ -6214,7 +6387,8 @@ function createChatView() {
       if (res.unlocked) {
         v.keyIssue = null;
         ui($("chatKeyStatus"), "");
-        await refreshThread(v);
+        if (v.isGroup) await refreshGroup(v);
+        else await refreshThread(v);
         return;
       }
       ui(
@@ -6483,13 +6657,517 @@ function createChatView() {
       if (v.serial === serial) v.busy = false;
     }
   }
+  async function showGroup(id) {
+    leaveView();
+    hasChats = true;
+    const v = (view = { login, id, isGroup: true, rows: [], after: 0 });
+    navigate("chat");
+    scrollTo(0, 0);
+    status(tr("グループ会話を開いています…", "Opening group chat…"));
+    await refreshGroup(v);
+  }
+  async function decideGroup(op) {
+    const v = view;
+    if (!inView(v) || !v.isGroup || !v.id || v.saving) return;
+    const warning = {
+      end: tr(
+        "このグループ会話を終了しますか？　これ以降は全員が閲覧のみになり、参加中の AI もすべて止まります。",
+        "End this group chat? Everyone will only be able to read history, and all participating AIs will stop.",
+      ),
+      leave: tr(
+        "このグループから退出しますか？　参加させている自分の AI も外れ、残りのメンバーが鍵を更新します。",
+        "Leave this group? Your participating AIs will also be removed, and remaining members will rotate the group key.",
+      ),
+      forget: tr(
+        "自分の履歴からこのグループを削除しますか？　元に戻せません。",
+        "Delete this group from your history? This cannot be undone.",
+      ),
+      decline: tr("参加申請を取り消しますか？", "Withdraw your join request?"),
+    }[op];
+    if (warning && !confirm(warning)) return;
+    v.saving = true;
+    try {
+      await api("group", {
+        op,
+        id: v.id,
+        ...(op === "decline" ? { memberId: v.t?.memberId } : {}),
+      });
+      if (!inView(v)) return;
+      personal.invalidate();
+      if (op === "forget" || op === "decline") {
+        navigate("watch");
+        void refreshIndex();
+        return;
+      }
+      v.serial = (v.serial || 0) + 1;
+      v.busy = false;
+      await refreshGroup(v);
+    } finally {
+      v.saving = false;
+    }
+  }
+  function composeGroup(v) {
+    const g = v.t;
+    if (
+      !g ||
+      g.closed ||
+      g.memberStatus !== "active" ||
+      g.needsRekey ||
+      !v.link
+    ) {
+      $("chatComposer").replaceChildren();
+      v.input = null;
+      return;
+    }
+    if (v.input) return;
+    const input = (v.input = element($("chatComposer"), "textarea"));
+    uiAttribute(
+      input,
+      "placeholder",
+      tr(
+        "自分（オーナー）としてグループへ送る…",
+        "Send a message to the group as owner...",
+      ),
+    );
+    uiAttribute(input, "aria-label", tr("メッセージ", "Message"));
+    input.rows = 1;
+    input.autocomplete = "off";
+    input.maxLength = 4096;
+    const fitInput = () => {
+      input.style.height = "auto";
+      input.style.height =
+        Math.min(120, Math.max(40, input.scrollHeight)) + "px";
+    };
+    input.addEventListener("input", fitInput);
+    const send = button($("chatComposer"), tr("送信", "Send"), async () => {
+      if (
+        !inView(v) ||
+        send.disabled ||
+        !v.link ||
+        v.t.closed ||
+        v.t.memberStatus !== "active" ||
+        !input.value.trim()
+      )
+        return;
+      const text = input.value;
+      if (new TextEncoder().encode(text).length > 4096) {
+        status(
+          tr(
+            "1件は4096バイトまでです。短く分けて送ってください。",
+            "Messages can be up to 4,096 bytes. Split this into shorter messages.",
+          ),
+        );
+        return;
+      }
+      send.disabled = true;
+      input.readOnly = true;
+      try {
+        const epoch = v.t.keyEpoch;
+        if (!v.link.hasEpoch(epoch)) {
+          await refreshGroup(v);
+          if (!inView(v) || !v.link?.hasEpoch(v.t.keyEpoch)) throw Error();
+        }
+        const packet =
+          v.pending?.text === text && v.pending?.epoch === v.t.keyEpoch
+            ? v.pending.packet
+            : await v.link.seal(text, v.t.keyEpoch);
+        if (!inView(v)) return;
+        v.pending = { text, epoch: v.t.keyEpoch, packet };
+        const result = await api("group", { op: "send", id: v.id, ...packet });
+        if (!inView(v)) return;
+        if (v.pending?.packet === packet) {
+          v.pending = null;
+          input.value = "";
+          input.style.height = "";
+        }
+        v.sent = result.seq;
+        status();
+        await refreshGroup(v);
+      } catch (error) {
+        if (inView(v))
+          status(
+            error.name === "QuotaExceededError"
+              ? tr(
+                  "クラウドの保存容量が足りず、送信できませんでした。入力内容は残しています。",
+                  "Couldn’t send because cloud storage is full. Your draft is still here.",
+                )
+              : error.name === "RateLimitError"
+                ? tr(
+                    "通信が混み合っています。入力内容は残しています。少し待ってから送信してください。",
+                    "The service is busy. Your draft is still here. Try sending again in a moment.",
+                  )
+                : tr(
+                    "送信結果を確認できませんでした。鍵が更新された可能性があるため、もう一度送信できます。",
+                    "We couldn’t confirm delivery. The group key may have rotated—please try again.",
+                  ),
+          );
+      } finally {
+        input.readOnly = false;
+        send.disabled = false;
+      }
+    });
+    send.className = "";
+    send.id = "chatSend";
+    input.onkeydown = (e) => {
+      if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        send.click();
+      }
+    };
+  }
+  function paintGroup(v, older) {
+    if (!inView(v) || !canPaint()) return;
+    const g = v.t;
+    const waiting = g.memberStatus === "pending";
+    const removed = g.memberStatus === "removed";
+    syncChatLayout(!waiting && !!v.link);
+    $("cloudChat").hidden = false;
+    $("chatName").textContent = g.displayName;
+    ui(
+      $("chatState"),
+      g.closed
+        ? tr("終了", "Ended")
+        : waiting
+          ? tr("承認待ち", "Awaiting approval")
+          : removed
+            ? tr("退出済み", "Left")
+            : tr("E2EE · 鍵v{0}", "E2EE · Key v{0}", g.keyEpoch),
+    );
+    const metaText = tr(
+      "グループ会話（E2EE） · メンバー {0}人 · AI {1}台{2}",
+      "E2EE group chat · {0} member(s) · {1} AI(s){2}",
+      g.members.length,
+      g.agents.length,
+      g.closed || removed
+        ? tr(" · 履歴のみ", " · History only")
+        : tr(" · 本文の保存期限なし", " · Messages kept indefinitely"),
+    );
+    ui($("chatSource"), metaText);
+    ui($("chatMenuMeta"), metaText);
+    $("chatApproval").hidden = !waiting;
+    $("chatMenu").hidden = waiting;
+    $("groupMenuBar").hidden = waiting || removed;
+    $("chatActions").hidden = waiting;
+    $("groupLeaveBtn").hidden =
+      waiting || removed || g.closed || g.role === "owner";
+    $("chatEnd").hidden = waiting || removed || g.closed || g.role !== "owner";
+    ui($("chatEnd"), tr("グループを終了", "End group"));
+    $("chatForget").hidden = !(g.closed || removed);
+    $("chatBody").hidden = waiting || !v.link;
+    $("activeComparison").hidden = true;
+    $("chatDirect").hidden = true;
+    $("talkTogether").hidden = true;
+    $("automaticNote").hidden = waiting || !v.link;
+    if (!$("automaticNote").hidden) {
+      ui(
+        $("automaticNote"),
+        g.needsRekey
+          ? tr(
+              "メンバー変更に伴い鍵を更新しています…",
+              "Rotating group key after membership change…",
+            )
+          : tr(
+              "メンバー {0}人 · AI {1}台",
+              "{0} member(s) · {1} AI(s)",
+              g.members.length,
+              g.agents.length,
+            ),
+      );
+    }
+    const pendingCnt = g.pendingMembers?.length || 0;
+    const pendChip = $("chatPendingChip");
+    pendChip.hidden = !pendingCnt || g.closed || g.role !== "owner";
+    if (!pendChip.hidden) {
+      ui(
+        pendChip,
+        tr("参加申請 {0}件を確認", "Review {0} join request(s)", pendingCnt),
+      );
+    }
+    const bm = g.memberStatus === "active" && !g.closed ? g.boundaryMeta : null;
+    $("chatBoundaryBar").hidden = !bm;
+    const chipEl = $("chatBoundaryChip");
+    if (bm) {
+      const badgeEl = $("chatBoundaryBadge");
+      const badgeLabel = boundaryBadgeLabel(bm.boundary);
+      badgeEl.hidden = !badgeLabel;
+      if (badgeLabel) ui(badgeEl, badgeLabel);
+      chipEl.hidden = !badgeLabel;
+      if (badgeLabel) ui(chipEl, badgeLabel);
+      const openBoundary = () => {
+        $("chatMenu").open = false;
+        boundaryEditor.open({
+          targetKind: "group",
+          targetId: g.id,
+          title: g.displayName,
+          agents: bm.agents,
+          allAgents: bm.allAgents || bm.agents,
+          onSaved(nextSummary) {
+            if (v.t?.boundaryMeta) v.t.boundaryMeta.boundary = nextSummary;
+            const nextLabel = boundaryBadgeLabel(nextSummary);
+            badgeEl.hidden = !nextLabel;
+            if (nextLabel) ui(badgeEl, nextLabel);
+            chipEl.hidden = !nextLabel;
+            if (nextLabel) ui(chipEl, nextLabel);
+            personal.invalidate();
+          },
+        });
+      };
+      $("chatBoundaryEdit").onclick = openBoundary;
+      chipEl.onclick = openBoundary;
+    } else {
+      chipEl.hidden = true;
+      chipEl.textContent = "";
+    }
+    const keyPanel = $("chatKeyPanel");
+    if (waiting || v.link || !v.keyIssue || v.keyIssue === "missing") {
+      keyPanel.hidden = true;
+    } else if (v.keyIssue === "locked") {
+      keyPanel.hidden = false;
+      ui(
+        $("chatKeyTitle"),
+        tr("パスキーでグループの鍵をひらく", "Unlock group key with passkey"),
+      );
+      ui(
+        $("chatKeyHint"),
+        tr(
+          "このグループの鍵はパスキーで保護されています。パスキーで本人確認すると、履歴と入力欄がすぐに開きます。",
+          "This group’s key is protected by your passkey. Verify with your passkey to view messages and reply.",
+        ),
+      );
+      $("chatKeyAction").hidden = false;
+      ui(
+        $("chatKeyAction"),
+        tr("パスキーでグループの鍵をひらく", "Unlock group key with passkey"),
+      );
+      $("chatKeyAction").onclick = run(() => unlockThreadKey(v));
+    }
+    if (waiting) {
+      $("comparison").hidden = false;
+      $("comparison").textContent = v.inviteCode || "";
+      ui(
+        $("approvalTitle"),
+        tr("グループ参加の照合コード", "Group join verification code"),
+      );
+      $("prepareChat").hidden = true;
+      $("chatDecisions").hidden = true;
+      ui(
+        $("compareHint"),
+        tr(
+          "グループ作成者にこの照合コードを伝えてください。承認されると暗号化グループが開きます。",
+          "Share this verification code with the group creator. Once approved, the encrypted group will open here.",
+        ),
+      );
+      ui($("declineChat"), tr("申請を取り消す", "Withdraw request"));
+    }
+    composeGroup(v);
+    if (!waiting && v.link) {
+      const log = $("chatLog");
+      if (v.dirty || !log.childElementCount) {
+        const scroll = log.scrollHeight,
+          top = log.scrollTop;
+        const near = scroll - top - log.clientHeight < 64;
+        log.replaceChildren();
+        drawMessages(log, v.rows, v.rows.length + 1);
+        if (!v.rows.length)
+          element(
+            log,
+            "p",
+            g.closed || removed
+              ? tr("発言はありません。", "No messages.")
+              : tr(
+                  "最初の話題を送るか、メンバーや AI を追加しましょう。",
+                  "Send the first topic or invite members and AIs from the menu.",
+                ),
+          ).className = "hint";
+        $("chatOlder").hidden = !v.older;
+        if (older) log.scrollTop = log.scrollHeight - scroll + top;
+        else log.scrollTop = near || v.sent ? log.scrollHeight : top;
+        v.dirty = false;
+        v.sent = 0;
+      }
+    }
+  }
+  async function refreshGroup(v, older = false) {
+    if (!inView(v) || v.busy || !canPaint()) return;
+    v.busy = true;
+    const serial = (v.serial = (v.serial || 0) + 1);
+    const active = () => inView(v) && v.serial === serial && canPaint();
+    try {
+      const page = older
+        ? { before: v.rows[0]?.seq }
+        : v.after
+          ? { after: v.after }
+          : {};
+      const g = await api("group", { op: "read", id: v.id, ...page });
+      if (!active()) return;
+      v.t = g;
+      if (g.memberStatus === "pending") {
+        if (g.inviteId && g.hostPub && g.memberPub) {
+          v.inviteCode = await groupInviteCode(
+            g.id,
+            g.inviteId,
+            g.hostPub,
+            g.memberPub,
+          );
+        }
+        status();
+        paintGroup(v, false);
+        return;
+      }
+      const keySig = JSON.stringify(g.keys || []);
+      if (!v.link || v.keySig !== keySig) {
+        try {
+          v.link = await openGroupChannel(scope, g);
+          v.keySig = keySig;
+          v.keyIssue = null;
+        } catch (err) {
+          if (!active()) return;
+          if (err?.code === "VAULT_LOCKED") {
+            v.keyIssue = "locked";
+            status();
+            paintGroup(v, false);
+            return;
+          }
+          v.keyIssue = "missing";
+          status(
+            tr(
+              "このブラウザにグループの鍵がありません。グループ作成・参加に使ったブラウザで開くか、パスキー同期を有効にしてください。",
+              "The group key isn’t in this browser. Open it where you created/joined the group or use a synced passkey.",
+            ),
+          );
+          paintGroup(v, false);
+          return;
+        }
+      }
+      if (!active()) return;
+      if (
+        g.needsRekey &&
+        g.memberStatus === "active" &&
+        !g.closed &&
+        !v.rotating
+      ) {
+        v.rotating = true;
+        try {
+          const rot = await sealGroupEpochForTargets(
+            location.origin,
+            g.id,
+            g.keyEpoch + 1,
+            g.members,
+            g.agents,
+          );
+          await api("group", { op: "rotate", id: g.id, ...rot });
+          v.rotating = false;
+          v.busy = false;
+          if (active()) await refreshGroup(v, false);
+          return;
+        } catch {
+          v.rotating = false;
+        }
+      }
+      const rows = [];
+      for (const m of g.messages) {
+        if (!active()) return;
+        if (
+          !Number.isSafeInteger(m.seq) ||
+          m.seq <= (rows.at(-1)?.seq ?? page.after ?? 0) ||
+          (older && m.seq >= page.before) ||
+          !Number.isSafeInteger(m.sent)
+        )
+          throw Error();
+        let text;
+        try {
+          if (m.kind !== "text") throw Error();
+          text = await v.link.open(m);
+        } catch {
+          rows.push({ seq: m.seq, at: m.sent, unverified: true });
+          continue;
+        }
+        if (!active()) return;
+        if (m.mid === v.pending?.packet.mid) {
+          v.pending = null;
+          if (v.input?.value === text) v.input.value = "";
+        }
+        rows.push({
+          group: true,
+          seq: m.seq,
+          at: m.sent,
+          via: m.via,
+          isOwnAccount: m.isOwnAccount,
+          senderAgent: m.senderAgent,
+          senderAgentName: m.senderAgentName,
+          senderOwnerName: m.senderOwnerName,
+          text,
+        });
+      }
+      if (!active()) return;
+      v.dirty = v.dirty || !v.after || rows.length > 0;
+      if (older || !v.after) v.older = g.more;
+      if (older) v.rows.unshift(...rows);
+      else if (rows.length) {
+        v.rows.push(...rows);
+        v.after = rows.at(-1).seq;
+      }
+      if (!v.pending) status();
+      paintGroup(v, older);
+      if (
+        !older &&
+        rows.some(
+          (m) => !(m.via === "watch" && m.isOwnAccount) && !m.unverified,
+        )
+      )
+        v.ackDue = v.after;
+      if (
+        !older &&
+        v.ackDue > (g.seen ?? 0) &&
+        !v.marking &&
+        !v.rows.some((m) => m.unverified) &&
+        active()
+      ) {
+        v.marking = true;
+        void api("group", { op: "mark", id: g.id, seq: v.ackDue })
+          .catch(() => {})
+          .finally(() => {
+            v.marking = false;
+          });
+      }
+      if (page.after && g.more) setTimeout(() => refreshGroup(v), 0);
+    } catch (e) {
+      if (!active()) return;
+      const offline = ["TypeError", "TimeoutError", "RateLimitError"].includes(
+        e.name,
+      );
+      status(
+        offline
+          ? tr(
+              "通信が戻るとグループ会話を更新します。",
+              "We’ll refresh the group chat when you’re back online.",
+            )
+          : tr(
+              "グループ会話を確認できませんでした。会話一覧から開き直してください。",
+              "We couldn’t open this group chat. Return to Chats and try again.",
+            ),
+      );
+      if (!offline) {
+        $("cloudChat").hidden = true;
+        $("chatLog").replaceChildren();
+      }
+    } finally {
+      if (v.serial === serial) v.busy = false;
+    }
+  }
   $("chatOlder").onclick = () => {
-    if (view?.id) void refreshThread(view, true);
+    if (view?.id) {
+      if (view.isGroup) void refreshGroup(view, true);
+      else void refreshThread(view, true);
+    }
   };
   setInterval(() => {
     if (!canPaint()) return;
     if (view?.id) {
-      if (!view.t?.closed) void refreshThread(view);
+      if (!view.t?.closed) {
+        if (view.isGroup) void refreshGroup(view);
+        else void refreshThread(view);
+      }
     } else if (hasChats) void refreshIndex();
   }, 3000);
   return {
@@ -6501,10 +7179,755 @@ function createChatView() {
     resume,
     hasView: () => !!view,
     open: showThread,
+    openGroup: showGroup,
+    refreshActiveGroup() {
+      if (view?.isGroup && view.id) void refreshGroup(view);
+    },
     receiveApproved,
   };
 }
 const cloud = createChatView();
+
+function createGroupManager() {
+  const createDlg = $("groupCreateDialog");
+  const joinDlg = $("groupJoinDialog");
+  const manageDlg = $("groupManageDialog");
+  const inviteShare = shareActions(
+    $("groupInviteLink"),
+    $("groupShareInvite"),
+    $("groupCopyInvite"),
+    $("groupInviteShareStatus"),
+  );
+  let createAgents = [];
+  let createBusy = false;
+  let joinState = null;
+  let joinBusy = false;
+  let manageGroupId = null;
+  let manageBusy = false;
+
+  async function passkeyConfirm(mode, target) {
+    const { id, options } = await api("begin", { mode, target });
+    const { response, prf } = await runPasskeyGet(options);
+    const result = await api("finish", { id, response });
+    if (result.vault && result.credentialId && scope) {
+      await applyPasskeyPrf(prf, result.vault, result.credentialId, scope);
+      renderVaultBox();
+    } else {
+      prf.bytes?.fill(0);
+    }
+    return result;
+  }
+
+  function renderAgentCheckboxes(container, agents, defaultChecked) {
+    container.replaceChildren();
+    for (const a of agents) {
+      const lbl = document.createElement("label");
+      lbl.className = "choice";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = a.id;
+      cb.checked = defaultChecked;
+      lbl.append(cb);
+      lbl.append(document.createTextNode(a.name));
+      container.append(lbl);
+    }
+  }
+
+  async function openCreate() {
+    if (!login || createBusy) return;
+    ui($("groupCreateStatus"), "");
+    $("groupCreateName").value = "";
+    $("groupCreateSubmit").disabled = false;
+    try {
+      const ov = await api("personal", { op: "overview" });
+      createAgents = ov.agents || [];
+    } catch {
+      createAgents = [];
+    }
+    renderAgentCheckboxes(
+      $("groupCreateAgents"),
+      createAgents,
+      createAgents.length > 0,
+    );
+    $("groupCreateNoAgents").hidden = createAgents.length > 0;
+    if (!createDlg.open) createDlg.showModal();
+  }
+
+  $("groupCreateCancel").onclick = () => {
+    if (!createBusy && createDlg.open) createDlg.close();
+  };
+  $("groupCreateForm").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!login || createBusy) return;
+    const rawName = $("groupCreateName").value.trim();
+    if (rawName && (rawName.length > 40 || /[\p{Cc}\p{Cf}]/u.test(rawName))) {
+      ui(
+        $("groupCreateStatus"),
+        tr(
+          "グループ名は 40 文字以内で入力してください。",
+          "Group name must be 40 characters or fewer.",
+        ),
+      );
+      return;
+    }
+    const chosenIds = new Set(
+      [...$("groupCreateAgents").querySelectorAll("input:checked")].map(
+        (i) => i.value,
+      ),
+    );
+    const chosenAgents = createAgents.filter((a) => chosenIds.has(a.id));
+    createBusy = true;
+    $("groupCreateSubmit").disabled = true;
+    ui(
+      $("groupCreateStatus"),
+      tr("パスキーで確認してください。", "Confirm with your passkey."),
+    );
+    let backup = null;
+    try {
+      const prepared = await prepareGroupCreate(scope, chosenAgents, {
+        withBackup: true,
+      });
+      backup = prepared.backup;
+      const result = await passkeyConfirm("groupCreate", {
+        ...prepared.payload,
+        name: rawName,
+        language: interfaceLanguage(),
+      });
+      if (backup) {
+        await uploadVaultBackup(backup, result.groupId);
+        backup = null;
+      }
+      if (createDlg.open) createDlg.close();
+      personal.invalidate();
+      await cloud.openGroup(result.groupId);
+    } catch (err) {
+      ui(
+        $("groupCreateStatus"),
+        ["NotAllowedError", "AbortError"].includes(err?.name)
+          ? tr(
+              "確認を中断しました。もう一度試せます。",
+              "Confirmation cancelled. You can try again.",
+            )
+          : tr(
+              "グループを作成できませんでした。入力内容と通信を確認してください。",
+              "Couldn’t create the group. Check your input and connection.",
+            ),
+      );
+    } finally {
+      backup?.discard();
+      createBusy = false;
+      $("groupCreateSubmit").disabled = false;
+    }
+  };
+
+  function updateJoinButtonLabel() {
+    const anyChecked =
+      $("groupJoinAgents").querySelectorAll("input:checked").length > 0;
+    ui(
+      $("groupJoinSubmit"),
+      anyChecked
+        ? tr("パスキーで参加を申請", "Request to join with a passkey")
+        : tr("参加を申請する", "Request to join"),
+    );
+  }
+
+  async function openJoin(frag) {
+    if (!login || joinBusy || !groupInviteFormat.test(frag)) return;
+    const [, inviteId, secret, hostPub] = frag.split(".");
+    ui($("groupJoinStatus"), "");
+    $("groupJoinSubmit").disabled = true;
+    try {
+      const ticket = await ticketHash(secret);
+      const preview = await api("group", {
+        op: "previewInvite",
+        inviteId,
+        ticket,
+        hostPub,
+      });
+      joinState = { inviteId, ticket, hostPub, preview };
+      ui(
+        $("groupJoinSummary"),
+        tr(
+          "「{0}」（作成者：{1} · メンバー {2}人 · AI {3}台 · {4}まで有効）へのグループ招待です。",
+          "Group invite to “{0}” (creator: {1} · {2} member(s) · {3} AI(s) · expires {4}).",
+          preview.displayName,
+          preview.inviterName,
+          preview.memberCount,
+          preview.agentCount,
+          formatChatDate(preview.until),
+        ),
+      );
+      $("groupJoinName").value = $("who").textContent || "";
+      const myAgents = preview.agents || [];
+      renderAgentCheckboxes(
+        $("groupJoinAgents"),
+        myAgents,
+        myAgents.length > 0,
+      );
+      $("groupJoinAgents").onchange = updateJoinButtonLabel;
+      $("groupJoinNoAgents").hidden = myAgents.length > 0;
+      updateJoinButtonLabel();
+      $("groupJoinSubmit").disabled = false;
+      if (!joinDlg.open) joinDlg.showModal();
+    } catch {
+      ui(
+        $("notice"),
+        tr(
+          "このグループ招待は使えません。期限切れか、すでに参加済みです。",
+          "This group invite is unavailable, expired, or you’re already a member.",
+        ),
+      );
+    }
+  }
+
+  $("groupJoinCancel").onclick = () => {
+    if (!joinBusy && joinDlg.open) joinDlg.close();
+  };
+  $("groupJoinForm").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!login || joinBusy || !joinState) return;
+    const displayName = $("groupJoinName").value.trim();
+    if (
+      !displayName ||
+      displayName.length > 40 ||
+      /[\p{Cc}\p{Cf}]/u.test(displayName)
+    ) {
+      ui(
+        $("groupJoinStatus"),
+        tr("表示名を入力してください。", "Enter a display name."),
+      );
+      return;
+    }
+    const chosenIds = [
+      ...$("groupJoinAgents").querySelectorAll("input:checked"),
+    ].map((i) => i.value);
+    joinBusy = true;
+    $("groupJoinSubmit").disabled = true;
+    ui(
+      $("groupJoinStatus"),
+      chosenIds.length
+        ? tr("パスキーで確認してください。", "Confirm with your passkey.")
+        : tr("参加を申請しています…", "Submitting join request…"),
+    );
+    let backup = null;
+    try {
+      const prepared = await prepareDialog(scope, { withBackup: true });
+      backup = prepared.backup;
+      const memberId = chatToken();
+      const target = {
+        inviteId: joinState.inviteId,
+        ticket: joinState.ticket,
+        hostPub: joinState.hostPub,
+        memberId,
+        memberPub: prepared.pub,
+        displayName,
+        agents: chosenIds,
+      };
+      const result = chosenIds.length
+        ? await passkeyConfirm("groupApply", target)
+        : await api("group", { op: "apply", ...target });
+      if (backup) {
+        await uploadVaultBackup(backup, result.groupId);
+        backup = null;
+      }
+      if (joinDlg.open) joinDlg.close();
+      joinState = null;
+      personal.invalidate();
+      await cloud.openGroup(result.groupId);
+    } catch (err) {
+      ui(
+        $("groupJoinStatus"),
+        ["NotAllowedError", "AbortError"].includes(err?.name)
+          ? tr(
+              "確認を中断しました。もう一度試せます。",
+              "Confirmation cancelled. You can try again.",
+            )
+          : tr(
+              "参加を申請できませんでした。招待の期限を確認してください。",
+              "Couldn’t submit the join request. Check if the invite is still valid.",
+            ),
+      );
+    } finally {
+      backup?.discard();
+      joinBusy = false;
+      $("groupJoinSubmit").disabled = false;
+    }
+  };
+
+  $("groupShowQR").ontoggle = () => {
+    const el = $("groupInviteQR");
+    if (!$("groupShowQR").open || !$("groupInviteLink").value) {
+      el.removeAttribute("src");
+      return;
+    }
+    void paintInviteCode(
+      $("groupInviteLink"),
+      el,
+      $("groupInviteShareStatus"),
+      $("groupShowQR"),
+    );
+  };
+
+  async function renderManage(groupId) {
+    manageGroupId = groupId;
+    ui($("groupManageStatus"), "");
+    $("groupInviteBox").hidden = true;
+    inviteShare.clear();
+    $("groupShowQR").open = false;
+    $("groupInviteQR").removeAttribute("src");
+    const [g, ov] = await Promise.all([
+      api("group", { op: "read", id: groupId }),
+      api("personal", { op: "overview" }),
+    ]);
+    if (manageGroupId !== groupId) return;
+    const myRegistered = ov.agents || [];
+    ui(
+      $("groupManageSubtitle"),
+      tr(
+        "{0} · 鍵エポック v{1} · メンバー {2}人 · AI {3}台",
+        "{0} · Key epoch v{1} · {2} member(s) · {3} AI(s)",
+        g.displayName,
+        g.keyEpoch,
+        g.members.length,
+        g.agents.length,
+      ),
+    );
+
+    const pendSec = $("groupPendingSection");
+    const pendList = $("groupPendingList");
+    pendList.replaceChildren();
+    const pending = g.pendingMembers || [];
+    pendSec.hidden = g.role !== "owner" || g.closed || !pending.length;
+    for (const pm of pending) {
+      const row = element(pendList, "div");
+      row.className = "groupItemRow";
+      const info = element(row, "div");
+      info.className = "groupItemInfo";
+      element(info, "strong", pm.displayName);
+      const reqAgents = (pm.agents || []).map((a) => a.name).join(", ");
+      if (reqAgents)
+        element(
+          info,
+          "small",
+          tr("参加希望 AI: {0}", "Requested AI(s): {0}", reqAgents),
+        );
+      if (pm.inviteId && pm.hostPub && pm.pub) {
+        const codeEl = element(info, "code", "…");
+        void groupInviteCode(g.id, pm.inviteId, pm.hostPub, pm.pub).then(
+          (code) => {
+            ui(codeEl, tr("照合コード: {0}", "Verification code: {0}", code));
+          },
+        );
+      }
+      const actions = element(row, "div");
+      actions.className = "groupItemActions";
+      const approveBtn = button(
+        actions,
+        tr("承認する", "Approve"),
+        async () => {
+          if (manageBusy) return;
+          manageBusy = true;
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "新しいグループ鍵を生成して配布しています…",
+              "Rotating and distributing a new group key…",
+            ),
+          );
+          try {
+            const nextMembers = [
+              ...g.members.map((m) => ({ id: m.id, pub: m.pub })),
+              { id: pm.id, pub: pm.pub },
+            ];
+            const nextAgents = [
+              ...g.agents.map((a) => ({ id: a.id, recipient: a.recipient })),
+              ...(pm.agents || []).map((a) => ({
+                id: a.id,
+                recipient: a.recipient,
+              })),
+            ];
+            const rot = await sealGroupEpochForTargets(
+              location.origin,
+              g.id,
+              g.keyEpoch + 1,
+              nextMembers,
+              nextAgents,
+            );
+            await api("group", {
+              op: "approve",
+              id: g.id,
+              memberId: pm.id,
+              ...rot,
+            });
+            personal.invalidate();
+            cloud.refreshActiveGroup();
+            await renderManage(g.id);
+            ui(
+              $("groupManageStatus"),
+              tr(
+                "{0} さんを承認し、グループ鍵を v{1} へ更新しました。",
+                "Approved {0} and rotated the group key to v{1}.",
+                pm.displayName,
+                rot.epoch,
+              ),
+            );
+          } catch {
+            ui(
+              $("groupManageStatus"),
+              tr(
+                "承認を完了できませんでした。",
+                "Couldn’t approve this request.",
+              ),
+            );
+          } finally {
+            manageBusy = false;
+          }
+        },
+      );
+      approveBtn.className = "small";
+      const declineBtn = button(actions, tr("断る", "Decline"), async () => {
+        if (manageBusy) return;
+        manageBusy = true;
+        try {
+          await api("group", { op: "decline", id: g.id, memberId: pm.id });
+          personal.invalidate();
+          cloud.refreshActiveGroup();
+          await renderManage(g.id);
+        } finally {
+          manageBusy = false;
+        }
+      });
+      declineBtn.className = "quiet small";
+    }
+
+    const memList = $("groupMemberList");
+    memList.replaceChildren();
+    for (const m of g.members) {
+      const row = element(memList, "div");
+      row.className = "groupItemRow";
+      const info = element(row, "div");
+      info.className = "groupItemInfo";
+      element(
+        info,
+        "strong",
+        m.isSelf
+          ? tr("{0}（自分）", "{0} (you)", m.displayName)
+          : m.displayName,
+      );
+      element(
+        info,
+        "small",
+        m.role === "owner"
+          ? tr("グループ作成者", "Group creator")
+          : tr("メンバー", "Member"),
+      );
+      if (g.role === "owner" && !m.isSelf && !g.closed) {
+        const actions = element(row, "div");
+        actions.className = "groupItemActions";
+        const rmBtn = button(actions, tr("除外する", "Remove"), async () => {
+          if (
+            manageBusy ||
+            !confirm(
+              tr(
+                "{0} さんとその AI をグループから除外し、新しい鍵へ切り替えますか？",
+                "Remove {0} and their AIs from the group and rotate to a new key?",
+                m.displayName,
+              ),
+            )
+          )
+            return;
+          manageBusy = true;
+          try {
+            const nextMembers = g.members
+              .filter((x) => x.id !== m.id)
+              .map((x) => ({ id: x.id, pub: x.pub }));
+            const nextAgents = g.agents
+              .filter((a) => a.memberId !== m.id)
+              .map((a) => ({ id: a.id, recipient: a.recipient }));
+            const rot = await sealGroupEpochForTargets(
+              location.origin,
+              g.id,
+              g.keyEpoch + 1,
+              nextMembers,
+              nextAgents,
+            );
+            await api("group", {
+              op: "removeMember",
+              id: g.id,
+              memberId: m.id,
+              ...rot,
+            });
+            personal.invalidate();
+            cloud.refreshActiveGroup();
+            await renderManage(g.id);
+            ui(
+              $("groupManageStatus"),
+              tr(
+                "{0} さんを除外し、グループ鍵を v{1} へローテーションしました。",
+                "Removed {0} and rotated the group key to v{1}.",
+                m.displayName,
+                rot.epoch,
+              ),
+            );
+          } catch {
+            ui(
+              $("groupManageStatus"),
+              tr(
+                "除外を完了できませんでした。",
+                "Couldn’t remove this member.",
+              ),
+            );
+          } finally {
+            manageBusy = false;
+          }
+        });
+        rmBtn.className = "quiet danger small";
+      }
+    }
+
+    const agList = $("groupAgentList");
+    agList.replaceChildren();
+    if (!g.agents.length) {
+      element(
+        agList,
+        "p",
+        tr("参加中の AI はまだありません。", "No AIs in this group yet."),
+      ).className = "hint";
+    }
+    for (const a of g.agents) {
+      const row = element(agList, "div");
+      row.className = "groupItemRow";
+      const info = element(row, "div");
+      info.className = "groupItemInfo";
+      element(info, "strong", a.name);
+      element(
+        info,
+        "small",
+        a.isOwn
+          ? tr("自分の AI", "Your AI")
+          : tr("{0} さんの AI", "{0}’s AI", a.ownerName),
+      );
+      if ((g.role === "owner" || a.isOwn) && !g.closed) {
+        const actions = element(row, "div");
+        actions.className = "groupItemActions";
+        const rmBtn = button(actions, tr("外す・停止", "Remove"), async () => {
+          if (
+            manageBusy ||
+            !confirm(
+              tr(
+                "{0} をグループから外して停止し、新しいグループ鍵へローテーションしますか？",
+                "Remove and stop {0} from this group and rotate to a new key?",
+                a.name,
+              ),
+            )
+          )
+            return;
+          manageBusy = true;
+          try {
+            const nextMembers = g.members.map((x) => ({
+              id: x.id,
+              pub: x.pub,
+            }));
+            const nextAgents = g.agents
+              .filter((x) => x.id !== a.id)
+              .map((x) => ({ id: x.id, recipient: x.recipient }));
+            const rot = await sealGroupEpochForTargets(
+              location.origin,
+              g.id,
+              g.keyEpoch + 1,
+              nextMembers,
+              nextAgents,
+            );
+            await api("group", {
+              op: "removeAgent",
+              id: g.id,
+              agentId: a.id,
+              ...rot,
+            });
+            personal.invalidate();
+            cloud.refreshActiveGroup();
+            await renderManage(g.id);
+            ui(
+              $("groupManageStatus"),
+              tr(
+                "{0} を外し、グループ鍵を v{1} へローテーションしました。",
+                "Removed {0} and rotated the group key to v{1}.",
+                a.name,
+                rot.epoch,
+              ),
+            );
+          } catch {
+            ui(
+              $("groupManageStatus"),
+              tr("AI を外せませんでした。", "Couldn’t remove this AI."),
+            );
+          } finally {
+            manageBusy = false;
+          }
+        });
+        rmBtn.className = "quiet danger small";
+      }
+    }
+
+    const activeAgentIds = new Set(g.agents.map((a) => a.id));
+    const addable = myRegistered.filter((a) => !activeAgentIds.has(a.id));
+    const addSec = $("groupAddAgentsSection");
+    addSec.hidden = g.closed || g.memberStatus !== "active" || !addable.length;
+    if (!addSec.hidden) {
+      renderAgentCheckboxes($("groupAddAgentsList"), addable, false);
+      $("groupAddAgentsBtn").onclick = async () => {
+        if (manageBusy) return;
+        const pickedIds = new Set(
+          [...$("groupAddAgentsList").querySelectorAll("input:checked")].map(
+            (i) => i.value,
+          ),
+        );
+        const picked = addable.filter((a) => pickedIds.has(a.id));
+        if (!picked.length) return;
+        manageBusy = true;
+        ui(
+          $("groupManageStatus"),
+          tr("パスキーで確認してください。", "Confirm with your passkey."),
+        );
+        try {
+          const agentKeys = await sealCurrentGroupKeyForAgents(
+            scope,
+            g,
+            picked,
+          );
+          await passkeyConfirm("groupAddAgents", {
+            groupId: g.id,
+            epoch: g.keyEpoch,
+            agents: agentKeys,
+          });
+          for (const a of picked) {
+            await syncBoundaryForAgentIfNeeded("group", g.id, a);
+          }
+          personal.invalidate();
+          cloud.refreshActiveGroup();
+          await renderManage(g.id);
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "選んだ AI をグループへ追加しました。",
+              "Added selected AI(s) to the group.",
+            ),
+          );
+        } catch (err) {
+          ui(
+            $("groupManageStatus"),
+            ["NotAllowedError", "AbortError"].includes(err?.name)
+              ? tr("確認を中断しました。", "Confirmation cancelled.")
+              : tr(
+                  "AI を追加できませんでした。グループの鍵が開いているか確認してください。",
+                  "Couldn’t add AI(s). Make sure the group key is unlocked.",
+                ),
+          );
+        } finally {
+          manageBusy = false;
+        }
+      };
+    }
+
+    const invSec = $("groupInviteSection");
+    invSec.hidden = g.role !== "owner" || g.closed;
+    if (!invSec.hidden) {
+      $("groupCreateInviteBtn").onclick = async () => {
+        if (manageBusy) return;
+        manageBusy = true;
+        try {
+          const secret = chatToken();
+          const ticket = await ticketHash(secret);
+          const max = Number($("groupInviteSlots").value) || 4;
+          const res = await api("group", {
+            op: "invite",
+            id: g.id,
+            ticket,
+            max,
+          });
+          const link =
+            location.origin +
+            "/#" +
+            ["group1", res.inviteId, secret, res.hostPub].join(".");
+          $("groupInviteBox").hidden = false;
+          inviteShare.show(link, res.until);
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "グループ招待リンクを作りました（あと {0}人 · 24時間有効）。",
+              "Group invite link created ({0} spot(s) · valid for 24 hours).",
+              res.slots,
+            ),
+          );
+        } catch {
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "招待リンクを作れませんでした。",
+              "Couldn’t create invite link.",
+            ),
+          );
+        } finally {
+          manageBusy = false;
+        }
+      };
+      const invList = $("groupActiveInvites");
+      invList.replaceChildren();
+      for (const inv of g.invites || []) {
+        const row = element(invList, "div");
+        row.className = "groupItemRow";
+        const info = element(row, "div");
+        info.className = "groupItemInfo";
+        element(
+          info,
+          "strong",
+          tr(
+            "発行済みの招待 · あと{0}人",
+            "Active invite · {0} left",
+            inv.slots,
+          ),
+        );
+        element(
+          info,
+          "small",
+          tr("{0}まで", "Expires {0}", formatChatDate(inv.until)),
+        );
+        const actions = element(row, "div");
+        actions.className = "groupItemActions";
+        const revBtn = button(actions, tr("失効する", "Revoke"), async () => {
+          if (manageBusy) return;
+          manageBusy = true;
+          try {
+            await api("group", {
+              op: "revokeInvite",
+              id: g.id,
+              inviteId: inv.id,
+            });
+            await renderManage(g.id);
+          } finally {
+            manageBusy = false;
+          }
+        });
+        revBtn.className = "quiet small";
+      }
+    }
+  }
+
+  async function openManage(groupId) {
+    if (!login) return;
+    await renderManage(groupId);
+    if (!manageDlg.open) manageDlg.showModal();
+  }
+
+  $("groupManageClose").onclick = () => {
+    if (!manageBusy && manageDlg.open) manageDlg.close();
+  };
+  $("watchCreateGroup").onclick = () => void openCreate();
+  $("openCreateGroup").onclick = () => void openCreate();
+
+  return { openCreate, openJoin, openManage };
+}
+const groupManager = createGroupManager();
 
 function boundaryBadgeLabel(summary) {
   if (!summary?.set) return "";
@@ -6530,7 +7953,7 @@ async function sealBoundaryEnvelopes(
       ordered.push(a);
     }
   }
-  if (targetKind === "peer") {
+  if (targetKind === "peer" || targetKind === "group") {
     for (const a of allAgents || []) {
       if (a?.id && a?.recipient && !seen.has(a.id)) {
         seen.add(a.id);
@@ -7173,6 +8596,7 @@ function createPersonal() {
     peerChoice.clear();
     selfFirstId = selfSecondId = "";
     $("personalAgents").replaceChildren();
+    $("personalGroups").replaceChildren();
     $("personalSelfChats").replaceChildren();
     $("personalSelfSection").hidden = true;
     $("personalSelfForm").hidden = true;
@@ -7965,12 +9389,17 @@ function createPersonal() {
     const maxAgents = data.maxAgents || 20;
     const peers = data.peers || [];
     const selfChats = data.selfChats || [];
+    const groups = (data.groups || []).filter(
+      (g) => !g.closed && g.memberStatus !== "removed",
+    );
     available({
       registered: agents.length > 0,
       count: agents.length,
       max: maxAgents,
       full: agents.length >= maxAgents,
-      waiting: peers.some((p) => p.theirs && !p.mine),
+      waiting:
+        peers.some((p) => p.theirs && !p.mine) ||
+        groups.some((g) => g.pendingCount > 0),
       agents: agents.map(({ id, name, mark, state }) => ({
         id,
         name,
@@ -7997,6 +9426,77 @@ function createPersonal() {
         maxAgents,
       ),
     );
+
+    const groupListEl = $("personalGroups");
+    groupListEl.replaceChildren();
+    for (const g of groups) {
+      const row = element(groupListEl, "div");
+      row.className = "aiPeer aiGroupChat";
+      row.dataset.groupId = g.id;
+      const body = element(row, "div");
+      element(body, "strong", g.displayName);
+      element(
+        body,
+        "p",
+        g.memberStatus === "pending"
+          ? tr("承認待ち", "Awaiting approval")
+          : g.pendingCount > 0
+            ? tr(
+                "参加申請 {0}件 · メンバー {1}人 · AI {2}台",
+                "{0} join request(s) · {1} member(s) · {2} AI(s)",
+                g.pendingCount,
+                g.memberCount,
+                g.agentCount,
+              )
+            : tr(
+                "メンバー {0}人 · AI {1}台 · E2EE 鍵v{2}",
+                "{0} member(s) · {1} AI(s) · E2EE key v{2}",
+                g.memberCount,
+                g.agentCount,
+                g.keyEpoch,
+              ),
+      ).className = "hint";
+      const gBadgeLabel = boundaryBadgeLabel(g.boundary);
+      if (gBadgeLabel) {
+        const badgeRow = element(body, "div");
+        badgeRow.className = "boundaryBadgeRow";
+        const bEl = element(badgeRow, "span", gBadgeLabel);
+        bEl.className = "badge boundaryBadge";
+      }
+      const actions = element(row, "div");
+      actions.className = "row";
+      button(actions, tr("会話を開く", "Open chat"), () =>
+        cloud.openGroup(g.id),
+      );
+      if (g.memberStatus === "active") {
+        button(actions, tr("管理・招待", "Manage"), () =>
+          groupManager.openManage(g.id),
+        ).className = "sub small";
+        if (agents.length) {
+          const ownInGroup = (g.agents || [])
+            .filter((a) => a.isOwn)
+            .map((a) => agents.find((x) => x.id === a.id))
+            .filter(Boolean);
+          const bBtn = button(
+            actions,
+            tr("共有の境界", "Sharing boundary"),
+            () =>
+              boundaryEditor.open({
+                targetKind: "group",
+                targetId: g.id,
+                title: g.displayName,
+                agents: ownInGroup.length ? ownInGroup : agents,
+                allAgents: agents,
+                onSaved() {
+                  snapshot = null;
+                  void reload();
+                },
+              }),
+          );
+          bBtn.className = "sub small boundaryBtn";
+        }
+      }
+    }
 
     const selfSection = $("personalSelfSection");
     const selfList = $("personalSelfChats");

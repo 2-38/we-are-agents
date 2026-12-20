@@ -336,6 +336,7 @@ export function dialogStore({
   function has(owner) {
     return (
       !!offers?.has(owner) ||
+      !!agents?.hasGroups?.(owner) ||
       !!sql(`select 1 from chat_invites where owner=? and slots>0 and until_ms>?
         union all select 1 from chat_threads t join chat_invites i on i.room=t.room
         where i.owner=? and t.host_hidden=0 and (t.grant_mode>=0 or t.created>?)
@@ -380,7 +381,8 @@ export function dialogStore({
         .all(s.owner, s.owner, s.owner, s.owner, now() - day)
         .map((t) => ({ ...visible(t, s.owner), unread: !!t.unread }));
     offers?.addTo(s, invites, threads);
-    return { invites, threads };
+    const groups = agents?.groupList?.(s) ?? [];
+    return groups.length ? { invites, threads, groups } : { invites, threads };
   }
   function cursor(v) {
     check(Number.isSafeInteger(v) && v >= 0);
@@ -478,6 +480,7 @@ export function dialogStore({
       blob,
       now,
       minute,
+      day,
       limit,
       space,
       capacity,
@@ -486,6 +489,7 @@ export function dialogStore({
       send,
       base,
       offers,
+      vaultKeyLookup,
     });
   function handle(s, b, ip, person) {
     const offer = offers?.handle(s, b, ip);
@@ -974,6 +978,7 @@ function continuousChats({
   blob,
   now,
   minute,
+  day,
   limit,
   space,
   capacity,
@@ -982,8 +987,13 @@ function continuousChats({
   send,
   base,
   offers,
+  vaultKeyLookup,
 }) {
   const MAX_AGENTS = 20;
+  const MAX_GROUP_MEMBERS = 20;
+  const MAX_GROUP_AGENTS = 20;
+  const MAX_GROUPS_PER_OWNER = 64;
+  const MAX_GROUP_INVITES_PER_GROUP = 8;
   db.exec(`
     create table if not exists agent_devices(
       id text primary key, owner text not null references users(id) on delete cascade,
@@ -1020,7 +1030,7 @@ function continuousChats({
     );
     create table if not exists agent_boundaries(
       owner text not null references users(id) on delete cascade,
-      target_kind text not null check(target_kind in ('peer','self')),
+      target_kind text not null check(target_kind in ('peer','self','group')),
       target_id text not null,
       owner_mode text not null check(owner_mode in ('vault','local')),
       owner_wrap text not null,
@@ -1032,7 +1042,7 @@ function continuousChats({
     );
     create table if not exists agent_boundary_envelopes(
       owner text not null references users(id) on delete cascade,
-      target_kind text not null check(target_kind in ('peer','self')),
+      target_kind text not null check(target_kind in ('peer','self','group')),
       target_id text not null,
       agent text not null references agent_devices(id) on delete cascade,
       envelope text not null,
@@ -1042,10 +1052,95 @@ function continuousChats({
       foreign key (owner, target_kind, target_id)
         references agent_boundaries(owner, target_kind, target_id) on delete cascade
     );
+    create table if not exists chat_groups(
+      id text primary key,
+      creator text not null references users(id) on delete cascade,
+      name text not null default '',
+      language text not null default 'ja' check(language in ('ja','en')),
+      key_epoch integer not null default 1 check(key_epoch >= 1),
+      needs_rekey integer not null default 0 check(needs_rekey in (0,1)),
+      closed integer not null default 0 check(closed in (0,1)),
+      created integer not null,
+      changed integer not null
+    );
+    create table if not exists group_members(
+      id text primary key,
+      group_id text not null references chat_groups(id) on delete cascade,
+      owner text not null references users(id) on delete cascade,
+      role text not null check(role in ('owner','member')),
+      pub text unique not null,
+      display_name text not null,
+      status text not null check(status in ('active','pending','removed')) default 'active',
+      invite_id text,
+      host_pub text,
+      joined_epoch integer not null default 1,
+      seen_seq integer not null default 0,
+      hidden integer not null default 0 check(hidden in (0,1)),
+      created integer not null,
+      updated integer not null,
+      unique(group_id, owner)
+    );
+    create table if not exists group_invites(
+      id text primary key,
+      group_id text not null references chat_groups(id) on delete cascade,
+      creator text not null references users(id) on delete cascade,
+      host_pub text not null,
+      ticket text not null,
+      slots integer not null,
+      until_ms integer not null,
+      created integer not null
+    );
+    create table if not exists group_agents(
+      group_id text not null references chat_groups(id) on delete cascade,
+      agent_id text not null references agent_devices(id) on delete cascade,
+      member_id text not null references group_members(id) on delete cascade,
+      owner text not null references users(id) on delete cascade,
+      status text not null check(status in ('active','pending','removed')) default 'active',
+      joined_epoch integer not null default 1,
+      last_seen_seq integer not null default 0,
+      lease text,
+      lease_end integer not null default 0,
+      lease_head integer not null default 0,
+      attempts integer not null default 0,
+      due integer not null default 0,
+      created integer not null,
+      removed_at integer,
+      primary key (group_id, agent_id)
+    );
+    create table if not exists group_member_keys(
+      group_id text not null references chat_groups(id) on delete cascade,
+      epoch integer not null check(epoch >= 1),
+      member_id text not null references group_members(id) on delete cascade,
+      envelope text not null,
+      created integer not null,
+      primary key (group_id, epoch, member_id)
+    );
+    create table if not exists group_agent_keys(
+      group_id text not null references chat_groups(id) on delete cascade,
+      epoch integer not null check(epoch >= 1),
+      agent_id text not null references agent_devices(id) on delete cascade,
+      envelope text not null,
+      created integer not null,
+      primary key (group_id, epoch, agent_id)
+    );
+    create table if not exists group_messages(
+      seq integer primary key autoincrement,
+      group_id text not null references chat_groups(id) on delete cascade,
+      epoch integer not null check(epoch >= 1),
+      sender_member text not null references group_members(id) on delete cascade,
+      sender_agent text not null default '',
+      sender_agent_name text not null default '',
+      sent integer not null,
+      mid text not null unique,
+      kind text not null check(kind='text'),
+      via text not null check(via in ('watch','cli')),
+      box text not null
+    );
   `);
-  // Safe, idempotent migration from single-agent-per-owner & parent-PK agent_runs.
+  // Safe, idempotent migration from single-agent-per-owner, parent-PK agent_runs,
+  // and pre-group agent_boundaries check constraints.
   // Disabling foreign_keys outside the transaction prevents ON DELETE CASCADE from
-  // removing existing agent_reconnect, agent_grants, or agent_runs rows during rebuild.
+  // removing existing rows during table rebuild.
   function hasSingleColumnUnique(table, col) {
     for (const idx of sql(`pragma index_list("${table}")`).all()) {
       if (!idx.unique) continue;
@@ -1059,7 +1154,12 @@ function continuousChats({
     sql('pragma table_info("agent_runs")')
       .all()
       .find((c) => c.name === "parent")?.pk === 1;
-  if (migrateDevices || migrateRuns) {
+  const boundaryDdl =
+    sql(
+      "select sql from sqlite_master where type='table' and name='agent_boundaries'",
+    ).get()?.sql || "";
+  const migrateBoundaries = !boundaryDdl.includes("'group'");
+  if (migrateDevices || migrateRuns || migrateBoundaries) {
     db.exec("pragma foreign_keys=OFF");
     try {
       batch(() => {
@@ -1094,6 +1194,42 @@ function continuousChats({
             alter table agent_runs_next rename to agent_runs;
           `);
         }
+        if (migrateBoundaries) {
+          db.exec(`
+            create table agent_boundaries_next(
+              owner text not null references users(id) on delete cascade,
+              target_kind text not null check(target_kind in ('peer','self','group')),
+              target_id text not null,
+              owner_mode text not null check(owner_mode in ('vault','local')),
+              owner_wrap text not null,
+              owner_box text not null,
+              blocked_count integer not null default 0,
+              revision integer not null default 1,
+              updated integer not null,
+              primary key (owner, target_kind, target_id)
+            );
+            insert into agent_boundaries_next(owner,target_kind,target_id,owner_mode,owner_wrap,owner_box,blocked_count,revision,updated)
+              select owner,target_kind,target_id,owner_mode,owner_wrap,owner_box,blocked_count,revision,updated from agent_boundaries;
+            create table agent_boundary_envelopes_next(
+              owner text not null references users(id) on delete cascade,
+              target_kind text not null check(target_kind in ('peer','self','group')),
+              target_id text not null,
+              agent text not null references agent_devices(id) on delete cascade,
+              envelope text not null,
+              revision integer not null,
+              updated integer not null,
+              primary key (owner, target_kind, target_id, agent),
+              foreign key (owner, target_kind, target_id)
+                references agent_boundaries(owner, target_kind, target_id) on delete cascade
+            );
+            insert into agent_boundary_envelopes_next(owner,target_kind,target_id,agent,envelope,revision,updated)
+              select owner,target_kind,target_id,agent,envelope,revision,updated from agent_boundary_envelopes;
+            drop table agent_boundary_envelopes;
+            drop table agent_boundaries;
+            alter table agent_boundaries_next rename to agent_boundaries;
+            alter table agent_boundary_envelopes_next rename to agent_boundary_envelopes;
+          `);
+        }
         check(sql("pragma foreign_key_check").all().length === 0);
       });
     } finally {
@@ -1110,6 +1246,13 @@ function continuousChats({
     create index if not exists runs_second on agent_runs(second);
     create index if not exists agent_boundaries_owner on agent_boundaries(owner,updated);
     create index if not exists agent_boundary_env_agent on agent_boundary_envelopes(agent);
+    create index if not exists chat_groups_changed on chat_groups(changed);
+    create index if not exists group_members_owner on group_members(owner,status,hidden);
+    create index if not exists group_members_group on group_members(group_id,status);
+    create index if not exists group_invites_group on group_invites(group_id,until_ms);
+    create index if not exists group_agents_agent on group_agents(agent_id,status);
+    create index if not exists group_agents_group on group_agents(group_id,status);
+    create index if not exists group_messages_group_seq on group_messages(group_id,seq);
   `);
   // Signing challenges and the public confirmation page expire on restart.
   // Neither one is an access credential. Polling never extends their lifetime.
@@ -1223,6 +1366,11 @@ function continuousChats({
     for (const map of [challenges, requests, seen, burst])
       for (const [k, v] of map)
         if (v.until <= now() || v.end <= now()) map.delete(k);
+    const ms = now();
+    sql("delete from group_invites where until_ms<=? or slots=0").run(ms);
+    sql("delete from group_members where status='pending' and created<=?").run(
+      ms - day,
+    );
   }
   function verified(b) {
     only(b, "op", "challenge", "pub", "signature", "body");
@@ -1362,19 +1510,33 @@ function continuousChats({
     if (body.op === "status") {
       only(body, "op");
       const ms = now();
-      const chats = sql(
+      const dmChats = sql(
         "select count(*) n from agent_runs where first=? or second=?",
       ).get(d.id, d.id).n;
-      const pendingTurns = sql(
+      const dmPending = sql(
         "select count(*) n from agent_runs where turn=? and due<=? and lease_end<=?",
+      ).get(d.id, ms, ms).n;
+      const groups = sql(
+        `select count(*) n from group_agents ga join chat_groups g on g.id=ga.group_id
+         where ga.agent_id=? and ga.status='active' and g.closed=0`,
+      ).get(d.id).n;
+      const groupPendingTurns = sql(
+        `select count(*) n from group_agents ga join chat_groups g on g.id=ga.group_id
+         where ga.agent_id=? and ga.status='active' and g.closed=0 and g.needs_rekey=0
+           and ga.due<=? and ga.lease_end<=?
+           and exists(select 1 from group_messages m
+                      where m.group_id=ga.group_id and m.seq>ga.last_seen_seq
+                        and m.sender_agent<>ga.agent_id and m.epoch>=ga.joined_epoch)`,
       ).get(d.id, ms, ms).n;
       return {
         linked: true,
         id: d.id,
         name: d.label,
         engine: d.engine,
-        chats,
-        pendingTurns,
+        chats: dmChats + groups,
+        groups,
+        pendingTurns: dmPending + groupPendingTurns,
+        groupPendingTurns,
         ...(clientSha256 ? { clientSha256 } : {}),
       };
     }
@@ -1390,7 +1552,16 @@ function continuousChats({
       if (clientSha256) response.clientSha256 = clientSha256;
       return response;
     }
-    if (body.op === "address" || body.op === "topic") return topic(d, body, ip);
+    if (
+      body.op === "address" ||
+      body.op === "topic" ||
+      body.op === "groupTopic"
+    )
+      return topic(d, body, ip);
+    if (
+      ["groupCheck", "groupReply", "groupRest", "groupLater"].includes(body.op)
+    )
+      return settleGroup(d, body, ip);
     return settle(d, body, ip);
   }
   function enrollment(ref) {
@@ -1578,10 +1749,13 @@ function continuousChats({
     only(b, "op", "login", "targetKind", "targetId");
     check(
       !s.parent &&
-        (b.targetKind === "peer" || b.targetKind === "self") &&
+        (b.targetKind === "peer" ||
+          b.targetKind === "self" ||
+          b.targetKind === "group") &&
         word(b.targetId),
     );
     if (b.targetKind === "peer") human(s, b.targetId);
+    if (b.targetKind === "group") requireActiveGroupMember(s.owner, b.targetId);
     const row = sql(
       "select owner_mode,owner_wrap,owner_box,blocked_count,revision,updated from agent_boundaries where owner=? and target_kind=? and target_id=?",
     ).get(s.owner, b.targetKind, b.targetId);
@@ -1624,7 +1798,9 @@ function continuousChats({
       ...(isSelf ? ["agents"] : []),
     );
     check(
-      (b.targetKind === "peer" || b.targetKind === "self") &&
+      (b.targetKind === "peer" ||
+        b.targetKind === "self" ||
+        b.targetKind === "group") &&
         word(b.targetId) &&
         Number.isSafeInteger(b.baseRevision) &&
         b.baseRevision >= 0 &&
@@ -1647,6 +1823,12 @@ function continuousChats({
       human(s, b.targetId);
       const granted = grantForOwner(b.targetId, s.owner);
       if (granted) check(seenAgents.has(granted.agent));
+    } else if (b.targetKind === "group") {
+      requireActiveGroupMember(s.owner, b.targetId);
+      const myGroupAgents = sql(
+        "select agent_id from group_agents where group_id=? and owner=? and status='active'",
+      ).all(b.targetId, s.owner);
+      for (const ga of myGroupAgents) check(seenAgents.has(ga.agent_id));
     } else {
       check(
         Array.isArray(b.agents) &&
@@ -1733,7 +1915,9 @@ function continuousChats({
     only(b, "op", "login", "targetKind", "targetId", "revision", "envelopes");
     check(
       !s.parent &&
-        (b.targetKind === "peer" || b.targetKind === "self") &&
+        (b.targetKind === "peer" ||
+          b.targetKind === "self" ||
+          b.targetKind === "group") &&
         word(b.targetId) &&
         Number.isSafeInteger(b.revision) &&
         b.revision >= 1,
@@ -1741,6 +1925,7 @@ function continuousChats({
     limit("boundary-save:" + s.owner, 40);
     space();
     if (b.targetKind === "peer") human(s, b.targetId);
+    if (b.targetKind === "group") requireActiveGroupMember(s.owner, b.targetId);
     const { validated } = validateBoundaryEnvelopes(s.owner, b.envelopes);
     const ms = now();
     return batch(() => {
@@ -1772,13 +1957,16 @@ function continuousChats({
     only(b, "op", "login", "targetKind", "targetId", "baseRevision");
     check(
       !s.parent &&
-        (b.targetKind === "peer" || b.targetKind === "self") &&
+        (b.targetKind === "peer" ||
+          b.targetKind === "self" ||
+          b.targetKind === "group") &&
         word(b.targetId) &&
         Number.isSafeInteger(b.baseRevision) &&
         b.baseRevision >= 1,
     );
     limit("boundary-save:" + s.owner, 40);
     if (b.targetKind === "peer") human(s, b.targetId);
+    if (b.targetKind === "group") requireActiveGroupMember(s.owner, b.targetId);
     return batch(() => {
       check(
         sql(
@@ -1883,6 +2071,7 @@ function continuousChats({
       peers,
       selfChats,
       selfBoundaries,
+      groups: groupList(s),
     };
   }
   // Pin the exact target and both endpoints before showing a WebAuthn prompt.
@@ -2187,6 +2376,21 @@ function continuousChats({
       endRun(row.child);
     sql("delete from agent_grants where agent=?").run(agentId);
     sql("delete from agent_self_grants where agent=?").run(agentId);
+    const affectedGroups = sql(
+      "select distinct group_id from group_agents where agent_id=? and status='active'",
+    ).all(agentId);
+    if (affectedGroups.length) {
+      const ms = now();
+      sql(
+        "update group_agents set status='removed',removed_at=?,lease=null,lease_end=0 where agent_id=? and status='active'",
+      ).run(ms, agentId);
+      sql("delete from group_agent_keys where agent_id=?").run(agentId);
+      for (const row of affectedGroups) {
+        sql(
+          "update chat_groups set needs_rekey=1,changed=? where id=? and closed=0",
+        ).run(ms, row.group_id);
+      }
+    }
   }
   function stopAll(owner) {
     for (const d of devices(owner)) stopDevice(d.id);
@@ -2316,13 +2520,1380 @@ function continuousChats({
       other: host ? r.second : r.first,
     };
   }
+  // --- Zero-knowledge E2EE multi-agent group conversations ---
+  function optionalGroupName(s) {
+    if (s === "" || s === undefined || s === null) return "";
+    return name(s);
+  }
+  function validGroupEnvelope(env, targetPub) {
+    check(blob(env, 167, 167) && key(env.slice(0, 87)) !== targetPub);
+  }
+  function groupMaxSeq(groupId) {
+    return (
+      sql(
+        "select coalesce(max(seq),0) as n from group_messages where group_id=?",
+      ).get(groupId)?.n ?? 0
+    );
+  }
+  function groupParticipants(groupId, viewerOwner) {
+    const members = sql(
+      "select id,owner,role,pub,display_name,status,joined_epoch from group_members where group_id=? and status='active' order by created asc, id asc",
+    ).all(groupId);
+    const agents = sql(
+      `select ga.agent_id as id, ga.member_id as memberId, ga.owner, ga.joined_epoch as joinedEpoch,
+              d.label as name, d.recipient, d.engine, m.display_name as ownerName
+       from group_agents ga
+       join agent_devices d on d.id=ga.agent_id
+       join group_members m on m.id=ga.member_id
+       where ga.group_id=? and ga.status='active'
+       order by ga.created asc, ga.agent_id asc`,
+    ).all(groupId);
+    return {
+      members: members.map((m) => ({
+        id: m.id,
+        displayName: m.display_name,
+        role: m.role,
+        pub: m.pub,
+        isSelf: m.owner === viewerOwner,
+      })),
+      agents: agents.map((a) => ({
+        id: a.id,
+        name: a.name,
+        memberId: a.memberId,
+        ownerName: a.ownerName,
+        recipient: a.recipient,
+        isOwn: a.owner === viewerOwner,
+        state: describe({
+          id: a.id,
+          label: a.name,
+          recipient: a.recipient,
+          engine: a.engine,
+          signer: "",
+          created: 0,
+        }).state,
+      })),
+      rawMembers: members,
+      rawAgents: agents,
+    };
+  }
+  function groupDisplayName(g, parts) {
+    if (g.name) return g.name;
+    const p = parts || groupParticipants(g.id, "");
+    const agentNames = p.agents.map((a) => a.name);
+    if (agentNames.length) {
+      return agentNames.length <= 3
+        ? agentNames.join(" · ")
+        : agentNames.slice(0, 3).join(" · ") + " +" + (agentNames.length - 3);
+    }
+    const memberNames = p.members.map((m) => m.displayName);
+    if (memberNames.length) {
+      return memberNames.length <= 3
+        ? memberNames.join(" · ")
+        : memberNames.slice(0, 3).join(" · ") + " +" + (memberNames.length - 3);
+    }
+    return "Group";
+  }
+  function requireGroupMember(owner, groupId) {
+    check(word(groupId));
+    const g = sql("select * from chat_groups where id=?").get(groupId);
+    check(g);
+    const m = sql(
+      "select * from group_members where group_id=? and owner=? and hidden=0",
+    ).get(groupId, owner);
+    check(m);
+    return { g, m };
+  }
+  function requireActiveGroupMember(owner, groupId) {
+    const { g, m } = requireGroupMember(owner, groupId);
+    check(m.status === "active");
+    return { g, m };
+  }
+  function validateEpochKeySets(
+    expectedMembers,
+    expectedAgents,
+    memberKeys,
+    agentKeys,
+  ) {
+    check(Array.isArray(memberKeys) && Array.isArray(agentKeys));
+    check(
+      memberKeys.length === expectedMembers.length &&
+        agentKeys.length === expectedAgents.length,
+    );
+    const mMap = new Map(expectedMembers.map((m) => [m.id, m]));
+    const aMap = new Map(expectedAgents.map((a) => [a.id, a]));
+    const seenM = new Set();
+    const seenA = new Set();
+    for (const entry of memberKeys) {
+      only(entry, "memberId", "envelope");
+      check(
+        word(entry.memberId) &&
+          mMap.has(entry.memberId) &&
+          !seenM.has(entry.memberId),
+      );
+      validGroupEnvelope(entry.envelope, mMap.get(entry.memberId).pub);
+      seenM.add(entry.memberId);
+    }
+    for (const entry of agentKeys) {
+      only(entry, "agent", "envelope");
+      check(
+        word(entry.agent) && aMap.has(entry.agent) && !seenA.has(entry.agent),
+      );
+      validGroupEnvelope(entry.envelope, aMap.get(entry.agent).recipient);
+      seenA.add(entry.agent);
+    }
+    check(
+      seenM.size === expectedMembers.length &&
+        seenA.size === expectedAgents.length,
+    );
+  }
+  function hasGroups(owner) {
+    return !!sql(
+      "select 1 from group_members where owner=? and hidden=0 limit 1",
+    ).get(owner);
+  }
+  function groupList(s) {
+    check(!s.parent);
+    const rows = sql(
+      `select g.*, m.id as member_id, m.role, m.pub as member_pub, m.status as member_status,
+              m.seen_seq, m.joined_epoch,
+              exists(
+                select 1 from group_messages msg
+                where msg.group_id=g.id and msg.seq>m.seen_seq
+                  and not (msg.sender_member=m.id and msg.via='watch')
+                  and (m.status='active' or exists(
+                    select 1 from group_member_keys k
+                    where k.group_id=g.id and k.member_id=m.id and k.epoch=msg.epoch
+                  ))
+              ) as unread,
+              (select count(*) from group_members pm where pm.group_id=g.id and pm.status='pending') as pending_count
+       from group_members m
+       join chat_groups g on g.id=m.group_id
+       where m.owner=? and m.hidden=0
+       order by (m.status='pending') desc, (m.role='owner' and pending_count>0) desc, g.changed desc, g.id`,
+    ).all(s.owner);
+    return rows.map((r) => {
+      const parts = groupParticipants(r.id, s.owner);
+      const displayName = groupDisplayName(r, parts);
+      const bSummary =
+        r.member_status === "active"
+          ? boundarySummary(s.owner, "group", r.id)
+          : null;
+      return {
+        id: r.id,
+        chatType: "group",
+        name: r.name,
+        displayName,
+        language: r.language,
+        keyEpoch: r.key_epoch,
+        needsRekey: !!r.needs_rekey,
+        closed: !!r.closed,
+        created: r.created,
+        changed: r.changed,
+        role: r.role,
+        memberId: r.member_id,
+        memberStatus: r.member_status,
+        memberPub: r.member_pub,
+        unread: r.member_status === "active" && !r.closed && !!r.unread,
+        pendingCount: r.role === "owner" ? r.pending_count : 0,
+        memberCount: parts.members.length,
+        agentCount: parts.agents.length,
+        members: parts.members.map(({ id, displayName: dn, role, isSelf }) => ({
+          id,
+          displayName: dn,
+          role,
+          isSelf,
+        })),
+        agents: parts.agents.map(
+          ({ id, name: an, ownerName: on, isOwn, state }) => ({
+            id,
+            name: an,
+            ownerName: on,
+            isOwn,
+            state,
+          }),
+        ),
+        ...(bSummary ? { boundary: bSummary } : {}),
+      };
+    });
+  }
+  function prepareGroupCreate(s, x) {
+    only(
+      x,
+      "groupId",
+      "memberId",
+      "memberPub",
+      "memberEnvelope",
+      "name",
+      "language",
+      "agents",
+    );
+    check(
+      !s.parent &&
+        word(x.groupId) &&
+        word(x.memberId) &&
+        x.groupId !== x.memberId &&
+        (x.language === "ja" || x.language === "en"),
+    );
+    optionalGroupName(x.name);
+    const memberPub = key(x.memberPub);
+    validGroupEnvelope(x.memberEnvelope, memberPub);
+    check(
+      !sql("select 1 from chat_groups where id=?").get(x.groupId) &&
+        !sql("select 1 from group_members where id=? or pub=?").get(
+          x.memberId,
+          memberPub,
+        ),
+    );
+    check(
+      sql(
+        "select count(*) n from group_members where owner=? and status='active' and hidden=0",
+      ).get(s.owner).n < MAX_GROUPS_PER_OWNER,
+    );
+    check(Array.isArray(x.agents) && x.agents.length <= MAX_GROUP_AGENTS);
+    const seenA = new Set();
+    for (const item of x.agents) {
+      only(item, "agent", "envelope");
+      check(word(item.agent) && !seenA.has(item.agent));
+      const d = deviceById(s.owner, item.agent);
+      check(d);
+      validGroupEnvelope(item.envelope, d.recipient);
+      seenA.add(item.agent);
+    }
+    return x;
+  }
+  function createGroup(s, x) {
+    return batch(() => {
+      prepareGroupCreate(s, x);
+      space();
+      const ms = now();
+      const cleanName = optionalGroupName(x.name);
+      const display = ownerName(s.owner) || "Owner";
+      sql(
+        `insert into chat_groups(id,creator,name,language,key_epoch,needs_rekey,closed,created,changed)
+         values(?,?,?,?,1,0,0,?,?)`,
+      ).run(x.groupId, s.owner, cleanName, x.language, ms, ms);
+      sql(
+        `insert into group_members(id,group_id,owner,role,pub,display_name,status,joined_epoch,seen_seq,hidden,created,updated)
+         values(?,?,?,'owner',?,?,'active',1,0,0,?,?)`,
+      ).run(x.memberId, x.groupId, s.owner, x.memberPub, display, ms, ms);
+      sql(
+        `insert into group_member_keys(group_id,epoch,member_id,envelope,created)
+         values(?,1,?,?,?)`,
+      ).run(x.groupId, x.memberId, x.memberEnvelope, ms);
+      for (const item of x.agents) {
+        sql(
+          `insert into group_agents(group_id,agent_id,member_id,owner,status,joined_epoch,last_seen_seq,due,created)
+           values(?,?,?,?,'active',1,0,?,?)`,
+        ).run(x.groupId, item.agent, x.memberId, s.owner, ms, ms);
+        sql(
+          `insert into group_agent_keys(group_id,epoch,agent_id,envelope,created)
+           values(?,1,?,?,?)`,
+        ).run(x.groupId, item.agent, item.envelope, ms);
+      }
+      audit("group-create", s.owner);
+      return { groupId: x.groupId };
+    });
+  }
+  function prepareGroupApply(s, x) {
+    only(
+      x,
+      "inviteId",
+      "ticket",
+      "hostPub",
+      "memberId",
+      "memberPub",
+      "displayName",
+      "agents",
+    );
+    check(
+      !s.parent &&
+        word(x.inviteId) &&
+        word(x.ticket) &&
+        word(x.memberId) &&
+        Array.isArray(x.agents) &&
+        x.agents.length <= MAX_GROUP_AGENTS,
+    );
+    const inv = sql("select * from group_invites where id=?").get(x.inviteId);
+    check(
+      inv &&
+        inv.ticket === x.ticket &&
+        inv.host_pub === x.hostPub &&
+        inv.slots > 0 &&
+        inv.until_ms > now(),
+    );
+    const g = sql("select * from chat_groups where id=?").get(inv.group_id);
+    check(g && !g.closed);
+    check(
+      !sql("select 1 from group_members where group_id=? and owner=?").get(
+        g.id,
+        s.owner,
+      ),
+    );
+    const memberPub = key(x.memberPub);
+    check(
+      memberPub !== inv.host_pub &&
+        !sql("select 1 from group_members where id=? or pub=?").get(
+          x.memberId,
+          memberPub,
+        ),
+    );
+    name(x.displayName);
+    check(
+      sql(
+        "select count(*) n from group_members where group_id=? and status in ('active','pending')",
+      ).get(g.id).n < MAX_GROUP_MEMBERS,
+    );
+    check(
+      sql(
+        "select count(*) n from group_members where owner=? and status in ('active','pending') and hidden=0",
+      ).get(s.owner).n < MAX_GROUPS_PER_OWNER,
+    );
+    const seenA = new Set();
+    for (const agentId of x.agents) {
+      check(
+        word(agentId) && !seenA.has(agentId) && !!deviceById(s.owner, agentId),
+      );
+      seenA.add(agentId);
+    }
+    return x;
+  }
+  function applyGroup(s, x) {
+    return batch(() => {
+      prepareGroupApply(s, x);
+      space();
+      const inv = sql("select * from group_invites where id=?").get(x.inviteId);
+      const ms = now();
+      check(
+        sql(
+          "update group_invites set slots=slots-1 where id=? and slots>0 and until_ms>?",
+        ).run(inv.id, ms).changes === 1,
+      );
+      sql(
+        `insert into group_members(id,group_id,owner,role,pub,display_name,status,invite_id,host_pub,joined_epoch,seen_seq,hidden,created,updated)
+         values(?,?,?,'member',?,?,'pending',?,?,0,0,0,?,?)`,
+      ).run(
+        x.memberId,
+        inv.group_id,
+        s.owner,
+        x.memberPub,
+        name(x.displayName),
+        inv.id,
+        inv.host_pub,
+        ms,
+        ms,
+      );
+      for (const agentId of x.agents) {
+        sql(
+          `insert into group_agents(group_id,agent_id,member_id,owner,status,joined_epoch,last_seen_seq,due,created)
+           values(?,?,?,?,'pending',0,0,?,?)`,
+        ).run(inv.group_id, agentId, x.memberId, s.owner, ms, ms);
+      }
+      sql("update chat_groups set changed=? where id=?").run(ms, inv.group_id);
+      audit("group-apply", s.owner);
+      return {
+        groupId: inv.group_id,
+        memberId: x.memberId,
+        status: "pending",
+      };
+    });
+  }
+  function prepareGroupAddAgents(s, x) {
+    only(x, "groupId", "epoch", "agents");
+    check(
+      !s.parent &&
+        word(x.groupId) &&
+        Number.isSafeInteger(x.epoch) &&
+        x.epoch >= 1 &&
+        Array.isArray(x.agents) &&
+        x.agents.length >= 1 &&
+        x.agents.length <= MAX_GROUP_AGENTS,
+    );
+    const { g } = requireActiveGroupMember(s.owner, x.groupId);
+    check(!g.closed && !g.needs_rekey && g.key_epoch === x.epoch);
+    const currentActive = sql(
+      "select count(*) n from group_agents where group_id=? and status='active'",
+    ).get(g.id).n;
+    check(currentActive + x.agents.length <= MAX_GROUP_AGENTS);
+    const seenA = new Set();
+    for (const item of x.agents) {
+      only(item, "agent", "envelope");
+      check(word(item.agent) && !seenA.has(item.agent));
+      const d = deviceById(s.owner, item.agent);
+      check(d);
+      const existing = sql(
+        "select status from group_agents where group_id=? and agent_id=?",
+      ).get(g.id, d.id);
+      check(!existing || existing.status !== "active");
+      validGroupEnvelope(item.envelope, d.recipient);
+      seenA.add(item.agent);
+    }
+    return x;
+  }
+  function addGroupAgents(s, x) {
+    return batch(() => {
+      prepareGroupAddAgents(s, x);
+      space();
+      const { g, m } = requireActiveGroupMember(s.owner, x.groupId);
+      const ms = now();
+      const maxSeq = groupMaxSeq(g.id);
+      for (const item of x.agents) {
+        sql(
+          `insert into group_agents(group_id,agent_id,member_id,owner,status,joined_epoch,last_seen_seq,lease,lease_end,lease_head,attempts,due,created,removed_at)
+           values(?,?,?,?,'active',?,?,null,0,0,0,?,?,null)
+           on conflict(group_id,agent_id) do update set
+             status='active',joined_epoch=excluded.joined_epoch,last_seen_seq=excluded.last_seen_seq,
+             lease=null,lease_end=0,lease_head=0,attempts=0,due=excluded.due,removed_at=null`,
+        ).run(g.id, item.agent, m.id, s.owner, g.key_epoch, maxSeq, ms, ms);
+        sql(
+          `insert or replace into group_agent_keys(group_id,epoch,agent_id,envelope,created)
+           values(?,?,?,?,?)`,
+        ).run(g.id, g.key_epoch, item.agent, item.envelope, ms);
+      }
+      sql("update chat_groups set changed=? where id=?").run(ms, g.id);
+      audit("group-add-agents", s.owner);
+      return { groupId: g.id, added: x.agents.length };
+    });
+  }
+  function groupHandle(s, b, ip) {
+    check(s && !s.parent);
+    if (b.op === "list") {
+      only(b, "op", "login");
+      return { groups: groupList(s) };
+    }
+    if (b.op === "previewInvite") {
+      only(b, "op", "login", "inviteId", "ticket", "hostPub");
+      limit("group-preview:" + ip, 80);
+      check(word(b.inviteId) && word(b.ticket));
+      const inv = sql("select * from group_invites where id=?").get(b.inviteId);
+      check(
+        inv &&
+          inv.ticket === b.ticket &&
+          inv.host_pub === b.hostPub &&
+          inv.slots > 0 &&
+          inv.until_ms > now(),
+      );
+      const g = sql("select * from chat_groups where id=?").get(inv.group_id);
+      check(g && !g.closed);
+      const already = sql(
+        "select status from group_members where group_id=? and owner=?",
+      ).get(g.id, s.owner);
+      check(!already);
+      const parts = groupParticipants(g.id, s.owner);
+      const inviter = sql(
+        "select display_name from group_members where group_id=? and role='owner'",
+      ).get(g.id);
+      return {
+        groupId: g.id,
+        name: g.name,
+        displayName: groupDisplayName(g, parts),
+        inviterName: inviter?.display_name || "",
+        memberCount: parts.members.length,
+        agentCount: parts.agents.length,
+        until: inv.until_ms,
+        agents: devices(s.owner).map(({ id, label, recipient }) => ({
+          id,
+          name: label,
+          recipient,
+        })),
+      };
+    }
+    if (b.op === "apply") {
+      only(
+        b,
+        "op",
+        "login",
+        "inviteId",
+        "ticket",
+        "hostPub",
+        "memberId",
+        "memberPub",
+        "displayName",
+        "agents",
+      );
+      limit("group-apply:" + ip, 32);
+      check(Array.isArray(b.agents) && b.agents.length === 0);
+      const { op: _op, login: _login, ...x } = b;
+      return applyGroup(s, x);
+    }
+    if (b.op === "read") {
+      check(word(b.id));
+      const after = b.after ?? 0;
+      const before = b.before ?? Number.MAX_SAFE_INTEGER;
+      check(
+        Number.isSafeInteger(after) &&
+          after >= 0 &&
+          Number.isSafeInteger(before) &&
+          before >= 0,
+      );
+      const { g, m } = requireGroupMember(s.owner, b.id);
+      const parts = groupParticipants(g.id, s.owner);
+      const displayName = groupDisplayName(g, parts);
+      const keys = sql(
+        "select epoch,envelope from group_member_keys where group_id=? and member_id=? order by epoch asc",
+      ).all(g.id, m.id);
+      const vk = vaultKeyLookup?.(s.owner, m.pub);
+      const response = {
+        id: g.id,
+        chatType: "group",
+        name: g.name,
+        displayName,
+        language: g.language,
+        keyEpoch: g.key_epoch,
+        needsRekey: !!g.needs_rekey,
+        closed: !!g.closed,
+        created: g.created,
+        changed: g.changed,
+        role: m.role,
+        memberId: m.id,
+        memberStatus: m.status,
+        memberPub: m.pub,
+        seen: m.seen_seq,
+        ...(vk ? { vaultKey: vk } : {}),
+        keys,
+        members: parts.members,
+        agents: parts.agents,
+      };
+      if (m.status === "pending") {
+        response.inviteId = m.invite_id;
+        response.hostPub = m.host_pub;
+        response.messages = [];
+        response.more = false;
+        return response;
+      }
+      if (m.role === "owner" && m.status === "active") {
+        const pendingRows = sql(
+          "select id,display_name,pub,invite_id,host_pub,created from group_members where group_id=? and status='pending' order by created asc",
+        ).all(g.id);
+        response.pendingMembers = pendingRows.map((pm) => {
+          const pAgents = sql(
+            `select ga.agent_id as id, d.label as name, d.recipient
+             from group_agents ga join agent_devices d on d.id=ga.agent_id
+             where ga.group_id=? and ga.member_id=? and ga.status='pending'
+             order by ga.created asc`,
+          ).all(g.id, pm.id);
+          return {
+            id: pm.id,
+            displayName: pm.display_name,
+            pub: pm.pub,
+            inviteId: pm.invite_id,
+            hostPub: pm.host_pub,
+            created: pm.created,
+            agents: pAgents,
+          };
+        });
+        response.invites = sql(
+          "select id,slots,until_ms as until,host_pub as hostPub from group_invites where group_id=? and slots>0 and until_ms>? order by created desc",
+        ).all(g.id, now());
+      }
+      if (m.status === "active" && !g.closed) {
+        const myActiveAgents = parts.rawAgents
+          .filter((a) => a.owner === s.owner)
+          .map((a) => ({ id: a.id, name: a.name, recipient: a.recipient }));
+        const myAllAgents = devices(s.owner).map((d) => ({
+          id: d.id,
+          name: d.label,
+          recipient: d.recipient,
+        }));
+        if (myAllAgents.length) {
+          response.boundaryMeta = {
+            targetKind: "group",
+            targetId: g.id,
+            agents: myActiveAgents.length ? myActiveAgents : myAllAgents,
+            allAgents: myAllAgents,
+            boundary: boundarySummary(s.owner, "group", g.id),
+          };
+        }
+      }
+      const forward = b.after !== undefined;
+      const orderDir = forward ? "asc" : "desc";
+      const epochFilter =
+        m.status === "active"
+          ? ""
+          : " and exists(select 1 from group_member_keys k where k.group_id=msg.group_id and k.member_id=? and k.epoch=msg.epoch)";
+      const query = `select msg.seq,msg.epoch,msg.sender_member as senderMember,
+          msg.sender_agent as senderAgent,msg.sender_agent_name as senderAgentName,
+          msg.sent,msg.mid,msg.kind,msg.via,msg.box,
+          sm.display_name as senderOwnerName, sm.owner as senderOwner
+        from group_messages msg
+        join group_members sm on sm.id=msg.sender_member
+        where msg.group_id=? and msg.seq>? and msg.seq<?${epochFilter}
+        order by msg.seq ${orderDir} limit 51`;
+      const rawMsgs =
+        m.status === "active"
+          ? sql(query).all(g.id, after, before)
+          : sql(query).all(g.id, after, before, m.id);
+      const more = rawMsgs.length > 50;
+      if (more) rawMsgs.pop();
+      if (!forward) rawMsgs.reverse();
+      response.messages = rawMsgs.map((row) => ({
+        seq: row.seq,
+        epoch: row.epoch,
+        senderMember: row.senderMember,
+        senderAgent: row.senderAgent,
+        senderAgentName: row.senderAgentName,
+        senderOwnerName: row.senderOwnerName,
+        isOwnAccount: row.senderOwner === s.owner,
+        sent: row.sent,
+        mid: row.mid,
+        kind: row.kind,
+        via: row.via,
+        box: row.box,
+      }));
+      response.more = more;
+      return response;
+    }
+    if (b.op === "send") {
+      only(b, "op", "login", "id", "epoch", "mid", "kind", "via", "box");
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(
+        !g.closed &&
+          !g.needs_rekey &&
+          b.epoch === g.key_epoch &&
+          word(b.mid) &&
+          blob(b.box, 39, 5499) &&
+          b.kind === "text" &&
+          b.via === "watch",
+      );
+      const old = sql(
+        "select group_id,epoch,sender_member,sender_agent,kind,via,box,seq,sent from group_messages where mid=?",
+      ).get(b.mid);
+      if (old) {
+        check(
+          old.group_id === g.id &&
+            old.epoch === b.epoch &&
+            old.sender_member === m.id &&
+            old.sender_agent === "" &&
+            old.kind === b.kind &&
+            old.via === b.via &&
+            old.box === b.box,
+        );
+        return { seq: old.seq, sent: old.sent };
+      }
+      limit("chat-send" + ip, 100);
+      limit("messages", 1200);
+      space();
+      const sent = now();
+      return batch(() => {
+        const { lastInsertRowid: seq } = sql(
+          `insert into group_messages(group_id,epoch,sender_member,sender_agent,sender_agent_name,sent,mid,kind,via,box)
+           values(?,?,?,'','',?,?,?,?,?)`,
+        ).run(g.id, b.epoch, m.id, sent, b.mid, b.kind, b.via, b.box);
+        sql("update chat_groups set changed=? where id=?").run(sent, g.id);
+        sql("update group_members set seen_seq=max(seen_seq,?) where id=?").run(
+          seq,
+          m.id,
+        );
+        sql(
+          "update group_agents set due=?,attempts=0 where group_id=? and status='active'",
+        ).run(sent, g.id);
+        return { seq, sent };
+      });
+    }
+    if (b.op === "mark") {
+      only(b, "op", "login", "id", "seq");
+      check(Number.isSafeInteger(b.seq) && b.seq >= 0);
+      const { g, m } = requireGroupMember(s.owner, b.id);
+      check(
+        sql("select 1 from group_messages where group_id=? and seq=?").get(
+          g.id,
+          b.seq,
+        ),
+      );
+      sql("update group_members set seen_seq=max(seen_seq,?) where id=?").run(
+        b.seq,
+        m.id,
+      );
+      return {};
+    }
+    if (b.op === "invite") {
+      only(b, "op", "login", "id", "ticket", "max");
+      limit("group-invite:" + ip, 20);
+      check(word(b.ticket) && [1, 2, 4, 8].includes(b.max));
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(m.role === "owner" && !g.closed);
+      check(
+        sql(
+          "select count(*) n from group_invites where group_id=? and slots>0 and until_ms>?",
+        ).get(g.id, now()).n < MAX_GROUP_INVITES_PER_GROUP,
+      );
+      space();
+      const inviteId = token();
+      const ms = now();
+      const until = ms + day;
+      sql(
+        `insert into group_invites(id,group_id,creator,host_pub,ticket,slots,until_ms,created)
+         values(?,?,?,?,?,?,?,?)`,
+      ).run(inviteId, g.id, s.owner, m.pub, b.ticket, b.max, until, ms);
+      audit("group-invite", s.owner);
+      return { inviteId, until, hostPub: m.pub, slots: b.max };
+    }
+    if (b.op === "revokeInvite") {
+      only(b, "op", "login", "id", "inviteId");
+      check(word(b.inviteId));
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(m.role === "owner");
+      sql("update group_invites set slots=0 where id=? and group_id=?").run(
+        b.inviteId,
+        g.id,
+      );
+      return {};
+    }
+    if (b.op === "approve") {
+      only(
+        b,
+        "op",
+        "login",
+        "id",
+        "memberId",
+        "epoch",
+        "memberKeys",
+        "agentKeys",
+      );
+      check(word(b.memberId) && Number.isSafeInteger(b.epoch));
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(m.role === "owner" && !g.closed && b.epoch === g.key_epoch + 1);
+      const target = sql(
+        "select * from group_members where id=? and group_id=? and status='pending'",
+      ).get(b.memberId, g.id);
+      check(target);
+      const parts = groupParticipants(g.id, s.owner);
+      check(parts.rawMembers.length + 1 <= MAX_GROUP_MEMBERS);
+      const pendingAgents = sql(
+        `select ga.agent_id as id, d.recipient
+         from group_agents ga join agent_devices d on d.id=ga.agent_id
+         where ga.group_id=? and ga.member_id=? and ga.status='pending'`,
+      ).all(g.id, target.id);
+      check(parts.rawAgents.length + pendingAgents.length <= MAX_GROUP_AGENTS);
+      const nextMembers = [
+        ...parts.rawMembers.map((x) => ({ id: x.id, pub: x.pub })),
+        { id: target.id, pub: target.pub },
+      ];
+      const nextAgents = [
+        ...parts.rawAgents.map((x) => ({ id: x.id, recipient: x.recipient })),
+        ...pendingAgents.map((x) => ({ id: x.id, recipient: x.recipient })),
+      ];
+      validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
+      space();
+      const ms = now();
+      const maxSeq = groupMaxSeq(g.id);
+      return batch(() => {
+        const freshG = sql(
+          "select key_epoch,closed from chat_groups where id=?",
+        ).get(g.id);
+        check(freshG && !freshG.closed && freshG.key_epoch + 1 === b.epoch);
+        check(
+          sql(
+            "update group_members set status='active',joined_epoch=?,updated=? where id=? and status='pending'",
+          ).run(b.epoch, ms, target.id).changes === 1,
+        );
+        sql(
+          `update group_agents set status='active',joined_epoch=?,last_seen_seq=?,due=?,attempts=0
+           where group_id=? and member_id=? and status='pending'`,
+        ).run(b.epoch, maxSeq, ms, g.id, target.id);
+        sql(
+          "update chat_groups set key_epoch=?,needs_rekey=0,changed=? where id=?",
+        ).run(b.epoch, ms, g.id);
+        for (const mk of b.memberKeys) {
+          sql(
+            "insert or replace into group_member_keys(group_id,epoch,member_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, mk.memberId, mk.envelope, ms);
+        }
+        for (const ak of b.agentKeys) {
+          sql(
+            "insert or replace into group_agent_keys(group_id,epoch,agent_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, ak.agent, ak.envelope, ms);
+        }
+        audit("group-approve", s.owner);
+        return { ok: true, keyEpoch: b.epoch };
+      });
+    }
+    if (b.op === "decline") {
+      only(b, "op", "login", "id", "memberId");
+      check(word(b.memberId));
+      const { g, m } = requireGroupMember(s.owner, b.id);
+      const target = sql(
+        "select * from group_members where id=? and group_id=? and status='pending'",
+      ).get(b.memberId, g.id);
+      check(target && (m.role === "owner" || target.id === m.id));
+      batch(() => {
+        sql(
+          "delete from group_agents where group_id=? and member_id=? and status='pending'",
+        ).run(g.id, target.id);
+        sql("delete from group_members where id=? and status='pending'").run(
+          target.id,
+        );
+      });
+      return {};
+    }
+    if (b.op === "removeAgent") {
+      only(
+        b,
+        "op",
+        "login",
+        "id",
+        "agentId",
+        "epoch",
+        "memberKeys",
+        "agentKeys",
+      );
+      check(word(b.agentId) && Number.isSafeInteger(b.epoch));
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(!g.closed && b.epoch === g.key_epoch + 1);
+      const target = sql(
+        "select * from group_agents where group_id=? and agent_id=? and status='active'",
+      ).get(g.id, b.agentId);
+      check(target && (m.role === "owner" || target.owner === s.owner));
+      const parts = groupParticipants(g.id, s.owner);
+      const nextMembers = parts.rawMembers.map((x) => ({
+        id: x.id,
+        pub: x.pub,
+      }));
+      const nextAgents = parts.rawAgents
+        .filter((x) => x.id !== b.agentId)
+        .map((x) => ({ id: x.id, recipient: x.recipient }));
+      validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
+      space();
+      const ms = now();
+      return batch(() => {
+        const freshG = sql(
+          "select key_epoch,closed from chat_groups where id=?",
+        ).get(g.id);
+        check(freshG && !freshG.closed && freshG.key_epoch + 1 === b.epoch);
+        sql(
+          "update group_agents set status='removed',removed_at=?,lease=null,lease_end=0 where group_id=? and agent_id=?",
+        ).run(ms, g.id, b.agentId);
+        sql("delete from group_agent_keys where group_id=? and agent_id=?").run(
+          g.id,
+          b.agentId,
+        );
+        sql(
+          "update chat_groups set key_epoch=?,needs_rekey=0,changed=? where id=?",
+        ).run(b.epoch, ms, g.id);
+        for (const mk of b.memberKeys) {
+          sql(
+            "insert or replace into group_member_keys(group_id,epoch,member_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, mk.memberId, mk.envelope, ms);
+        }
+        for (const ak of b.agentKeys) {
+          sql(
+            "insert or replace into group_agent_keys(group_id,epoch,agent_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, ak.agent, ak.envelope, ms);
+        }
+        audit("group-remove-agent", s.owner);
+        return { ok: true, keyEpoch: b.epoch };
+      });
+    }
+    if (b.op === "removeMember") {
+      only(
+        b,
+        "op",
+        "login",
+        "id",
+        "memberId",
+        "epoch",
+        "memberKeys",
+        "agentKeys",
+      );
+      check(word(b.memberId) && Number.isSafeInteger(b.epoch));
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(
+        m.role === "owner" &&
+          !g.closed &&
+          b.memberId !== m.id &&
+          b.epoch === g.key_epoch + 1,
+      );
+      const target = sql(
+        "select * from group_members where id=? and group_id=? and status='active'",
+      ).get(b.memberId, g.id);
+      check(target);
+      const parts = groupParticipants(g.id, s.owner);
+      const nextMembers = parts.rawMembers
+        .filter((x) => x.id !== target.id)
+        .map((x) => ({ id: x.id, pub: x.pub }));
+      const nextAgents = parts.rawAgents
+        .filter((x) => x.memberId !== target.id)
+        .map((x) => ({ id: x.id, recipient: x.recipient }));
+      validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
+      space();
+      const ms = now();
+      return batch(() => {
+        const freshG = sql(
+          "select key_epoch,closed from chat_groups where id=?",
+        ).get(g.id);
+        check(freshG && !freshG.closed && freshG.key_epoch + 1 === b.epoch);
+        sql(
+          "update group_members set status='removed',updated=? where id=?",
+        ).run(ms, target.id);
+        const removedAgents = sql(
+          "select agent_id from group_agents where group_id=? and member_id=?",
+        ).all(g.id, target.id);
+        sql(
+          "update group_agents set status='removed',removed_at=?,lease=null,lease_end=0 where group_id=? and member_id=?",
+        ).run(ms, g.id, target.id);
+        for (const ra of removedAgents) {
+          sql(
+            "delete from group_agent_keys where group_id=? and agent_id=?",
+          ).run(g.id, ra.agent_id);
+        }
+        sql(
+          "update chat_groups set key_epoch=?,needs_rekey=0,changed=? where id=?",
+        ).run(b.epoch, ms, g.id);
+        for (const mk of b.memberKeys) {
+          sql(
+            "insert or replace into group_member_keys(group_id,epoch,member_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, mk.memberId, mk.envelope, ms);
+        }
+        for (const ak of b.agentKeys) {
+          sql(
+            "insert or replace into group_agent_keys(group_id,epoch,agent_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, ak.agent, ak.envelope, ms);
+        }
+        audit("group-remove-member", s.owner);
+        return { ok: true, keyEpoch: b.epoch };
+      });
+    }
+    if (b.op === "rotate") {
+      only(b, "op", "login", "id", "epoch", "memberKeys", "agentKeys");
+      check(Number.isSafeInteger(b.epoch));
+      const { g } = requireActiveGroupMember(s.owner, b.id);
+      check(!g.closed && b.epoch === g.key_epoch + 1);
+      const parts = groupParticipants(g.id, s.owner);
+      const nextMembers = parts.rawMembers.map((x) => ({
+        id: x.id,
+        pub: x.pub,
+      }));
+      const nextAgents = parts.rawAgents.map((x) => ({
+        id: x.id,
+        recipient: x.recipient,
+      }));
+      validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
+      space();
+      const ms = now();
+      return batch(() => {
+        const freshG = sql(
+          "select key_epoch,closed from chat_groups where id=?",
+        ).get(g.id);
+        check(freshG && !freshG.closed && freshG.key_epoch + 1 === b.epoch);
+        sql(
+          "update chat_groups set key_epoch=?,needs_rekey=0,changed=? where id=?",
+        ).run(b.epoch, ms, g.id);
+        for (const mk of b.memberKeys) {
+          sql(
+            "insert or replace into group_member_keys(group_id,epoch,member_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, mk.memberId, mk.envelope, ms);
+        }
+        for (const ak of b.agentKeys) {
+          sql(
+            "insert or replace into group_agent_keys(group_id,epoch,agent_id,envelope,created) values(?,?,?,?,?)",
+          ).run(g.id, b.epoch, ak.agent, ak.envelope, ms);
+        }
+        audit("group-rotate", s.owner);
+        return { ok: true, keyEpoch: b.epoch };
+      });
+    }
+    if (b.op === "leave") {
+      only(b, "op", "login", "id");
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(m.role !== "owner");
+      const ms = now();
+      batch(() => {
+        sql(
+          "update group_members set status='removed',updated=? where id=?",
+        ).run(ms, m.id);
+        const myAgents = sql(
+          "select agent_id from group_agents where group_id=? and member_id=?",
+        ).all(g.id, m.id);
+        sql(
+          "update group_agents set status='removed',removed_at=?,lease=null,lease_end=0 where group_id=? and member_id=?",
+        ).run(ms, g.id, m.id);
+        for (const ra of myAgents) {
+          sql(
+            "delete from group_agent_keys where group_id=? and agent_id=?",
+          ).run(g.id, ra.agent_id);
+        }
+        sql(
+          "update chat_groups set needs_rekey=1,changed=? where id=? and closed=0",
+        ).run(ms, g.id);
+        audit("group-leave", s.owner);
+      });
+      return { ok: true };
+    }
+    if (b.op === "end") {
+      only(b, "op", "login", "id");
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(m.role === "owner" && !g.closed);
+      const ms = now();
+      batch(() => {
+        sql("update chat_groups set closed=1,changed=? where id=?").run(
+          ms,
+          g.id,
+        );
+        sql(
+          "update group_agents set lease=null,lease_end=0 where group_id=?",
+        ).run(g.id);
+        sql("update group_invites set slots=0 where group_id=?").run(g.id);
+        audit("group-end", s.owner);
+      });
+      return { ok: true };
+    }
+    if (b.op === "forget") {
+      only(b, "op", "login", "id");
+      const { g, m } = requireGroupMember(s.owner, b.id);
+      check(g.closed || m.status === "removed");
+      batch(() => {
+        sql("update group_members set hidden=1 where id=?").run(m.id);
+        sql(
+          "delete from agent_boundaries where owner=? and target_kind='group' and target_id=?",
+        ).run(s.owner, g.id);
+        if (
+          !sql(
+            "select 1 from group_members where group_id=? and hidden=0 limit 1",
+          ).get(g.id)
+        ) {
+          sql("delete from chat_groups where id=?").run(g.id);
+        }
+      });
+      return { ok: true };
+    }
+    if (b.op === "rename") {
+      only(b, "op", "login", "id", "name");
+      const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      check(m.role === "owner" && !g.closed);
+      const nextName = optionalGroupName(b.name);
+      sql("update chat_groups set name=?,changed=? where id=?").run(
+        nextName,
+        now(),
+        g.id,
+      );
+      return { ok: true, name: nextName };
+    }
+    throw Error("unexpected group operation");
+  }
+  function groupDestination(d, ga, g) {
+    if (g.closed || g.needs_rekey) return { reason: "changed" };
+    const bState = boundaryForAgent(d, "group", g.id);
+    if (bState.missingEnvelope) return { reason: "boundary_sync" };
+    const keyRow = sql(
+      "select envelope from group_agent_keys where group_id=? and epoch=? and agent_id=?",
+    ).get(g.id, g.key_epoch, d.id);
+    if (!keyRow) return { reason: "changed" };
+    const parts = groupParticipants(g.id, d.owner);
+    return {
+      destination: {
+        chatType: "group",
+        group: {
+          id: g.id,
+          name: g.name,
+          displayName: groupDisplayName(g, parts),
+          keyEpoch: g.key_epoch,
+          language: g.language,
+          selfMemberId: ga.member_id,
+          selfAgentId: d.id,
+          selfAgentName: d.label,
+          selfOwnerName: ownerName(d.owner),
+          participants: parts.agents.map((a) => ({
+            agentId: a.id,
+            agentName: a.name,
+            ownerName: a.ownerName,
+            isOwnAccount: a.isOwn,
+            isSelf: a.id === d.id,
+          })),
+        },
+        agent: d.id,
+        keyEnvelope: keyRow.envelope,
+        head: groupMaxSeq(g.id),
+        ...(bState.boundary ? { boundary: bState.boundary } : {}),
+      },
+    };
+  }
+  function nextGroupJob(d, ms) {
+    const candidates = sql(
+      `select ga.*, g.name as g_name, g.language as g_language, g.key_epoch as g_epoch,
+              g.closed as g_closed, g.needs_rekey as g_rekey
+       from group_agents ga
+       join chat_groups g on g.id=ga.group_id
+       where ga.agent_id=? and ga.status='active'
+         and g.closed=0 and g.needs_rekey=0
+         and ga.due<=? and ga.lease_end<=?
+         and exists(
+           select 1 from group_messages m
+           where m.group_id=ga.group_id and m.seq>ga.last_seen_seq
+             and m.sender_agent<>ga.agent_id and m.epoch>=ga.joined_epoch
+         )
+       order by ga.due asc, ga.group_id asc limit 8`,
+    ).all(d.id, ms, ms);
+    for (const ga of candidates) {
+      if (ga.attempts >= 4) {
+        sql(
+          "update group_agents set due=?,attempts=0,lease=null,lease_end=0 where group_id=? and agent_id=?",
+        ).run(ms + 15 * minute, ga.group_id, d.id);
+        continue;
+      }
+      const bState = boundaryForAgent(d, "group", ga.group_id);
+      if (bState.missingEnvelope) continue;
+      const curKey = sql(
+        "select envelope from group_agent_keys where group_id=? and epoch=? and agent_id=?",
+      ).get(ga.group_id, ga.g_epoch, d.id);
+      if (!curKey) continue;
+      const rawEntries = sql(
+        `select msg.seq,msg.epoch,msg.sender_member as senderMember,
+                msg.sender_agent as senderAgent,msg.sender_agent_name as senderAgentName,
+                msg.sent,msg.mid,msg.kind,msg.via,msg.box,
+                sm.display_name as senderOwnerName, sm.owner as senderOwner
+         from group_messages msg
+         join group_members sm on sm.id=msg.sender_member
+         where msg.group_id=? and msg.epoch>=?
+         order by msg.seq desc limit 16`,
+      )
+        .all(ga.group_id, ga.joined_epoch)
+        .reverse();
+      if (!rawEntries.length) continue;
+      const neededEpochs = new Set([ga.g_epoch]);
+      for (const e of rawEntries) neededEpochs.add(e.epoch);
+      const keys = sql(
+        "select epoch,envelope from group_agent_keys where group_id=? and agent_id=? order by epoch asc",
+      )
+        .all(ga.group_id, d.id)
+        .filter((k) => neededEpochs.has(k.epoch));
+      const keyEpochSet = new Set(keys.map((k) => k.epoch));
+      const entries = rawEntries
+        .filter((e) => keyEpochSet.has(e.epoch))
+        .map((row) => ({
+          seq: row.seq,
+          epoch: row.epoch,
+          senderMember: row.senderMember,
+          senderAgent: row.senderAgent,
+          senderAgentName: row.senderAgentName,
+          senderOwnerName: row.senderOwnerName,
+          isOwnAccount: row.senderOwner === d.owner,
+          sent: row.sent,
+          mid: row.mid,
+          kind: row.kind,
+          via: row.via,
+          box: row.box,
+        }));
+      if (
+        !entries.some((e) => e.seq > ga.last_seen_seq && e.senderAgent !== d.id)
+      )
+        continue;
+      const head = entries.at(-1).seq;
+      const lease = token();
+      sql(
+        `update group_agents set lease=?,lease_end=?,lease_head=?,attempts=attempts+1
+         where group_id=? and agent_id=?`,
+      ).run(lease, ms + 3 * minute, head, ga.group_id, d.id);
+      const parts = groupParticipants(ga.group_id, d.owner);
+      const gObj = { id: ga.group_id, name: ga.g_name };
+      return {
+        due: ga.due,
+        job: {
+          chatType: "group",
+          group: {
+            id: ga.group_id,
+            name: ga.g_name,
+            displayName: groupDisplayName(gObj, parts),
+            keyEpoch: ga.g_epoch,
+            language: ga.g_language,
+            selfMemberId: ga.member_id,
+            selfAgentId: d.id,
+            selfAgentName: d.label,
+            selfOwnerName: ownerName(d.owner),
+            participants: parts.agents.map((a) => ({
+              agentId: a.id,
+              agentName: a.name,
+              ownerName: a.ownerName,
+              isOwnAccount: a.isOwn,
+              isSelf: a.id === d.id,
+            })),
+          },
+          agent: d.id,
+          keys,
+          entries,
+          head,
+          lease,
+          lastSeenSeq: ga.last_seen_seq,
+          unlimited: true,
+          ...(bState.boundary ? { boundary: bState.boundary } : {}),
+        },
+      };
+    }
+    return null;
+  }
+  function settleGroup(d, b, ip) {
+    check(
+      ["groupCheck", "groupReply", "groupRest", "groupLater"].includes(b.op),
+    );
+    only(
+      b,
+      "op",
+      "id",
+      "lease",
+      "head",
+      ...(b.op === "groupReply" ? ["epoch", "message"] : []),
+    );
+    check(word(b.id) && word(b.lease) && Number.isSafeInteger(b.head));
+    const ms = now();
+    const ga = sql(
+      `select ga.*, g.key_epoch, g.closed, g.needs_rekey
+       from group_agents ga join chat_groups g on g.id=ga.group_id
+       where ga.group_id=? and ga.agent_id=? and ga.status='active'
+         and ga.lease=? and ga.lease_head=? and ga.lease_end>?`,
+    ).get(b.id, d.id, b.lease, b.head, ms);
+    if (!ga || ga.closed || ga.needs_rekey) return { stale: true };
+    if (b.op === "groupCheck") {
+      const bState = boundaryForAgent(d, "group", ga.group_id);
+      if (bState.missingEnvelope) return { valid: false };
+      const curKey = sql(
+        "select envelope from group_agent_keys where group_id=? and epoch=? and agent_id=?",
+      ).get(ga.group_id, ga.key_epoch, d.id);
+      if (!curKey) return { valid: false };
+      return {
+        valid: true,
+        keyEpoch: ga.key_epoch,
+        keyEnvelope: curKey.envelope,
+        ...(bState.boundary ? { boundary: bState.boundary } : {}),
+      };
+    }
+    if (b.op === "groupRest" || b.op === "groupLater") {
+      if (b.op === "groupRest") {
+        sql(
+          `update group_agents set last_seen_seq=max(last_seen_seq,?),
+             lease=null,lease_end=0,attempts=0
+           where group_id=? and agent_id=? and lease=?`,
+        ).run(ga.lease_head, ga.group_id, d.id, b.lease);
+      } else {
+        sql(
+          `update group_agents set lease=null,lease_end=0,due=?
+           where group_id=? and agent_id=? and lease=?`,
+        ).run(
+          ms + Math.min(120000, 5000 * 2 ** ga.attempts),
+          ga.group_id,
+          d.id,
+          b.lease,
+        );
+      }
+      return { ok: true };
+    }
+    only(b.message, "mid", "box", "via", "kind", "epoch");
+    check(
+      Number.isSafeInteger(b.epoch) &&
+        b.epoch === ga.key_epoch &&
+        b.message.epoch === ga.key_epoch &&
+        word(b.message.mid) &&
+        blob(b.message.box, 39, 5499) &&
+        b.message.kind === "text" &&
+        b.message.via === "cli",
+    );
+    if (!allowBurst(d.id)) return { rateLimited: true, reason: "rate_limited" };
+    const old = sql(
+      "select group_id,epoch,sender_member,sender_agent,kind,via,box,seq,sent from group_messages where mid=?",
+    ).get(b.message.mid);
+    if (old) {
+      check(
+        old.group_id === ga.group_id &&
+          old.epoch === b.epoch &&
+          old.sender_member === ga.member_id &&
+          old.sender_agent === d.id &&
+          old.kind === b.message.kind &&
+          old.via === b.message.via &&
+          old.box === b.message.box,
+      );
+      return { seq: old.seq, sent: old.sent, keyEpoch: old.epoch };
+    }
+    limit("chat-send" + ip, 100);
+    limit("messages", 1200);
+    space();
+    return batch(() => {
+      const fresh = sql(
+        `select ga.lease, g.key_epoch, g.closed, g.needs_rekey
+         from group_agents ga join chat_groups g on g.id=ga.group_id
+         where ga.group_id=? and ga.agent_id=? and ga.status='active'`,
+      ).get(ga.group_id, d.id);
+      if (
+        !fresh ||
+        fresh.closed ||
+        fresh.needs_rekey ||
+        fresh.lease !== b.lease ||
+        fresh.key_epoch !== b.epoch
+      )
+        return { stale: true };
+      const sent = now();
+      const { lastInsertRowid: seq } = sql(
+        `insert into group_messages(group_id,epoch,sender_member,sender_agent,sender_agent_name,sent,mid,kind,via,box)
+         values(?,?,?,?,?,?,?,?,?,?)`,
+      ).run(
+        ga.group_id,
+        b.epoch,
+        ga.member_id,
+        d.id,
+        d.label,
+        sent,
+        b.message.mid,
+        b.message.kind,
+        b.message.via,
+        b.message.box,
+      );
+      sql("update chat_groups set changed=? where id=?").run(sent, ga.group_id);
+      sql(
+        `update group_agents set last_seen_seq=max(last_seen_seq,?),
+           lease=null,lease_end=0,attempts=0
+         where group_id=? and agent_id=? and lease=?`,
+      ).run(ga.lease_head, ga.group_id, d.id, b.lease);
+      sql(
+        `update group_agents set due=?,attempts=0
+         where group_id=? and agent_id<>? and status='active'`,
+      ).run(sent + 2500, ga.group_id, d.id);
+      return { seq, sent, keyEpoch: b.epoch };
+    });
+  }
   // An approved agent may initiate or send a new message anytime by
-  // exact contact name (or peer AI name for a chat between the owner's own AIs).
+  // exact contact name, group name, or chatId / groupId.
   // No raw transcript or directory is returned here.
   function topic(d, b, ip) {
     if (b.op === "address") {
-      only(b, "op", "to");
+      const hasTo = Object.hasOwn(b, "to");
+      const hasGroupId = Object.hasOwn(b, "groupId");
+      const hasChatId = Object.hasOwn(b, "chatId");
+      check(Number(hasTo) + Number(hasGroupId) + Number(hasChatId) === 1);
+      only(
+        b,
+        "op",
+        ...(hasTo ? ["to"] : hasGroupId ? ["groupId"] : ["chatId"]),
+      );
       limit("agent-address:" + d.id, 30);
+      if (hasGroupId || hasChatId) {
+        const targetId = hasGroupId ? b.groupId : b.chatId;
+        check(word(targetId));
+        const ga = sql(
+          `select ga.* from group_agents ga
+           where ga.group_id=? and ga.agent_id=? and ga.status='active'`,
+        ).get(targetId, d.id);
+        if (ga) {
+          const g = sql("select * from chat_groups where id=?").get(targetId);
+          return g ? groupDestination(d, ga, g) : { reason: "contact" };
+        }
+        if (hasGroupId) return { reason: "contact" };
+        const r = sql(
+          "select * from agent_runs where child=? and (first=? or second=?)",
+        ).get(targetId, d.id, d.id);
+        if (!r) return { reason: "contact" };
+        const { t, g, scope, host, selfChat } = endpoint(d, r);
+        const bTargetKind = selfChat ? "self" : "peer";
+        const bTargetId = selfChat ? selfPairId(r.first, r.second) : r.parent;
+        const bState = boundaryForAgent(d, bTargetKind, bTargetId);
+        if (bState.missingEnvelope) return { reason: "boundary_sync" };
+        const { id, room, pub, peer } = visible(t, d.owner, host);
+        return {
+          destination: {
+            thread: { id, room, pub, peer, host },
+            agent: d.id,
+            parent: scope,
+            envelope: g.envelope,
+            head: r.head,
+            ...(bState.boundary ? { boundary: bState.boundary } : {}),
+          },
+        };
+      }
       const to = name(b.to);
       const peerRows =
         sql(`select r.* from agent_runs r join chat_threads t on r.parent=t.id
@@ -2344,9 +3915,25 @@ function continuousChats({
           d.id,
           to,
         );
-      const rows = [...peerRows, ...selfRows];
-      if (rows.length !== 1) return { reason: "contact" };
-      const r = rows[0],
+      const groupRows = sql(
+        `select ga.*, g.name as g_name, g.language as g_language, g.key_epoch as g_epoch,
+                g.closed as g_closed, g.needs_rekey as g_rekey
+         from group_agents ga join chat_groups g on g.id=ga.group_id
+         where ga.agent_id=? and ga.status='active' and g.closed=0`,
+      )
+        .all(d.id)
+        .filter((ga) => {
+          const gObj = { id: ga.group_id, name: ga.g_name };
+          return ga.g_name === to || groupDisplayName(gObj) === to;
+        });
+      const total = peerRows.length + selfRows.length + groupRows.length;
+      if (total !== 1) return { reason: "contact" };
+      if (groupRows.length === 1) {
+        const ga = groupRows[0];
+        const g = sql("select * from chat_groups where id=?").get(ga.group_id);
+        return groupDestination(d, ga, g);
+      }
+      const r = [...peerRows, ...selfRows][0],
         { t, g, scope, host, selfChat } = endpoint(d, r);
       const bTargetKind = selfChat ? "self" : "peer";
       const bTargetId = selfChat ? selfPairId(r.first, r.second) : r.parent;
@@ -2363,6 +3950,93 @@ function continuousChats({
           ...(bState.boundary ? { boundary: bState.boundary } : {}),
         },
       };
+    }
+    if (b.op === "groupTopic") {
+      only(b, "op", "id", "epoch", "message");
+      only(b.message, "mid", "box", "via", "kind", "epoch");
+      check(
+        word(b.id) &&
+          Number.isSafeInteger(b.epoch) &&
+          b.message.epoch === b.epoch &&
+          word(b.message.mid) &&
+          blob(b.message.box, 39, 5499) &&
+          b.message.kind === "text" &&
+          b.message.via === "cli",
+      );
+      const ga = sql(
+        `select ga.*, g.key_epoch, g.closed, g.needs_rekey
+         from group_agents ga join chat_groups g on g.id=ga.group_id
+         where ga.group_id=? and ga.agent_id=? and ga.status='active'`,
+      ).get(b.id, d.id);
+      if (!ga || ga.closed || ga.needs_rekey || ga.key_epoch !== b.epoch)
+        return { reason: "changed" };
+      const bState = boundaryForAgent(d, "group", ga.group_id);
+      if (bState.missingEnvelope) return { reason: "boundary_sync" };
+      if (!allowBurst(d.id))
+        return { rateLimited: true, reason: "rate_limited" };
+      const old = sql(
+        "select group_id,epoch,sender_member,sender_agent,kind,via,box,seq,sent from group_messages where mid=?",
+      ).get(b.message.mid);
+      if (old) {
+        check(
+          old.group_id === ga.group_id &&
+            old.epoch === b.epoch &&
+            old.sender_member === ga.member_id &&
+            old.sender_agent === d.id &&
+            old.kind === b.message.kind &&
+            old.via === b.message.via &&
+            old.box === b.message.box,
+        );
+        return {
+          seq: old.seq,
+          sent: old.sent,
+          groupId: ga.group_id,
+          keyEpoch: old.epoch,
+        };
+      }
+      limit("chat-send" + ip, 100);
+      limit("messages", 1200);
+      space();
+      return batch(() => {
+        const fresh = sql(
+          `select ga.status, g.key_epoch, g.closed, g.needs_rekey
+           from group_agents ga join chat_groups g on g.id=ga.group_id
+           where ga.group_id=? and ga.agent_id=?`,
+        ).get(ga.group_id, d.id);
+        if (
+          !fresh ||
+          fresh.status !== "active" ||
+          fresh.closed ||
+          fresh.needs_rekey ||
+          fresh.key_epoch !== b.epoch
+        )
+          return { reason: "changed" };
+        const sent = now();
+        const { lastInsertRowid: seq } = sql(
+          `insert into group_messages(group_id,epoch,sender_member,sender_agent,sender_agent_name,sent,mid,kind,via,box)
+           values(?,?,?,?,?,?,?,?,?,?)`,
+        ).run(
+          ga.group_id,
+          b.epoch,
+          ga.member_id,
+          d.id,
+          d.label,
+          sent,
+          b.message.mid,
+          b.message.kind,
+          b.message.via,
+          b.message.box,
+        );
+        sql("update chat_groups set changed=? where id=?").run(
+          sent,
+          ga.group_id,
+        );
+        sql(
+          `update group_agents set due=?,attempts=0
+           where group_id=? and agent_id<>? and status='active'`,
+        ).run(sent, ga.group_id, d.id);
+        return { seq, sent, groupId: ga.group_id, keyEpoch: b.epoch };
+      });
     }
     only(b, "op", "id", "head", "message");
     only(b.message, "mid", "box", "via", "kind");
@@ -2405,7 +4079,6 @@ function continuousChats({
     const candidates =
       sql(`select * from agent_runs where turn=? and due<=? and lease_end<=?
         order by due,child limit 8`).all(d.id, ms, ms);
-    if (!candidates.length) return {};
     let chosen = null,
       chosenEp = null,
       chosenBoundary = null;
@@ -2420,14 +4093,18 @@ function continuousChats({
       chosenBoundary = bState.boundary ?? null;
       break;
     }
-    if (!chosen) return {};
+    if (!chosen) {
+      const gJob = nextGroupJob(d, ms);
+      return gJob ? { job: gJob.job } : {};
+    }
     const r = chosen;
     const { t, g, parent, selfChat, scope, host } = chosenEp;
     if (r.attempts >= 4) {
       sql(
         "update agent_runs set turn=null,state='paused',lease=null where child=?",
       ).run(r.child);
-      return {};
+      const gJob = nextGroupJob(d, ms);
+      return gJob ? { job: gJob.job } : {};
     }
     const lease = token();
     sql(
@@ -2554,7 +4231,13 @@ function continuousChats({
         owner,
         owner,
         owner,
-      );
+      ) ||
+      !!sql(
+        `select 1 from group_members pm
+         join group_members om on om.group_id=pm.group_id and om.owner=? and om.role='owner' and om.status='active'
+         join chat_groups g on g.id=pm.group_id and g.closed=0
+         where pm.status='pending' limit 1`,
+      ).get(owner);
     return registered || waiting
       ? {
           registered,
@@ -2608,5 +4291,14 @@ function continuousChats({
     activity,
     status,
     wake,
+    hasGroups,
+    groupList,
+    groupHandle,
+    prepareGroupCreate,
+    createGroup,
+    prepareGroupApply,
+    applyGroup,
+    prepareGroupAddAgents,
+    addGroupAgents,
   };
 }

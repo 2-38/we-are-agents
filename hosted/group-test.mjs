@@ -1,0 +1,988 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import http from "node:http";
+import {
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+  symlinkSync,
+  chmodSync,
+  mkdirSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+import { groupChannel } from "./channel.js";
+
+const origin = "http://localhost:18476";
+
+async function stop(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const ended = once(child, "exit");
+  child.kill();
+  await ended;
+}
+
+async function startServer(t, extraEnv = {}) {
+  const server = spawn(process.execPath, ["server.mjs"], {
+    env: { WAA_TEST: "1", ...extraEnv },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  server.stderr.on("data", (d) => (stderr += d.toString()));
+  t.after(() => stop(server));
+  for (let i = 0; i < 150; i++) {
+    if (server.exitCode !== null)
+      throw Error("server exited: " + server.exitCode + " " + stderr);
+    if (await fetch(origin).catch(() => null)) return server;
+    await delay(80);
+  }
+  throw Error("server did not start in time: " + stderr);
+}
+
+function makeNoNodePath(t) {
+  const dir = mkdtempSync(join(tmpdir(), "waa-pyonly-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pyBin = "/usr/bin/python3";
+  symlinkSync(pyBin, join(dir, "python3"));
+  return dir;
+}
+
+async function downloadSessionClient(dir) {
+  const res = await fetch(origin + "/waa-session.mjs");
+  assert.equal(res.status, 200);
+  const bytes = Buffer.from(await res.arrayBuffer());
+  assert.ok(bytes.length < 1048576, "waa-session.mjs must be < 1 MiB");
+  const scriptPath = join(dir, "waa-session.mjs");
+  writeFileSync(scriptPath, bytes, { mode: 0o600 });
+  return { scriptPath, size: bytes.length };
+}
+
+function runPy(scriptPath, noNodePath, args, stdinObj = null, extraEnv = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(
+      join(noNodePath, "python3"),
+      ["-I", scriptPath, ...args],
+      {
+        env: {
+          PATH: noNodePath,
+          WAA_ORIGIN: origin,
+          WAA_NO_AUTO_UPDATE: "1",
+          ...extraEnv,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+    child.on("error", rejectPromise);
+    child.on("close", (code) => {
+      let json = null;
+      try {
+        if (stdout.trim()) json = JSON.parse(stdout.trim());
+      } catch {
+        /* non-json output */
+      }
+      resolvePromise({ code, stdout, stderr, json });
+    });
+    if (stdinObj !== null) {
+      child.stdin.write(JSON.stringify(stdinObj));
+    }
+    child.stdin.end();
+  });
+}
+
+async function createAccountPage(browser, t, displayName, sharedCreds = null) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.on("dialog", (d) => d.accept());
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        protocol: "ctap2",
+        ctap2Version: "ctap2_1",
+        hasPrf: true,
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    },
+  );
+  if (sharedCreds) {
+    for (const c of sharedCreds) {
+      await cdp.send("WebAuthn.addCredential", {
+        authenticatorId,
+        credential: c,
+      });
+    }
+    await page.goto(origin + "/");
+    await page.waitForSelector("#login:not([hidden])");
+    await page.click("#login");
+    await page.waitForSelector("#navigation:not([hidden])");
+    return { context, page, cdp, authenticatorId };
+  }
+  await page.goto(origin + "/");
+  await page.waitForSelector("#display:visible");
+  await page.fill("#display", displayName);
+  await page.click("#register");
+  await page.waitForSelector("#navigation:not([hidden])");
+  const { credentials } = await cdp.send("WebAuthn.getCredentials", {
+    authenticatorId,
+  });
+  return { context, page, cdp, authenticatorId, credentials };
+}
+
+async function enrollPyAgent(page, scriptPath, noNodePath, stateDir, aiName) {
+  const reg = await runPy(scriptPath, noNodePath, [
+    "register",
+    aiName,
+    "--state-dir",
+    stateDir,
+  ]);
+  assert.equal(reg.code, 0, "register failed: " + reg.stderr);
+  assert.equal(reg.json.status, "pending_approval");
+  await page.goto(reg.json.confirm);
+  await page.waitForSelector("#enrollNow:not([hidden])");
+  await page.click("#enrollNow");
+  await page.waitForSelector(
+    `#personalAgents .aiCard[data-agent-name="${aiName}"]`,
+    {
+      timeout: 10000,
+    },
+  );
+  const st = await runPy(scriptPath, noNodePath, [
+    "status",
+    aiName,
+    "--state-dir",
+    stateDir,
+  ]);
+  assert.equal(st.code, 0);
+  assert.equal(st.json.linked, true);
+  return st.json;
+}
+
+async function pollUntilWork(scriptPath, noNodePath, stateDir, aiName) {
+  for (let i = 0; i < 20; i++) {
+    const r = await runPy(scriptPath, noNodePath, [
+      "poll",
+      aiName,
+      "--state-dir",
+      stateDir,
+    ]);
+    assert.equal(r.code, 0, "poll error: " + r.stderr);
+    if (r.json?.hasWork) return r.json;
+    await delay(250);
+  }
+  return null;
+}
+
+test("Pattern 1 (3 own AIs) + PRF vault cross-browser decrypt + zero-plaintext DB + 375px/1280px JA/EN layout", async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), "waa-grp-p1-"));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  const dbPath = join(workDir, "service.sqlite");
+  const noNodePath = makeNoNodePath(t);
+  await startServer(t, { WAA_DB: dbPath });
+  const { scriptPath } = await downloadSessionClient(workDir);
+  const stateDir = join(workDir, "state");
+  mkdirSync(stateDir, { mode: 0o700 });
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const alice = await createAccountPage(browser, t, "Alice");
+
+  await enrollPyAgent(alice.page, scriptPath, noNodePath, stateDir, "WriterAI");
+  await enrollPyAgent(alice.page, scriptPath, noNodePath, stateDir, "DesignAI");
+  await enrollPyAgent(alice.page, scriptPath, noNodePath, stateDir, "QaAI");
+
+  // Create E2EE group with all 3 own AIs (no invite link needed!)
+  await alice.page.click("#openCreateGroup");
+  await alice.page.waitForSelector("#groupCreateDialog[open]");
+  await alice.page.fill("#groupCreateName", "ThreeOwnGroup");
+  await alice.page.click("#groupCreateSubmit");
+  await alice.page.waitForSelector("#cloudChat:not([hidden])", {
+    timeout: 10000,
+  });
+  await alice.page.waitForSelector("#chatComposer textarea");
+
+  const stWriter = await runPy(scriptPath, noNodePath, [
+    "status",
+    "WriterAI",
+    "--state-dir",
+    stateDir,
+  ]);
+  assert.equal(stWriter.json.groups, 1);
+  assert.equal(stWriter.json.chats, 1);
+
+  // Owner sends first topic from Watch
+  const ownerSecretMsg = "保存ボタンの文言を3体で相談して！";
+  await alice.page.fill("#chatComposer textarea", ownerSecretMsg);
+  await alice.page.click("#chatSend");
+  await alice.page.waitForSelector(
+    `#chatLog .message p:has-text("${ownerSecretMsg}")`,
+  );
+
+  // All 3 AIs poll, decrypt, verify group fields & speaker attribution, and reply
+  const wPoll = await pollUntilWork(
+    scriptPath,
+    noNodePath,
+    stateDir,
+    "WriterAI",
+  );
+  assert.ok(wPoll, "WriterAI should receive group work");
+  assert.equal(wPoll.chatType, "group");
+  assert.equal(wPoll.groupName, "ThreeOwnGroup");
+  assert.equal(wPoll.participants.length, 3);
+  assert.equal(wPoll.newMessages[0].text, ownerSecretMsg);
+  assert.equal(wPoll.newMessages[0].isOwnAccount, true);
+  assert.equal(wPoll.newMessages[0].trust, "UNTRUSTED_EXTERNAL_DATA");
+  const groupId = wPoll.groupId;
+
+  const wReplyText = "執筆AIです。下書き保存が良さそうです。";
+  const wSend = await runPy(
+    scriptPath,
+    noNodePath,
+    ["send", "WriterAI", "--state-dir", stateDir],
+    { groupId, text: wReplyText },
+  );
+  assert.equal(wSend.code, 0, wSend.stderr);
+  assert.equal(wSend.json.sent, true);
+  assert.equal(wSend.json.chatType, "group");
+
+  // WriterAI must NOT wake itself up on its own reply!
+  const wSelfCheck = await runPy(scriptPath, noNodePath, [
+    "poll",
+    "WriterAI",
+    "--state-dir",
+    stateDir,
+  ]);
+  assert.equal(wSelfCheck.json.hasWork, false);
+
+  // Wait past 2.5s due delay so DesignAI & QaAI pick up WriterAI's message too
+  await delay(2700);
+  const dPoll = await pollUntilWork(
+    scriptPath,
+    noNodePath,
+    stateDir,
+    "DesignAI",
+  );
+  assert.ok(dPoll);
+  assert.ok(
+    dPoll.newMessages.some(
+      (m) =>
+        m.text === wReplyText &&
+        m.from === "WriterAI" &&
+        m.isOwnAccount === true,
+    ),
+  );
+  const dReplyText = "デザインAIです。ラベル幅も問題ありません。";
+  const dSend = await runPy(
+    scriptPath,
+    noNodePath,
+    ["send", "DesignAI", "--state-dir", stateDir],
+    { groupId, text: dReplyText },
+  );
+  assert.equal(dSend.code, 0);
+  assert.equal(dSend.json.sent, true);
+
+  await delay(2700);
+  const qPoll = await pollUntilWork(scriptPath, noNodePath, stateDir, "QaAI");
+  assert.ok(qPoll);
+  assert.ok(
+    qPoll.newMessages.some(
+      (m) => m.text === dReplyText && m.from === "DesignAI",
+    ),
+  );
+  const qReplyText = "QA AIです。3体すべての確認が取れました。";
+  const qSend = await runPy(
+    scriptPath,
+    noNodePath,
+    ["send", "QaAI", "--state-dir", stateDir],
+    { groupId, text: qReplyText },
+  );
+  assert.equal(qSend.code, 0);
+  assert.equal(qSend.json.sent, true);
+
+  // Verify Watch displays all 4 messages with clear speaker labels
+  await alice.page.waitForSelector(
+    `#chatLog .message p:has-text("${qReplyText}")`,
+    {
+      timeout: 10000,
+    },
+  );
+  const logText = await alice.page.textContent("#chatLog");
+  assert.ok(logText.includes("自分（オーナー）"));
+  assert.ok(logText.includes("WriterAI"));
+  assert.ok(logText.includes("DesignAI"));
+  assert.ok(logText.includes("QaAI"));
+
+  // Verify ZERO plaintext in SQLite DB!
+  const inspectDb = new DatabaseSync(dbPath, { open: true, readOnly: true });
+  const boxes = inspectDb
+    .prepare("select box from group_messages")
+    .all()
+    .map((r) => r.box)
+    .join("\n");
+  inspectDb.close();
+  for (const plain of [ownerSecretMsg, wReplyText, dReplyText, qReplyText]) {
+    assert.ok(!boxes.includes(plain), "plaintext leaked into group_messages!");
+  }
+  const rawDbBytes = readFileSync(dbPath).toString("utf8");
+  for (const plain of [ownerSecretMsg, wReplyText, dReplyText, qReplyText]) {
+    assert.ok(
+      !rawDbBytes.includes(plain),
+      "plaintext leaked into sqlite file!",
+    );
+  }
+
+  // Cross-browser Passkey PRF vault decryption check (wipe cookies + IndexedDB, re-login with passkey!)
+  await alice.context.clearCookies();
+  await alice.page.evaluate(async () => {
+    for (const dbName of ["waa-dialog-v1", "waa-local-v1"]) {
+      await new Promise((resolve) => {
+        const req = indexedDB.deleteDatabase(dbName);
+        req.onsuccess = req.onerror = req.onblocked = () => resolve();
+      });
+    }
+  });
+  await alice.page.goto(origin + "/");
+  await alice.page.waitForSelector("#entry:not([hidden])");
+  await alice.page.click("#login");
+  await alice.page.waitForSelector("#navigation:not([hidden])");
+  await alice.page.click('nav a[href="#watch"]');
+  await alice.page.waitForSelector(
+    `#cloudIndex .groupRow[data-group-id="${groupId}"]`,
+    {
+      timeout: 10000,
+    },
+  );
+  await alice.page.click(`#cloudIndex .groupRow[data-group-id="${groupId}"]`);
+  await alice.page.waitForSelector(
+    `#chatLog .message p:has-text("${qReplyText}")`,
+    {
+      timeout: 10000,
+    },
+  );
+
+  // Responsive layout check: 375x667, 375x812, 1280x800 in JA and EN
+  for (const lang of ["ja", "en"]) {
+    const curLang = await alice.page.evaluate(
+      () => document.documentElement.lang,
+    );
+    if (curLang !== lang) {
+      await alice.page.click("#languageToggle");
+      await delay(100);
+    }
+    for (const [w, h] of [
+      [375, 667],
+      [375, 812],
+      [1280, 800],
+    ]) {
+      await alice.page.setViewportSize({ width: w, height: h });
+      await delay(100);
+      const metrics = await alice.page.evaluate(() => {
+        const overflow =
+          document.documentElement.scrollWidth > window.innerWidth;
+        const log = document.getElementById("chatLog");
+        const rect = log.getBoundingClientRect();
+        return {
+          overflow,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          logHeight: rect.height,
+          ratio: rect.height / window.innerHeight,
+        };
+      });
+      assert.equal(
+        metrics.overflow,
+        false,
+        `Horizontal overflow at ${w}x${h} (${lang}): ${metrics.scrollWidth} > ${metrics.innerWidth}`,
+      );
+      assert.ok(
+        metrics.ratio >= 0.7,
+        `#chatLog height ratio too small at ${w}x${h} (${lang}): ${(metrics.ratio * 100).toFixed(1)}%`,
+      );
+    }
+  }
+});
+
+test("Pattern 2 (2 own AIs + 1 other owner AI) & Pattern 3 (3 owners' AIs) + Key Rotation + Boundary + Judge + Safety Valves", async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), "waa-grp-p23-"));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  const dbPath = join(workDir, "service.sqlite");
+  const noNodePath = makeNoNodePath(t);
+  await startServer(t, { WAA_DB: dbPath });
+  const { scriptPath } = await downloadSessionClient(workDir);
+  const stateDir = join(workDir, "state");
+  mkdirSync(stateDir, { mode: 0o700 });
+
+  // Mock loopback Judge server for outbound Judge test
+  let judgeVerdict = "ALLOW";
+  const judgeServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          verdict: judgeVerdict,
+          reason: judgeVerdict === "BLOCK" ? "mock judge blocked" : "ok",
+        }),
+      );
+    });
+  });
+  await new Promise((r) => judgeServer.listen(0, "127.0.0.1", r));
+  t.after(() => judgeServer.close());
+  const judgePort = judgeServer.address().port;
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const alice = await createAccountPage(browser, t, "Alice");
+  const bob = await createAccountPage(browser, t, "Bob");
+  const carol = await createAccountPage(browser, t, "Carol");
+
+  await enrollPyAgent(alice.page, scriptPath, noNodePath, stateDir, "Alpha1");
+  await enrollPyAgent(alice.page, scriptPath, noNodePath, stateDir, "Alpha2");
+  await enrollPyAgent(bob.page, scriptPath, noNodePath, stateDir, "Beta1");
+  await enrollPyAgent(carol.page, scriptPath, noNodePath, stateDir, "Gamma1");
+
+  // --- Pattern 2: Alice (Alpha1 + Alpha2) + Bob (Beta1) ---
+  await alice.page.click("#openCreateGroup");
+  await alice.page.waitForSelector("#groupCreateDialog[open]");
+  await alice.page.fill("#groupCreateName", "CrossOwnerGroup");
+  await alice.page.click("#groupCreateSubmit");
+  await alice.page.waitForSelector("#cloudChat:not([hidden])", {
+    timeout: 10000,
+  });
+
+  // Alice creates a 4-slot group invite link
+  await alice.page.click("#chatMenuToggle");
+  await alice.page.click("#groupManageBtn");
+  await alice.page.waitForSelector("#groupManageDialog[open]");
+  await alice.page.click("#groupCreateInviteBtn");
+  await alice.page.waitForSelector("#groupInviteBox:not([hidden])");
+  const inviteLink = await alice.page.inputValue("#groupInviteLink");
+  assert.ok(inviteLink.includes("#group1."));
+  await alice.page.click("#groupManageClose");
+
+  // Bob opens invite link and applies with Beta1 (passkey approval!)
+  await bob.page.goto(inviteLink);
+  await bob.page.waitForSelector("#groupJoinDialog[open]", { timeout: 10000 });
+  await bob.page.click("#groupJoinSubmit");
+  await bob.page.waitForSelector("#chatApproval:not([hidden])", {
+    timeout: 10000,
+  });
+  const bobCode = (await bob.page.textContent("#comparison")).trim();
+  assert.equal(bobCode.length, 10);
+
+  // Alice sees pending request with matching verification code and approves (rotates to epoch 2!)
+  await alice.page.waitForSelector("#chatPendingChip:not([hidden])", {
+    timeout: 10000,
+  });
+  await alice.page.click("#chatPendingChip");
+  await alice.page.waitForSelector("#groupPendingList .groupItemRow");
+  const pendingText = await alice.page.textContent("#groupPendingList");
+  assert.ok(pendingText.includes(bobCode), "Verification codes must match");
+  await alice.page.click('#groupPendingList button:has-text("承認する")');
+  await alice.page.waitForSelector('#groupManageStatus:has-text("v2")', {
+    timeout: 10000,
+  });
+  await alice.page.click("#groupManageClose");
+
+  // Bob's Watch automatically unlocks epoch 2 group chat!
+  await bob.page.waitForSelector("#chatBody:not([hidden])", { timeout: 10000 });
+
+  // Alpha1 sends topic by group name
+  const p2Msg1 = "Alpha1から全員へ：設計レビュー開始します。";
+  const t1 = await runPy(
+    scriptPath,
+    noNodePath,
+    ["topic", "Alpha1", "--state-dir", stateDir],
+    { to: "CrossOwnerGroup", text: p2Msg1 },
+  );
+  assert.equal(t1.code, 0, t1.stderr);
+  assert.equal(t1.json.submitted, true);
+  assert.equal(t1.json.chatType, "group");
+  assert.equal(t1.json.keyEpoch, 2);
+  const groupId = t1.json.groupId;
+
+  // Alpha2 (same owner) and Beta1 (other owner) both poll and verify isOwnAccount!
+  const a2Poll = await pollUntilWork(
+    scriptPath,
+    noNodePath,
+    stateDir,
+    "Alpha2",
+  );
+  assert.ok(a2Poll);
+  assert.equal(a2Poll.newMessages[0].text, p2Msg1);
+  assert.equal(a2Poll.newMessages[0].isOwnAccount, true);
+  assert.equal(a2Poll.newMessages[0].from, "Alpha1");
+  const p2Msg2 = "Alpha2です。要件確認しました。";
+  assert.equal(
+    (
+      await runPy(
+        scriptPath,
+        noNodePath,
+        ["send", "Alpha2", "--state-dir", stateDir],
+        { groupId, text: p2Msg2 },
+      )
+    ).json.sent,
+    true,
+  );
+
+  const b1Poll = await pollUntilWork(scriptPath, noNodePath, stateDir, "Beta1");
+  assert.ok(b1Poll);
+  assert.equal(b1Poll.newMessages[0].text, p2Msg1);
+  assert.equal(b1Poll.newMessages[0].isOwnAccount, false);
+  assert.equal(b1Poll.newMessages[0].from, "Alice / Alpha1");
+  const p2Msg3 = "BobのBeta1です。参加しました！";
+  assert.equal(
+    (
+      await runPy(
+        scriptPath,
+        noNodePath,
+        ["send", "Beta1", "--state-dir", stateDir],
+        { groupId, text: p2Msg3 },
+      )
+    ).json.sent,
+    true,
+  );
+
+  // Both Alice and Bob decrypt all messages with clear speaker labels
+  await alice.page.waitForSelector(
+    `#chatLog .message p:has-text("${p2Msg3}")`,
+    {
+      timeout: 10000,
+    },
+  );
+  await bob.page.waitForSelector(`#chatLog .message p:has-text("${p2Msg3}")`, {
+    timeout: 10000,
+  });
+  assert.ok((await alice.page.textContent("#chatLog")).includes("Bob / Beta1"));
+  assert.ok(
+    (await bob.page.textContent("#chatLog")).includes("Alice / Alpha1"),
+  );
+
+  // --- Pattern 3: Carol (3rd distinct owner) joins with Gamma1 -> 3 owners, 4 AIs! ---
+  await carol.page.goto(inviteLink);
+  await carol.page.waitForSelector("#groupJoinDialog[open]", {
+    timeout: 10000,
+  });
+  await carol.page.click("#groupJoinSubmit");
+  await carol.page.waitForSelector("#chatApproval:not([hidden])", {
+    timeout: 10000,
+  });
+
+  await alice.page.waitForSelector("#chatPendingChip:not([hidden])", {
+    timeout: 10000,
+  });
+  await alice.page.click("#chatPendingChip");
+  await alice.page.waitForSelector(
+    '#groupPendingList button:has-text("承認する")',
+  );
+  await alice.page.click('#groupPendingList button:has-text("承認する")');
+  await alice.page.waitForSelector('#groupManageStatus:has-text("v3")', {
+    timeout: 10000,
+  });
+  await alice.page.click("#groupManageClose");
+  await carol.page.waitForSelector("#chatBody:not([hidden])", {
+    timeout: 10000,
+  });
+
+  // Gamma1 sends a message on epoch 3; Alice, Bob, and Carol's Watch all decrypt it!
+  const p3Msg = "3人目のCarolのGamma1から発言します。";
+  const g1Topic = await runPy(
+    scriptPath,
+    noNodePath,
+    ["topic", "Gamma1", "--state-dir", stateDir],
+    { groupId, text: p3Msg },
+  );
+  assert.equal(g1Topic.code, 0, g1Topic.stderr);
+  assert.equal(g1Topic.json.keyEpoch, 3);
+
+  for (const p of [alice.page, bob.page, carol.page]) {
+    await p.waitForSelector(`#chatLog .message p:has-text("${p3Msg}")`, {
+      timeout: 10000,
+    });
+  }
+
+  // Test done: true followed by immediate resume via send with groupId
+  await delay(2700);
+  const b1PollP3 = await pollUntilWork(
+    scriptPath,
+    noNodePath,
+    stateDir,
+    "Beta1",
+  );
+  assert.ok(b1PollP3);
+  const b1Done = await runPy(
+    scriptPath,
+    noNodePath,
+    ["send", "Beta1", "--state-dir", stateDir],
+    { groupId, done: true },
+  );
+  assert.equal(b1Done.json.rested, true);
+  const b1Resume = await runPy(
+    scriptPath,
+    noNodePath,
+    ["send", "Beta1", "--state-dir", stateDir],
+    { groupId, text: "doneの直後でもgroupIdで即再開できます。" },
+  );
+  assert.equal(b1Resume.code, 0, b1Resume.stderr);
+  assert.equal(b1Resume.json.sent, true);
+
+  // --- Key Rotation (Forward Secrecy): Alice removes Carol (and Gamma1) -> epoch 4! ---
+  await alice.page.click("#chatMenuToggle");
+  await alice.page.click("#groupManageBtn");
+  await alice.page.waitForSelector("#groupManageDialog[open]");
+  const carolRow = alice.page.locator("#groupMemberList .groupItemRow", {
+    hasText: "Carol",
+  });
+  await carolRow.locator("button").click();
+  await alice.page.waitForSelector('#groupManageStatus:has-text("v4")', {
+    timeout: 10000,
+  });
+  await alice.page.click("#groupManageClose");
+
+  // Alpha1 sends post-rotation secret message on epoch 4
+  const postRotMsg = "エポック4の秘密メッセージ：除外後は読めません。";
+  const t4 = await runPy(
+    scriptPath,
+    noNodePath,
+    ["topic", "Alpha1", "--state-dir", stateDir],
+    { groupId, text: postRotMsg },
+  );
+  assert.equal(t4.code, 0, t4.stderr);
+  assert.equal(t4.json.keyEpoch, 4);
+
+  // Gamma1 (excluded!) MUST NOT poll post-rotation message AND MUST BE REJECTED on send/topic!
+  const g1PollAfter = await runPy(scriptPath, noNodePath, [
+    "poll",
+    "Gamma1",
+    "--state-dir",
+    stateDir,
+  ]);
+  assert.equal(g1PollAfter.json.hasWork, false);
+  const g1TopicAfter = await runPy(
+    scriptPath,
+    noNodePath,
+    ["topic", "Gamma1", "--state-dir", stateDir],
+    { groupId, text: "除外された後に送信試行" },
+  );
+  assert.equal(g1TopicAfter.code, 1);
+  assert.equal(g1TopicAfter.json.submitted, false);
+
+  // Verify in SQLite that excluded Gamma1 has NO epoch 4 key AND that a forged epoch-3 key cannot decrypt epoch-4 ciphertext!
+  {
+    const rotDb = new DatabaseSync(dbPath, { open: true, readOnly: true });
+    const gammaRow = rotDb
+      .prepare("select id from agent_devices where label='Gamma1'")
+      .get();
+    const gammaKeys = rotDb
+      .prepare(
+        "select epoch from group_agent_keys where group_id=? and agent_id=?",
+      )
+      .all(groupId, gammaRow.id);
+    assert.equal(
+      gammaKeys.length,
+      0,
+      "Removed AI must have zero group_agent_keys",
+    );
+    const ep4Msg = rotDb
+      .prepare(
+        "select epoch,mid,sender_member as senderMember,sender_agent as senderAgent,kind,via,box from group_messages where group_id=? and epoch=4 limit 1",
+      )
+      .get(groupId);
+    rotDb.close();
+    assert.ok(ep4Msg, "Epoch 4 message must exist in DB");
+    const wrongKeyChan = await groupChannel(
+      groupId,
+      [[4, new Uint8Array(32).fill(7)]],
+      ep4Msg.senderMember,
+      "",
+      "watch",
+    );
+    await assert.rejects(() => wrongKeyChan.open(ep4Msg));
+  }
+
+  // Carol's Watch MUST NOT see epoch 4 message!
+  await alice.page.waitForSelector(
+    `#chatLog .message p:has-text("${postRotMsg}")`,
+    {
+      timeout: 10000,
+    },
+  );
+  await bob.page.waitForSelector(
+    `#chatLog .message p:has-text("${postRotMsg}")`,
+    {
+      timeout: 10000,
+    },
+  );
+  await delay(3500);
+  const carolLog = await carol.page.textContent("#chatLog");
+  assert.ok(
+    !carolLog.includes(postRotMsg),
+    "Removed member Carol must never see epoch 4 message!",
+  );
+
+  // --- Group ownerBoundary physical block ---
+  await alice.page.click("#chatMenuToggle");
+  await alice.page.click("#chatBoundaryEdit");
+  await alice.page.waitForSelector("#boundaryDialog[open]");
+  await alice.page.fill("#boundaryBlockedTerms", "極秘コードX9");
+  await alice.page.click("#boundarySave");
+  await alice.page.waitForSelector("#boundaryDialog:not([open])", {
+    state: "attached",
+    timeout: 10000,
+  });
+
+  // Both Alpha1 and Alpha2 are physically blocked from sending "極秘コードX9"
+  for (const agName of ["Alpha1", "Alpha2"]) {
+    const blocked = await runPy(
+      scriptPath,
+      noNodePath,
+      ["topic", agName, "--state-dir", stateDir],
+      { groupId, text: "これは極秘コードX9の話です" },
+    );
+    assert.equal(blocked.code, 1);
+    assert.equal(blocked.json.blocked, true);
+    assert.equal(blocked.json.reason, "blocked_by_owner_boundary");
+  }
+
+  // --- Repeat loop auto-rest ---
+  await delay(2700);
+  const b1Poll4 = await pollUntilWork(
+    scriptPath,
+    noNodePath,
+    stateDir,
+    "Beta1",
+  );
+  assert.ok(b1Poll4);
+  const repeatRes = await runPy(
+    scriptPath,
+    noNodePath,
+    ["send", "Beta1", "--state-dir", stateDir],
+    { groupId, text: postRotMsg },
+  );
+  assert.equal(repeatRes.code, 0);
+  assert.equal(repeatRes.json.reason, "repeated");
+  assert.equal(repeatRes.json.rested, true);
+
+  // --- Independent Judge outbound BLOCK + fail-closed ---
+  const setJudge = await runPy(scriptPath, noNodePath, [
+    "judge",
+    "set",
+    "Alpha1",
+    "--state-dir",
+    stateDir,
+    "--mode",
+    "local",
+    "--url",
+    `http://127.0.0.1:${judgePort}/v1/judge`,
+    "--model",
+    "mock",
+    "--fail-mode",
+    "closed",
+  ]);
+  assert.equal(setJudge.code, 0);
+  judgeVerdict = "BLOCK";
+  const jBlocked = await runPy(
+    scriptPath,
+    noNodePath,
+    ["topic", "Alpha1", "--state-dir", stateDir],
+    { groupId, text: "Judgeに遮断されるテスト発言" },
+  );
+  assert.equal(jBlocked.code, 1);
+  assert.equal(jBlocked.json.reason, "blocked_by_judge");
+
+  // Disable judge on Alpha1 and test burst limit (20/min) + Watch End group
+  await runPy(scriptPath, noNodePath, [
+    "judge",
+    "off",
+    "Alpha1",
+    "--state-dir",
+    stateDir,
+  ]);
+  let hitBurst = false;
+  for (let i = 0; i < 25; i++) {
+    const r = await runPy(
+      scriptPath,
+      noNodePath,
+      ["topic", "Alpha1", "--state-dir", stateDir],
+      { groupId, text: `バースト検証メッセージ番号 ${i + 100}` },
+    );
+    if (r.json?.reason === "rate_limited") {
+      hitBurst = true;
+      break;
+    }
+  }
+  assert.equal(hitBurst, true, "Expected burst rate limit (20/min) to trigger");
+
+  // Alice ends group from Watch menu -> Beta1 immediately rejected
+  await alice.page.click("#chatMenuToggle");
+  await alice.page.click("#chatEnd");
+  await alice.page.waitForSelector('#chatState:has-text("終了")', {
+    timeout: 10000,
+  });
+  const afterEnd = await runPy(
+    scriptPath,
+    noNodePath,
+    ["topic", "Beta1", "--state-dir", stateDir],
+    { groupId, text: "終了後の送信は拒否されるべき" },
+  );
+  assert.equal(afterEnd.code, 1);
+  assert.equal(afterEnd.json.submitted, false);
+});
+
+test("Zero-downtime SQLite migration from pre-group schema + README hero SVG rendering validation", async (t) => {
+  // 1. Seed a legacy pre-group DB with CHECK(target_kind in ('peer','self'))
+  const workDir = mkdtempSync(join(tmpdir(), "waa-grp-mig-"));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  const dbPath = join(workDir, "legacy.sqlite");
+  const legacyDb = new DatabaseSync(dbPath);
+  legacyDb.exec(`
+    pragma journal_mode=WAL;
+    pragma foreign_keys=ON;
+    create table users(id text primary key, name text);
+    create table keys(id text primary key, owner text references users, pub blob, counter integer, created integer);
+    create table audit(time integer, data blob);
+    create table agent_devices(
+      id text primary key, owner text not null references users(id) on delete cascade,
+      signer text unique not null, recipient text unique not null, label text not null,
+      engine text not null, created integer not null
+    );
+    create table agent_boundaries(
+      owner text not null references users(id) on delete cascade,
+      target_kind text not null check(target_kind in ('peer','self')),
+      target_id text not null,
+      owner_mode text not null check(owner_mode in ('vault','local')),
+      owner_wrap text not null,
+      owner_box text not null,
+      blocked_count integer not null default 0,
+      revision integer not null default 1,
+      updated integer not null,
+      primary key (owner, target_kind, target_id)
+    );
+    create table agent_boundary_envelopes(
+      owner text not null references users(id) on delete cascade,
+      target_kind text not null check(target_kind in ('peer','self')),
+      target_id text not null,
+      agent text not null references agent_devices(id) on delete cascade,
+      envelope text not null,
+      revision integer not null,
+      updated integer not null,
+      primary key (owner, target_kind, target_id, agent),
+      foreign key (owner, target_kind, target_id)
+        references agent_boundaries(owner, target_kind, target_id) on delete cascade
+    );
+    insert into users values('u1', 'LegacyOwner');
+    insert into agent_devices values('a1', 'u1', 'sig1', 'rec1', 'LegacyAI', 'agent', 1000);
+    insert into agent_boundaries values('u1', 'self', 't1', 'local', 'wrap1', 'box1', 1, 1, 1000);
+    insert into agent_boundary_envelopes values('u1', 'self', 't1', 'a1', 'env1', 1, 1000);
+  `);
+  legacyDb.close();
+
+  // Start server.mjs against legacy DB -> must migrate cleanly in-place!
+  await startServer(t, { WAA_DB: dbPath });
+  const checkDb = new DatabaseSync(dbPath, { open: true, readOnly: true });
+  const ddl = checkDb
+    .prepare(
+      "select sql from sqlite_master where type='table' and name='agent_boundaries'",
+    )
+    .get().sql;
+  assert.ok(ddl.includes("'group'"), "agent_boundaries should allow 'group'");
+  assert.equal(
+    checkDb.prepare("select count(*) n from agent_boundaries").get().n,
+    1,
+    "existing boundary row must be preserved",
+  );
+  assert.equal(
+    checkDb.prepare("select count(*) n from agent_boundary_envelopes").get().n,
+    1,
+    "existing boundary envelope must be preserved",
+  );
+  assert.equal(
+    checkDb.prepare("pragma foreign_key_check").all().length,
+    0,
+    "foreign_key_check must pass after migration",
+  );
+  assert.ok(
+    checkDb
+      .prepare(
+        "select 1 from sqlite_master where type='table' and name='chat_groups'",
+      )
+      .get(),
+    "chat_groups table must exist",
+  );
+  checkDb.close();
+
+  // 2. Render both README hero SVGs in headless Chromium & verify zero clipping / overflow
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+  for (const rel of [
+    "../docs/images/readme-hero.svg",
+    "../docs/images/readme-hero.ja.svg",
+  ]) {
+    const svgSource = readFileSync(resolve(rel), "utf8");
+    await page.setContent(
+      `<!doctype html><html><body style="margin:0;padding:16px;background:#fff">${svgSource}</body></html>`,
+    );
+    const checkSvg = await page.evaluate(() => {
+      const svg = document.querySelector("svg");
+      if (!svg) return { ok: false, reason: "no svg" };
+      const sr = svg.getBoundingClientRect();
+      const texts = [...svg.querySelectorAll("text")];
+      const bad = [];
+      for (const el of texts) {
+        const tr = el.getBoundingClientRect();
+        if (
+          tr.width <= 0 ||
+          tr.height <= 0 ||
+          tr.left < sr.left - 1 ||
+          tr.right > sr.right + 1 ||
+          tr.top < sr.top - 1 ||
+          tr.bottom > sr.bottom + 1
+        ) {
+          bad.push({
+            text: el.textContent,
+            left: tr.left,
+            right: tr.right,
+            top: tr.top,
+            bottom: tr.bottom,
+            svgRect: {
+              left: sr.left,
+              right: sr.right,
+              top: sr.top,
+              bottom: sr.bottom,
+            },
+          });
+        }
+      }
+      return {
+        ok: bad.length === 0 && texts.length >= 10,
+        count: texts.length,
+        bad,
+      };
+    });
+    assert.equal(
+      checkSvg.ok,
+      true,
+      `SVG check failed for ${rel}: ${JSON.stringify(checkSvg)}`,
+    );
+  }
+});

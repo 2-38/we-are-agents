@@ -346,6 +346,11 @@ import {
   unwrapVaultKey,
   sealBoundaryForOwner,
   openBoundaryForOwner,
+  generateGroupKey,
+  sealGroupMemberKey,
+  openGroupMemberKey,
+  sealGroupAgentKey,
+  groupChannel,
 } from "./channel.js";
 const ecdhCurve = { name: "ECDH", namedCurve: "P-256" };
 let activeVault = { scope: null, masterKey: null };
@@ -696,4 +701,167 @@ export async function openOwnerBoundary(scope, record) {
     mode,
     revision: record.revision,
   });
+}
+
+export async function prepareGroupCreate(scope, agents, options) {
+  const groupId = chatToken();
+  const memberId = chatToken();
+  const prepared = await prepareDialog(scope, {
+    withBackup: !!options?.withBackup,
+  });
+  const memberPub = typeof prepared === "string" ? prepared : prepared.pub;
+  const backup = typeof prepared === "string" ? null : prepared.backup;
+  const rawKey = generateGroupKey();
+  try {
+    const memberEnvelope = await sealGroupMemberKey(
+      location.origin,
+      groupId,
+      1,
+      { id: memberId, pub: memberPub },
+      rawKey,
+    );
+    const agentKeys = [];
+    for (const a of agents || []) {
+      const envelope = await sealGroupAgentKey(
+        location.origin,
+        groupId,
+        1,
+        a,
+        rawKey,
+      );
+      agentKeys.push({ agent: a.id, envelope });
+    }
+    const payload = {
+      groupId,
+      memberId,
+      memberPub,
+      memberEnvelope,
+      agents: agentKeys,
+    };
+    return backup ? { payload, backup } : { payload, backup: null };
+  } catch (err) {
+    backup?.discard();
+    throw err;
+  } finally {
+    rawKey.fill(0);
+  }
+}
+
+export async function openGroupMemberPrivateKey(scope, g) {
+  const id = g.memberPub;
+  let key = await keyStore("readonly", (s) => s.get(index(scope, id)));
+  if (!key || key.extractable) {
+    if (key?.extractable) throw Error();
+    const vk = g.vaultKey;
+    if (vk && typeof vk.wrapped === "string") {
+      if (
+        vk.keyId !== id ||
+        vk.kind !== "ecdh" ||
+        (vk.threadId !== "" && vk.threadId !== g.id)
+      )
+        throw Object.assign(Error("vault key invalid"), {
+          code: "KEY_INVALID",
+        });
+      const mk = getActiveMaster(scope);
+      if (!mk)
+        throw Object.assign(Error("passkey unlock required"), {
+          code: "VAULT_LOCKED",
+        });
+      key = await unwrapVaultKey(mk, vk.wrapped, {
+        origin: location.origin,
+        archiveScope: scope,
+        kind: "ecdh",
+        keyId: id,
+        threadId: vk.threadId,
+      });
+      await remember(scope, id, key, true).catch(() => {});
+    } else {
+      throw Object.assign(Error("chat key missing"), { code: "KEY_MISSING" });
+    }
+  }
+  return key;
+}
+
+export async function openGroupChannel(scope, g) {
+  const privKey = await openGroupMemberPrivateKey(scope, g);
+  const rawKeys = [];
+  try {
+    for (const entry of g.keys || []) {
+      const raw = await openGroupMemberKey(
+        location.origin,
+        privKey,
+        g.memberPub,
+        g.id,
+        entry.epoch,
+        g.memberId,
+        entry.envelope,
+      );
+      rawKeys.push([entry.epoch, raw]);
+    }
+    return await groupChannel(g.id, rawKeys, g.memberId, "", "watch");
+  } finally {
+    for (const [, raw] of rawKeys) raw.fill(0);
+  }
+}
+
+export async function sealGroupEpochForTargets(
+  origin,
+  groupId,
+  epoch,
+  members,
+  agents,
+) {
+  const rawKey = generateGroupKey();
+  try {
+    const memberKeys = [];
+    for (const m of members || []) {
+      memberKeys.push({
+        memberId: m.id,
+        envelope: await sealGroupMemberKey(origin, groupId, epoch, m, rawKey),
+      });
+    }
+    const agentKeys = [];
+    for (const a of agents || []) {
+      agentKeys.push({
+        agent: a.id,
+        envelope: await sealGroupAgentKey(origin, groupId, epoch, a, rawKey),
+      });
+    }
+    return { epoch, memberKeys, agentKeys };
+  } finally {
+    rawKey.fill(0);
+  }
+}
+
+export async function sealCurrentGroupKeyForAgents(scope, g, targetAgents) {
+  const privKey = await openGroupMemberPrivateKey(scope, g);
+  const current = (g.keys || []).find((k) => k.epoch === g.keyEpoch);
+  if (!current) throw Error("missing current epoch key");
+  const raw = await openGroupMemberKey(
+    location.origin,
+    privKey,
+    g.memberPub,
+    g.id,
+    current.epoch,
+    g.memberId,
+    current.envelope,
+  );
+  try {
+    const agentKeys = [];
+    for (const a of targetAgents || []) {
+      agentKeys.push({
+        agent: a.id,
+        envelope: await sealGroupAgentKey(
+          location.origin,
+          g.id,
+          g.keyEpoch,
+          a,
+          raw,
+        ),
+      });
+    }
+    return agentKeys;
+  } finally {
+    raw.fill(0);
+  }
 }

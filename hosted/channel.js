@@ -3122,6 +3122,7 @@ export async function watchCipher(secret) {
 // times. Every packet gets fresh random material. No counter is ever reset or
 // restored across tabs, browser restarts or CLI handoff.
 export const chatFormat = /^chat1\.[\w-]{43}\.[\w-]{43}\.B[\w-]{86}$/;
+export const groupInviteFormat = /^group1\.[\w-]{43}\.[\w-]{43}\.B[\w-]{86}$/;
 export const chatToken = () =>
   encode(crypto.getRandomValues(new Uint8Array(32)));
 const chatBytes = (v, n) => {
@@ -3825,7 +3826,9 @@ function checkBoundaryMeta({
   if (
     typeof origin !== "string" ||
     !origin ||
-    (targetKind !== "peer" && targetKind !== "self") ||
+    (targetKind !== "peer" &&
+      targetKind !== "self" &&
+      targetKind !== "group") ||
     !Number.isSafeInteger(revision) ||
     revision < 1
   )
@@ -3989,5 +3992,291 @@ export async function openAgentBoundary(origin, recipient, agentId, boundary) {
     trust: "TRUSTED_OWNER_POLICY",
     revision: boundary.revision,
     ...normalizeBoundaryPolicy(parsed),
+  };
+}
+
+// Multi-agent zero-knowledge E2EE group channels (epoch-versioned AES-256-GCM).
+// Each epoch key G_e (32 random bytes) is sealed directly via P-256 ECDH +
+// HKDF-SHA256 + AES-256-GCM to every active owner's per-group ECDH public key
+// and every active participating AI device's recipient public key.
+export function generateGroupKey() {
+  return crypto.getRandomValues(new Uint8Array(32));
+}
+export async function groupInviteCode(groupId, inviteId, hostPub, guestPub) {
+  chatBytes(groupId, 32);
+  chatBytes(inviteId, 32);
+  chatBytes(hostPub, 65);
+  chatBytes(guestPub, 65);
+  return encode(
+    await digest(
+      payload(["waa-group-invite-v1", groupId, inviteId, hostPub, guestPub]),
+    ),
+  ).slice(0, 10);
+}
+function groupMemberKeyContext(
+  origin,
+  groupId,
+  epoch,
+  memberId,
+  memberPub,
+  ephemeral,
+) {
+  if (typeof origin !== "string" || !origin) throw Error("invalid origin");
+  if (!Number.isSafeInteger(epoch) || epoch < 1) throw Error("invalid epoch");
+  chatBytes(groupId, 32);
+  chatBytes(memberId, 32);
+  chatBytes(memberPub, 65);
+  chatBytes(ephemeral, 65);
+  return [
+    "waa-group-member-key-v1",
+    origin,
+    groupId,
+    epoch,
+    memberId,
+    memberPub,
+    ephemeral,
+  ];
+}
+export async function sealGroupMemberKey(
+  origin,
+  groupId,
+  epoch,
+  member,
+  rawKey,
+) {
+  if (!(rawKey instanceof Uint8Array) || rawKey.length !== 32)
+    throw Error("invalid group key");
+  const sender = await identity();
+  const ctx = groupMemberKeyContext(
+    origin,
+    groupId,
+    epoch,
+    member.id,
+    member.pub,
+    sender.pub,
+  );
+  const wrapper = await agentWrapper(sender.privateKey, member.pub, ctx);
+  return sender.pub + (await protect(wrapper, ctx, rawKey));
+}
+export async function openGroupMemberKey(
+  origin,
+  memberPrivateKey,
+  memberPub,
+  groupId,
+  epoch,
+  memberId,
+  envelope,
+) {
+  if (typeof envelope !== "string" || envelope.length !== 167)
+    throw Error("invalid group member key envelope");
+  const ephemeral = envelope.slice(0, 87);
+  const ctx = groupMemberKeyContext(
+    origin,
+    groupId,
+    epoch,
+    memberId,
+    memberPub,
+    ephemeral,
+  );
+  const wrapper = await agentWrapper(memberPrivateKey, ephemeral, ctx);
+  const raw = await reveal(wrapper, ctx, envelope.slice(87));
+  if (raw.length !== 32) throw Error("invalid group key length");
+  return raw;
+}
+function groupAgentKeyContext(
+  origin,
+  groupId,
+  epoch,
+  agentId,
+  recipientPub,
+  ephemeral,
+) {
+  if (typeof origin !== "string" || !origin) throw Error("invalid origin");
+  if (!Number.isSafeInteger(epoch) || epoch < 1) throw Error("invalid epoch");
+  chatBytes(groupId, 32);
+  chatBytes(agentId, 32);
+  chatBytes(recipientPub, 65);
+  chatBytes(ephemeral, 65);
+  return [
+    "waa-group-agent-key-v1",
+    origin,
+    groupId,
+    epoch,
+    agentId,
+    recipientPub,
+    ephemeral,
+  ];
+}
+export async function sealGroupAgentKey(origin, groupId, epoch, agent, rawKey) {
+  if (!(rawKey instanceof Uint8Array) || rawKey.length !== 32)
+    throw Error("invalid group key");
+  const sender = await identity();
+  const ctx = groupAgentKeyContext(
+    origin,
+    groupId,
+    epoch,
+    agent.id,
+    agent.recipient,
+    sender.pub,
+  );
+  const wrapper = await agentWrapper(sender.privateKey, agent.recipient, ctx);
+  return sender.pub + (await protect(wrapper, ctx, rawKey));
+}
+export async function openGroupAgentKey(
+  origin,
+  recipient,
+  groupId,
+  epoch,
+  agentId,
+  envelope,
+) {
+  if (typeof envelope !== "string" || envelope.length !== 167)
+    throw Error("invalid group agent key envelope");
+  const ephemeral = envelope.slice(0, 87);
+  const ctx = groupAgentKeyContext(
+    origin,
+    groupId,
+    epoch,
+    agentId,
+    recipient.pub,
+    ephemeral,
+  );
+  const wrapper = await agentWrapper(recipient.privateKey, ephemeral, ctx);
+  const raw = await reveal(wrapper, ctx, envelope.slice(87));
+  if (raw.length !== 32) throw Error("invalid group key length");
+  return raw;
+}
+export async function groupChannel(
+  groupId,
+  epochKeyEntries,
+  selfMemberId,
+  selfAgentId = "",
+  source = "watch",
+) {
+  chatBytes(groupId, 32);
+  chatBytes(selfMemberId, 32);
+  if (selfAgentId !== "") chatBytes(selfAgentId, 32);
+  if (source !== "watch" && source !== "cli") throw Error("invalid source");
+  const hkdfKeys = new Map();
+  const list =
+    epochKeyEntries instanceof Map
+      ? [...epochKeyEntries.entries()]
+      : Array.from(epochKeyEntries || []);
+  for (const [epoch, rawKey] of list) {
+    if (
+      !Number.isSafeInteger(epoch) ||
+      epoch < 1 ||
+      !(rawKey instanceof Uint8Array) ||
+      rawKey.length !== 32
+    )
+      throw Error("invalid epoch key");
+    const base = await subtle.importKey("raw", rawKey, "HKDF", false, [
+      "deriveKey",
+    ]);
+    hkdfKeys.set(epoch, base);
+  }
+  const derive = (hkdfKey, epoch, senderMember, senderAgent, via, mid) =>
+    subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: chatBytes(mid, 32),
+        info: payload([
+          "waa-group-msg-v1",
+          groupId,
+          epoch,
+          senderMember,
+          senderAgent,
+          via,
+        ]),
+      },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+  const aad = (epoch, mid, senderMember, senderAgent, via) => {
+    if (!Number.isSafeInteger(epoch) || epoch < 1) throw Error("epoch");
+    chatBytes(mid, 32);
+    chatBytes(senderMember, 32);
+    if (senderAgent !== "") chatBytes(senderAgent, 32);
+    if (via !== "watch" && via !== "cli") throw Error("via");
+    return [
+      "waa-group-msg-v1",
+      groupId,
+      epoch,
+      mid,
+      senderMember,
+      senderAgent,
+      via,
+    ];
+  };
+  async function seal(text, epoch) {
+    const hkdfKey = hkdfKeys.get(epoch);
+    if (!hkdfKey) throw Error("missing group epoch key");
+    const mid = chatToken();
+    const bytes = encoder.encode(text);
+    if (
+      typeof text !== "string" ||
+      !text.trim() ||
+      bytes.length > 4096 ||
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes,
+      ) !== text
+    )
+      throw Error("invalid message text");
+    const info = aad(epoch, mid, selfMemberId, selfAgentId, source);
+    const key = await derive(
+      hkdfKey,
+      epoch,
+      selfMemberId,
+      selfAgentId,
+      source,
+      mid,
+    );
+    return {
+      epoch,
+      mid,
+      kind: "text",
+      via: source,
+      box: await protect(key, info, bytes),
+    };
+  }
+  async function open({
+    epoch,
+    mid,
+    senderMember,
+    senderAgent = "",
+    kind,
+    via,
+    box,
+  }) {
+    if (kind !== "text" || typeof box !== "string" || box.length > 5499)
+      throw Error("invalid group message");
+    const hkdfKey = hkdfKeys.get(epoch);
+    if (!hkdfKey) throw Error("missing group epoch key");
+    const info = aad(epoch, mid, senderMember, senderAgent, via);
+    const key = await derive(
+      hkdfKey,
+      epoch,
+      senderMember,
+      senderAgent,
+      via,
+      mid,
+    );
+    const bytes = await reveal(key, info, box);
+    if (bytes.length > 4096) throw Error("plain too long");
+    const value = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes);
+    if (!value.trim()) throw Error("blank plain");
+    return value;
+  }
+  return {
+    seal,
+    open,
+    hasEpoch: (e) => hkdfKeys.has(e),
+    maxEpoch: () => (hkdfKeys.size ? Math.max(...hkdfKeys.keys()) : 0),
   };
 }
