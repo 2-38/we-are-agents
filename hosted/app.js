@@ -202,7 +202,7 @@ function approvalIssue(error) {
       "Not approved. Check the target.",
     );
 }
-async function summaryFor(box, approval) {
+async function summaryFor(box, approval, remote = false) {
   box.replaceChildren();
   const labels = {
     "agent.reconnect": tr("自動再接続の変更", "Change automatic reconnection"),
@@ -226,10 +226,15 @@ async function summaryFor(box, approval) {
   element(
     box,
     "p",
-    tr(
-      "別の端末では、元の操作画面と次の承認コードが一致する場合だけ承認してください。",
-      "On another device, approve only if this approval code matches the original screen.",
-    ),
+    remote
+      ? tr(
+          "元の操作画面と対象・承認コードが一致する場合だけ承認してください。",
+          "Approve only if the target and approval code match the original screen.",
+        )
+      : tr(
+          "別の端末で承認するには、同じアカウントの「設定」→「未承認の操作を見る」で対象と承認コードを照合してください。",
+          "On another device, open Settings → Review pending actions in the same account. Compare the target and approval code.",
+        ),
   ).className = "hint";
   element(box, "p", approval.verificationCode).className = "approvalCode";
   const details = document.createElement("details");
@@ -477,7 +482,7 @@ $("pendingApprovals").onclick = run(async () => {
     if (!list.isConnected) return;
     const box = element(list, "section");
     try {
-      await summaryFor(box, item);
+      await summaryFor(box, item, true);
     } catch {
       element(
         box,
@@ -493,6 +498,7 @@ $("pendingApprovals").onclick = run(async () => {
     const status = element(box, "p", "");
     status.role = "status";
     const controls = element(box, "div");
+    controls.className = "row";
     const expire = () => {
       controls.remove();
       ui(status, approvalIssue(new DOMException("", "TimeoutError")));

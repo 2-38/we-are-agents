@@ -1033,6 +1033,11 @@ test("Group display labels distinguish duplicate devices and people across steps
   assert.equal(new Set(names).size, 2);
   await owner.click("#openCreateGroup");
   await owner.waitForSelector("#groupCreateDialog[open]");
+  await owner.fill("#groupCreateName", "Weekend");
+  await owner.click("#groupCreateCancel");
+  await owner.click("#openCreateGroup");
+  await owner.waitForSelector("#groupCreateDialog[open]");
+  assert.equal(await owner.inputValue("#groupCreateName"), "Weekend");
   const choices = await owner
     .locator("#groupCreateAgents label")
     .allTextContents();
@@ -1229,9 +1234,19 @@ test("Step-Up identifies a pending namesake, supports cancel and expires safely"
   assert.ok(
     await owner.evaluate(() => document.activeElement.id !== "signStepUp"),
   );
+  // Cancel just the platform prompt. The operation must still be pending.
+  await owner.evaluate(() => {
+    navigator.credentials.get = async () => {
+      delete navigator.credentials.get;
+      throw new DOMException("", "NotAllowedError");
+    };
+  });
+  await owner.click("#signStepUp");
+  await owner.waitForSelector("#stepIssue:not(:empty)");
+  assert.ok(await owner.isEnabled("#signStepUp"));
   await owner.context().setOffline(true);
   try {
-    await owner.waitForSelector("#stepIssue:not(:empty)");
+    await owner.waitForSelector("#stepUp[open] #signStepUp:disabled");
     assert.ok(await owner.isDisabled("#signStepUp"));
   } finally {
     await owner.context().setOffline(false);
