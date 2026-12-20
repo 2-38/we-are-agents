@@ -33,7 +33,62 @@ export function rooms({
     resume TEXT UNIQUE NOT NULL
   )`);
   const saved = contacts(db, sql, check, token);
+  // Hints are short lived and scoped to a signed-in owner. No message data,
+  // participant IDs or database cursors travel on the wake-up channel.
+  const activity = new Map();
+  function changed(owner, id) {
+    const state = activity.get(owner);
+    if (!state) return;
+    // A read in another tab only matters to a visible unread indicator.
+    if (!id) {
+      state.receipt = token();
+      for (const wake of state.listeners) if (wake.receipts) wake();
+      return;
+    }
+    state.previous = state.revision;
+    state.revision = token();
+    state.id = id;
+    for (const wake of state.listeners) wake();
+  }
+  async function changes(s, b, response) {
+    check(authorized(s) && !s.parent && s.id === b.login && !b.device);
+    let state = activity.get(s.owner);
+    if (!state) {
+      if (activity.size >= 5000) return { retry: true };
+      state = { revision: token(), receipt: token(), listeners: new Set() };
+      activity.set(s.owner, state);
+    }
+    state.last = now();
+    const read = b.receipt && b.receipt !== state.receipt;
+    if (b.revision === state.revision && !read && !response?.destroyed) {
+      if (waiting >= 160) return { retry: true };
+      await new Promise((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          response?.off("close", wake);
+          state.listeners.delete(wake);
+          waiting--;
+          resolve();
+        };
+        const timer = setTimeout(wake, Math.min(10000, s.end - now()));
+        waiting++;
+        wake.receipts = !!b.receipt;
+        state.listeners.add(wake);
+        response?.once("close", wake);
+      });
+      check(authorized(s));
+    }
+    // After a gap (including server restarts), resync both surfaces.
+    const single = !!b.revision && b.revision === state.previous;
+    return {
+      revision: state.revision,
+      receipt: state.receipt,
+      current: !single || b.id === state.id,
+      list: !single || b.id !== state.id,
+    };
+  }
   const dialogs = dialogStore({
+    changed,
     origin,
     clientSha256,
     audit,
@@ -307,6 +362,9 @@ export function rooms({
   }
   function cleanup() {
     invalidate();
+    for (const [owner, state] of activity)
+      if (!state.listeners.size && state.last + minute < now())
+        activity.delete(owner);
     for (const map of [pairings, proofs, agents])
       for (const [id, x] of map)
         if (
@@ -903,6 +961,7 @@ export function rooms({
   }
 
   async function execute(action, b, s, ip, response) {
+    if (action === "changes") return changes(s, b, response);
     if (action === "dialog") return dialog(b, s, ip);
     if (action === "setup") return phone.setup(b, s, ip);
     if (action === "botlink") {

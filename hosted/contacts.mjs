@@ -107,6 +107,7 @@ function historyReader(sql) {
 // admissions. The relay commits ciphertext BEFORE acknowledging a send; Watch
 // is a reader, never the process responsible for keeping a transcript alive.
 export function dialogStore({
+  changed = () => {},
   origin,
   clientSha256,
   audit,
@@ -348,6 +349,7 @@ export function dialogStore({
         ).run(i.room).changes === 1,
       );
     });
+    changed(i.owner, id);
     if (s.parent) {
       s.chatRoom = i.room;
       s.chatThread = id;
@@ -499,7 +501,7 @@ export function dialogStore({
     limit("messages", 1200);
     space();
     const sent = now();
-    return batch(() => {
+    const result = batch(() => {
       const { lastInsertRowid: seq } = sql(
         "insert into chat_messages(thread,outgoing,sent,mid,kind,via,box) values(?,?,?,?,?,?,?)",
       ).run(t.id, side, sent, b.mid, b.kind, b.via, b.box);
@@ -508,10 +510,17 @@ export function dialogStore({
       else if (t.origin === "agents") agents.wake(t, side, seq);
       return { seq, sent };
     });
+    notifyPair(t);
+    return result;
+  }
+  function notifyPair(t) {
+    changed(t.owner, t.id);
+    if (t.guest !== t.owner) changed(t.guest, t.id);
   }
   const agents =
     origin &&
     continuousChats({
+      changed,
       origin,
       clientSha256,
       audit,
@@ -586,6 +595,7 @@ export function dialogStore({
         now(),
         t.id,
       );
+      notifyPair(t);
       return {};
     }
     if (b.op === "send") return send(s, t, b, ip);
@@ -606,11 +616,13 @@ export function dialogStore({
           column +
           ",?) where id=?",
       ).run(seq, t.id);
+      changed(s.owner);
       return {};
     }
     if (b.op === "decline") {
       check(t.grant_mode === -1);
       sql("delete from chat_threads where id=?").run(t.id);
+      notifyPair(t);
       return {};
     }
     check(t.grant_mode >= 0 && ["end", "forget"].includes(b.op));
@@ -622,6 +634,7 @@ export function dialogStore({
           t.id,
         );
       });
+      notifyPair(t);
     } else {
       check(t.closed);
       if (t.owner === t.guest) {
@@ -1010,6 +1023,7 @@ function introductions({
 // contact. Only then do we create a NEW conversation, with two fresh keys.
 // Neither the AI nor the relay gets a key for the original human chat.
 function continuousChats({
+  changed,
   origin,
   clientSha256,
   audit,
@@ -2926,10 +2940,12 @@ function continuousChats({
     return x;
   }
   function applyGroup(s, x) {
-    return batch(() => {
+    let creator;
+    const result = batch(() => {
       prepareGroupApply(s, x);
       space();
       const inv = sql("select * from group_invites where id=?").get(x.inviteId);
+      creator = inv.creator;
       const ms = now();
       check(
         sql(
@@ -2964,6 +2980,8 @@ function continuousChats({
         status: "pending",
       };
     });
+    changed(creator, result.groupId);
+    return result;
   }
   function prepareGroupAddAgents(s, x) {
     only(x, "groupId", "epoch", "agents");
@@ -3021,6 +3039,21 @@ function continuousChats({
       audit("group-add-agents", s.owner);
       return { groupId: g.id, added: x.agents.length };
     });
+  }
+  // Snapshot the recipients in the same transaction, but publish only
+  // after commit. Stale leases and rejected writes must not signal a send.
+  function groupMessage(id, write) {
+    let recipients = [];
+    const result = batch(() => {
+      const value = write();
+      if (value.seq)
+        recipients = sql(
+          "select owner from group_members where group_id=? and status='active' and hidden=0",
+        ).all(id);
+      return value;
+    });
+    for (const { owner } of recipients) changed(owner, id);
+    return result;
   }
   function groupHandle(s, b, ip) {
     check(s && !s.parent);
@@ -3252,7 +3285,7 @@ function continuousChats({
       limit("messages", 1200);
       space();
       const sent = now();
-      return batch(() => {
+      return groupMessage(g.id, () => {
         const { lastInsertRowid: seq } = sql(
           `insert into group_messages(group_id,epoch,sender_member,sender_agent,sender_agent_name,sent,mid,kind,via,box)
            values(?,?,?,'','',?,?,?,?,?)`,
@@ -3282,6 +3315,7 @@ function continuousChats({
         b.seq,
         m.id,
       );
+      changed(s.owner);
       return {};
     }
     if (b.op === "invite") {
@@ -3361,7 +3395,7 @@ function continuousChats({
       space();
       const ms = now();
       const maxSeq = groupMaxSeq(g.id);
-      return batch(() => {
+      const result = batch(() => {
         const freshG = sql(
           "select key_epoch,closed from chat_groups where id=?",
         ).get(g.id);
@@ -3391,6 +3425,8 @@ function continuousChats({
         audit("group-approve", s.owner);
         return { ok: true, keyEpoch: b.epoch };
       });
+      changed(target.owner, g.id);
+      return result;
     }
     if (b.op === "decline") {
       only(b, "op", "login", "id", "memberId");
@@ -3408,6 +3444,8 @@ function continuousChats({
           target.id,
         );
       });
+      changed(g.creator, g.id);
+      changed(target.owner, g.id);
       return {};
     }
     if (b.op === "removeAgent") {
@@ -3888,7 +3926,7 @@ function continuousChats({
     limit("chat-send" + ip, 100);
     limit("messages", 1200);
     space();
-    return batch(() => {
+    return groupMessage(ga.group_id, () => {
       const fresh = sql(
         `select ga.lease, g.key_epoch, g.closed, g.needs_rekey
          from group_agents ga join chat_groups g on g.id=ga.group_id
@@ -4082,7 +4120,7 @@ function continuousChats({
       limit("chat-send" + ip, 100);
       limit("messages", 1200);
       space();
-      return batch(() => {
+      return groupMessage(ga.group_id, () => {
         const fresh = sql(
           `select ga.status, g.key_epoch, g.closed, g.needs_rekey
            from group_agents ga join chat_groups g on g.id=ga.group_id

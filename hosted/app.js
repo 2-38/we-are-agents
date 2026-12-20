@@ -43,11 +43,13 @@ const traffic = requestGate((delay) => {
     Math.min(delay, 2147483647),
   );
 });
-async function api(action, body = {}, resume, localPolicy) {
+async function api(action, body = {}, resume, localPolicy, signal) {
   const started = generation,
     owner = login;
   const readOnly =
-    ["me", "permissions", "bots", "contacts", "preview"].includes(action) ||
+    ["me", "permissions", "bots", "contacts", "preview", "changes"].includes(
+      action,
+    ) ||
     (action === "personal" &&
       ["preview", "overview", "getBoundary"].includes(body.op)) ||
     (action === "group" &&
@@ -96,7 +98,7 @@ async function api(action, body = {}, resume, localPolicy) {
             ? AbortSignal.timeout(16000)
             : action === "remote"
               ? AbortSignal.timeout(8000)
-              : undefined,
+              : signal,
     });
   }, readOnly);
   if (r.status === 507) throw new DOMException("", "QuotaExceededError");
@@ -5774,6 +5776,8 @@ function createChatView() {
     indexEpoch = 0,
     priorIndex,
     receiving,
+    indexFailed = false,
+    indexDue = false,
     refreshing = false;
   function status(message = "", recover = false) {
     $("chatRecovery").hidden = !recover;
@@ -5915,6 +5919,7 @@ function createChatView() {
   }
   function clearIndex() {
     indexEpoch++;
+    indexFailed = false;
     priorIndex = null;
     $("cloudIndex").hidden = $("newChat").hidden = true;
     $("cloudHistory").replaceChildren();
@@ -5933,6 +5938,7 @@ function createChatView() {
   }
   function reset() {
     hasChats = false;
+    stopChanges();
     groupTags.clear();
     threadTags.clear();
     discardDrafts();
@@ -5945,16 +5951,19 @@ function createChatView() {
   function available(has) {
     const prior = hasChats;
     hasChats = !!has;
+    syncChanges();
     if (!hasChats) clearIndex();
     else if (!prior && canPaint()) void refreshIndex();
   }
   function move() {
     if (panel !== "chat") leaveView();
+    syncChanges();
     if (!login || !canPaint()) return;
     if (hasChats && (panel === "watch" || panel === "history"))
       void refreshIndex();
   }
   function conceal() {
+    stopChanges();
     syncChatLayout(false);
     $("cloudChat").hidden = $("cloudInvite").hidden = true;
     $("chatLog").replaceChildren();
@@ -5962,10 +5971,8 @@ function createChatView() {
   }
   function resume() {
     if (!canPaint()) return;
-    if (view?.id) {
-      if (view.isGroup) void refreshGroup(view);
-      else void refreshThread(view);
-    }
+    syncChanges();
+    if (view?.id) refreshCurrent();
     if (hasChats || view?.room) void refreshIndex();
   }
   function sourceFor(t) {
@@ -6003,6 +6010,7 @@ function createChatView() {
   function addThread(container, t) {
     const row = button(container, "", () => showThread(t.id));
     row.className = "cloudRow";
+    row.dataset.threadId = t.id;
     // Keep pending approvals visible alongside the action covering all of them.
     if (t.mode < 0 || t.approved) row.classList.add("pendingChat");
     const name = element(row, "span");
@@ -6318,19 +6326,36 @@ function createChatView() {
   async function refreshIndex() {
     if (
       !canPaint() ||
-      refreshing ||
       !hasChats ||
       !["chat", "watch", "history"].includes(panel)
     )
       return;
+    if (refreshing) {
+      indexDue = true;
+      return;
+    }
+    if (!view?.id) lastSync = performance.now();
     const epoch = indexEpoch;
     refreshing = true;
     try {
       const index = await request("list");
       if (epoch !== indexEpoch || !canPaint()) return;
+      indexFailed = false;
       const fingerprint = JSON.stringify(index);
       if (fingerprint !== priorIndex) {
+        const focused = document.activeElement?.closest(
+          "#cloudIndex button.cloudRow, #cloudHistory button.cloudRow",
+        )?.dataset;
         drawIndex(index);
+        // Sorting by recent activity replaces the buttons. Keep keyboard
+        // focus with the same conversation, even for duplicate titles.
+        if (focused?.threadId || focused?.groupId) {
+          const key = focused.threadId ? "threadId" : "groupId";
+          const row = [...document.querySelectorAll("button.cloudRow")].find(
+            (el) => el.dataset[key] === focused[key] && !el.hidden,
+          );
+          row?.focus({ preventScroll: true });
+        }
         priorIndex = fingerprint;
       }
       if (view?.room && panel === "chat") {
@@ -6369,6 +6394,7 @@ function createChatView() {
         }
       }
     } catch {
+      if (epoch === indexEpoch) indexFailed = true;
       if (epoch === indexEpoch && canPaint() && !view?.id)
         ui(
           $("notice"),
@@ -6379,6 +6405,10 @@ function createChatView() {
         );
     } finally {
       refreshing = false;
+      if (indexDue) {
+        indexDue = false;
+        void refreshIndex();
+      }
     }
   }
   $("showCloudQR").ontoggle = () => {
@@ -6564,7 +6594,7 @@ function createChatView() {
   async function showThread(id, expected) {
     leaveView();
     hasChats = true;
-    const v = (view = { login, id, expected, rows: [], after: 0 });
+    const v = (view = { login, id, expected, rows: [] });
     enterChat(v);
     scrollTo(0, 0);
     status(tr("会話を開いています…", "Opening chat…"));
@@ -6808,7 +6838,7 @@ function createChatView() {
         : await request("send", payload);
       if (d.pending !== attempt) return;
       confirmSend(d, attempt);
-      if (inView(v) && result.seq > v.after) {
+      if (inView(v) && result.seq > (v.after ?? 0)) {
         v.sent = result.seq;
         if (v.isGroup) await refreshGroup(v);
         else await refreshThread(v);
@@ -7390,17 +7420,31 @@ function createChatView() {
       if (inView(v)) $("chatKeyAction").disabled = false;
     }
   }
+  function chatPage(v, older) {
+    if (older) return { before: v.rows[0]?.seq };
+    return v.after === undefined ? {} : { after: v.after };
+  }
+  function mergePage(v, rows, page, more) {
+    v.dirty = v.dirty || !v.after || rows.length > 0;
+    if (page.after === undefined) v.older = more;
+    else if (more) v.due = true;
+    // Zero is a live cursor after an empty first page. Reopening the
+    // newest page here could skip the start of a long offline backlog.
+    v.after ??= 0;
+    if (page.before !== undefined) v.rows.unshift(...rows);
+    else if (rows.length) {
+      v.rows.push(...rows);
+      v.after = rows.at(-1).seq;
+    }
+    readSucceeded(v);
+  }
   async function refreshThread(v, older = false) {
     if (!inView(v) || v.busy || v.preparing || !canPaint()) return;
     v.busy = true;
     const serial = (v.serial = (v.serial || 0) + 1);
     const active = () => inView(v) && v.serial === serial && canPaint();
     try {
-      const page = older
-        ? { before: v.rows[0]?.seq }
-        : v.after
-          ? { after: v.after }
-          : {};
+      const page = chatPage(v, older);
       const t = await request("read", { id: v.id, ...page });
       if (!active()) return;
       const prev = v.t || v.expected;
@@ -7500,14 +7544,7 @@ function createChatView() {
         });
       }
       if (!active()) return;
-      v.dirty = v.dirty || !v.after || rows.length > 0;
-      if (older || !v.after) v.older = t.more;
-      if (older) v.rows.unshift(...rows);
-      else if (rows.length) {
-        v.rows.push(...rows);
-        v.after = rows.at(-1).seq;
-      }
-      readSucceeded(v);
+      mergePage(v, rows, page, t.more);
       paint(v, older);
       // An outgoing-only page and reopening an already-read chat need no receipt.
       // If delivery failed, the next read still carries our previous cursor.
@@ -7519,7 +7556,6 @@ function createChatView() {
       )
         v.ackDue = v.after;
       if (!older) updateReceipt(v);
-      if (page.after && t.more) setTimeout(() => refreshThread(v), 0);
     } catch (e) {
       if (!active()) return;
       v.readFailed = true;
@@ -7549,7 +7585,7 @@ function createChatView() {
   async function showGroup(id) {
     leaveView();
     hasChats = true;
-    const v = (view = { login, id, isGroup: true, rows: [], after: 0 });
+    const v = (view = { login, id, isGroup: true, rows: [] });
     enterChat(v);
     scrollTo(0, 0);
     status(tr("グループ会話を開いています…", "Opening group chat…"));
@@ -7781,11 +7817,7 @@ function createChatView() {
     const serial = (v.serial = (v.serial || 0) + 1);
     const active = () => inView(v) && v.serial === serial && canPaint();
     try {
-      const page = older
-        ? { before: v.rows[0]?.seq }
-        : v.after
-          ? { after: v.after }
-          : {};
+      const page = chatPage(v, older);
       const updateReview = groupManager.observe(v.id);
       const g = await api("group", { op: "read", id: v.id, ...page });
       if (!active()) return;
@@ -7893,14 +7925,7 @@ function createChatView() {
         });
       }
       if (!active()) return;
-      v.dirty = v.dirty || !v.after || rows.length > 0;
-      if (older || !v.after) v.older = g.more;
-      if (older) v.rows.unshift(...rows);
-      else if (rows.length) {
-        v.rows.push(...rows);
-        v.after = rows.at(-1).seq;
-      }
-      readSucceeded(v);
+      mergePage(v, rows, page, g.more);
       if (g.memberStatus === "removed")
         status(
           tr(
@@ -7917,7 +7942,6 @@ function createChatView() {
       )
         v.ackDue = v.after;
       if (!older) updateReceipt(v);
-      if (page.after && g.more) setTimeout(() => refreshGroup(v), 0);
     } catch (e) {
       if (!active()) return;
       v.readFailed = true;
@@ -7971,10 +7995,12 @@ function createChatView() {
     void api(v.isGroup ? "group" : "dialog", { op: "mark", id: v.id, seq })
       .then(() => {
         v.marked = seq;
+        if (inView(v) && !$("newChat").hidden) changedList(true);
       })
       .catch(() => {})
       .finally(() => {
         v.marking = false;
+        if (v.ackDue > seq) updateReceipt(v);
       });
   }
   $("chatLog").onscroll = () => updateReceipt(view);
@@ -8002,19 +8028,128 @@ function createChatView() {
       v.loadOlder = false;
       loadOlder(v);
     }
+    if (!v.busy && v.due) {
+      v.due = false;
+      refreshCurrent();
+    }
   }
   $("chatOlder").onclick = () => loadOlder(view);
+  function refreshCurrent() {
+    const v = view;
+    if (!v?.id || !canPaint()) return;
+    lastSync = performance.now();
+    // A wake during decryption or a history fetch must survive that read.
+    if (v.busy) v.due = true;
+    else if (v.isGroup) void refreshGroup(v);
+    else void refreshThread(v);
+  }
+  let subscription,
+    listTimer,
+    lastList = -Infinity,
+    lastSync = 0,
+    retryAt = 0;
+  function changedList(immediate = false) {
+    // Show the first badge promptly. While unread activity is already
+    // visible, coalesce full-list reads, including a final trailing update.
+    const remaining = lastList + 3000 - performance.now();
+    if (!immediate && !$("newChat").hidden && remaining > 0) {
+      listTimer ??= setTimeout(() => {
+        listTimer = undefined;
+        changedList();
+      }, remaining);
+      return;
+    }
+    clearTimeout(listTimer);
+    listTimer = undefined;
+    lastList = performance.now();
+    void refreshIndex();
+  }
+  function stopChanges() {
+    clearTimeout(listTimer);
+    listTimer = undefined;
+    lastList = -Infinity;
+    subscription?.abort();
+    subscription = undefined;
+    retryAt = 0;
+  }
+  function syncChanges() {
+    if (
+      !hasChats ||
+      !canPaint() ||
+      !["chat", "watch", "history"].includes(panel)
+    )
+      return stopChanges();
+    if (subscription || Date.now() < retryAt) return;
+    subscription = new AbortController();
+    void followChanges(subscription);
+  }
+  async function followChanges(controller) {
+    let revision, receipt;
+    while (!controller.signal.aborted) {
+      const id = view?.id;
+      const track = $("newChat").hidden ? undefined : receipt;
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      try {
+        const hint = await api(
+          "changes",
+          { revision, id, receipt: track },
+          undefined,
+          undefined,
+          controller.signal,
+        );
+        if (controller !== subscription) return;
+        if (!canPaint()) return stopChanges();
+        if (!hint.revision) throw Error();
+        const switched = id !== view?.id;
+        const incoming = revision !== hint.revision;
+        const marked = track && track !== hint.receipt;
+        receipt = hint.receipt;
+        revision = hint.revision;
+        if (incoming && view?.id && (switched || hint.current))
+          refreshCurrent();
+        if (marked || (incoming && (!view?.id || switched || hint.list)))
+          changedList(marked);
+      } catch {
+        if (controller === subscription) {
+          subscription = undefined;
+          retryAt = Date.now() + 6000;
+        }
+        return;
+      } finally {
+        clearTimeout(timeout);
+      }
+      // Bound catch-up work on bursts. The revision covers this gap.
+      await new Promise((resolve) =>
+        setTimeout(resolve, !view?.id && !$("newChat").hidden ? 900 : 350),
+      );
+    }
+  }
+  addEventListener("offline", stopChanges);
+  addEventListener("online", () => {
+    stopChanges();
+    if (awaitingLogin && !document.hidden && login) void resumeView();
+    else resume();
+  });
   setInterval(() => {
     if (!canPaint()) return;
-    if (view?.id) {
-      if (!view.t?.closed) {
-        if (view.isGroup) void refreshGroup(view);
-        else void refreshThread(view);
-      }
-    } else {
-      if (hasChats) void refreshIndex();
-      void groupManager.pollReview();
+    // Keep the old cadence for pending approvals, failed reads and servers
+    // without a wait slot. Independently resync quiet views and metadata
+    // even if other conversations continuously wake the subscription.
+    if (
+      !subscription ||
+      performance.now() - lastSync >= 12000 ||
+      view?.room ||
+      view?.readFailed ||
+      view?.t?.mode < 0 ||
+      view?.t?.memberStatus === "pending"
+    ) {
+      if (view?.id) {
+        if (!view.t?.closed) refreshCurrent();
+      } else if (hasChats) void refreshIndex();
     }
+    if (indexFailed && !refreshing) void refreshIndex();
+    if (!view?.id) void groupManager.pollReview();
+    syncChanges();
   }, 3000);
   return {
     start,

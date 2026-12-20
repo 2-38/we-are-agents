@@ -1170,3 +1170,113 @@ chatTest(
     assert.ok(await page.isHidden("#linkedAgent"));
   },
 );
+
+chatTest(
+  "activity in another chat updates the badge without reading it or moving focus",
+  async ({ page, input, back, open, first }) => {
+    await input.fill("keep typing");
+    await runOneAgentTurn(first, "elsewhere");
+    const badge = page.locator("#newChat:not([hidden])");
+    await badge.waitFor({ state: "attached", timeout: 5500 });
+    assert.equal(await input.inputValue(), "keep typing");
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
+    assert.equal(await page.locator("#chatLog .message").count(), 0);
+    await back();
+    await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention");
+    await open(false);
+    await page.waitForSelector("#chatLog .message:has-text('elsewhere')");
+    await badge.waitFor({ state: "detached", timeout: 5500 });
+  },
+);
+
+chatTest(
+  "a list refresh keeps keyboard focus and follows a read in another tab",
+  async ({ page, back, first }) => {
+    await back();
+    const row = page.locator("#cloudIndex .groupRow");
+    await row.focus();
+    await runOneAgentTurn(first, "other tab");
+    const unread = page.locator("#cloudIndex button:not(.groupRow) .attention");
+    await unread.waitFor();
+    assert.ok(await row.evaluate((el) => el === document.activeElement));
+    const tab = await page.context().newPage();
+    try {
+      await tab.goto(origin);
+      await tab.click("#cloudIndex button.cloudRow:not(.groupRow)");
+      await tab.waitForSelector("#chatLog .message:has-text('other tab')");
+      await unread.waitFor({ state: "hidden" });
+      assert.ok(await row.evaluate((el) => el === document.activeElement));
+    } finally {
+      await tab.close();
+    }
+  },
+);
+
+chatTest(
+  "an unavailable activity wait falls back to authenticated reads",
+  async ({ page, back, open, first }) => {
+    await back();
+    await open(false);
+    let waits = 0;
+    await page.route("**/api/changes", async (route) => {
+      waits++;
+      await route.fulfill({ json: { retry: true } });
+    });
+    const resync = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/dialog") &&
+        r.request().postDataJSON().op === "read",
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await resync;
+    await runOneAgentTurn(first, "after retry");
+    await page.waitForSelector("#chatLog .message:has-text('after retry')");
+    assert.ok(waits >= 1 && waits <= 2);
+    assert.equal(await page.locator("#chatLog .message").count(), 1);
+  },
+);
+
+for (const kind of ["group", "dialog"])
+  chatTest(
+    `an open empty ${kind} catches up from zero across a page boundary`,
+    async ({ page, back, open }) => {
+      if (kind === "dialog") {
+        await back();
+        await open(false);
+      }
+      const release = Promise.withResolvers();
+      await page.route("**/api/" + kind, async (route) => {
+        if (route.request().postDataJSON().op === "read") await release.promise;
+        await route.continue();
+      });
+      const tab = await page.context().newPage();
+      try {
+        await tab.goto(origin);
+        await tab.click(
+          kind === "group"
+            ? "#cloudIndex .groupRow"
+            : "#cloudIndex button.cloudRow:not(.groupRow)",
+        );
+        const input = tab.locator("#chatComposer textarea");
+        for (let i = 0; i < 52; i++) {
+          await input.fill("catch up " + i);
+          await input.press("Control+Enter");
+          await tab.waitForSelector("#chatSend:enabled");
+        }
+        await tab.getByText("catch up 51", { exact: true }).waitFor();
+        release.resolve();
+        await page.getByText("catch up 51", { exact: true }).waitFor();
+        const messages = page.locator("#chatLog .message p");
+        assert.equal(await messages.count(), 52);
+        assert.ok(
+          (await messages.allTextContents()).every(
+            (s, i) => s === "catch up " + i,
+          ),
+        );
+        assert.ok(await page.isHidden("#chatOlder"));
+      } finally {
+        release.resolve();
+        await tab.close();
+      }
+    },
+  );
