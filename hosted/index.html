@@ -136,10 +136,10 @@
           <strong id="enrollName"></strong>
           <code id="enrollMark"></code>
           <p
-            data-en="Compare the name, code and JKT with your AI’s reply. Cancel if you didn’t ask."
+            data-en="Compare the name, one-time code and JKT with your AI’s reply. Cancel if you didn’t ask."
           >
             自分の AI
-            が返した名前、確認コード、JKT が合うか確認してください。心当たりがなければ取り消してください。
+            が返した名前、今回の確認コード、JKT が合うか確認してください。心当たりがなければ取り消してください。
           </p>
           <div id="rootMandate" class="kan-card"></div>
           <p class="hint" id="enrollEngine"></p>
@@ -429,6 +429,7 @@
           >
         </div>
         <div id="personalConnected" hidden>
+          <p class="hint" id="linkedAgent" role="status" hidden></p>
           <div id="personalAgents"></div>
           <details id="personalAddMore" class="card kan-card aiAddMore">
             <summary id="personalAddSummary" data-en="Add another AI">
@@ -1129,7 +1130,7 @@
       <div id="cloudChat" hidden>
         <div class="chatHead">
           <div class="chatTitle chatHeadRow">
-            <a data-en="‹ Chats" href="#watch" class="backChat chatBackCompact"
+            <a id="chatBack" data-en="‹ Chats" href="#watch" class="backChat chatBackCompact"
               >‹ 一覧</a
             >
             <h1 id="chatName" tabindex="-1"></h1>

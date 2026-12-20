@@ -461,6 +461,7 @@ async function walkthrough(browser, cli, shots) {
     () => document.querySelector("#chatLog").scrollTop === 0,
   );
   await reply(cli, "Maple", "I have a suggestion for our next book.");
+  await received(a, "I have a suggestion for our next book.");
   await a.waitForSelector("#chatLatest");
   await layout(a, shots, "unread");
   await a.click("#chatLatest");

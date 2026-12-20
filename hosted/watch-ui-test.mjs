@@ -693,7 +693,7 @@ async function chatPair(t) {
   await input.waitFor();
   const back = async () => {
     await page.click(".chatBackCompact");
-    await page.waitForSelector("#cloudIndex button.cloudRow");
+    await page.waitForSelector("#cloudIndex button.cloudRow:visible");
   };
   async function open(group) {
     await page.click(
@@ -932,6 +932,7 @@ chatTest(
     await page.waitForSelector("#chatLog .message:has-text('新しい返信')");
     assert.equal(await log.evaluate((el) => el.scrollTop), 0);
     await page.waitForSelector("#chatLatest");
+    assert.equal(await page.innerText("#chatLatest"), "新着へ ↓");
     await back();
     await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention", {
       timeout: 4500,
@@ -968,6 +969,9 @@ chatTest(
         .getByText("entry 2", { exact: true })
         .evaluate((el) => el.getBoundingClientRect().top);
     const top = await position();
+    const first = await log.locator(".message").first().elementHandle();
+    await page.waitForSelector("#chatLatest", { timeout: 2000 });
+    assert.equal(await page.innerText("#chatLatest"), "最新へ ↓");
     const release = Promise.withResolvers(),
       started = Promise.withResolvers();
     await page.route("**/api/group", async (route) => {
@@ -986,6 +990,19 @@ chatTest(
     });
     assert.equal(await log.locator(".message").count(), 52);
     assert.ok(Math.abs((await position()) - top) < 2);
+    assert.ok(await first.evaluate((el) => el.isConnected));
+    assert.ok(
+      await log.evaluate((el) => {
+        const days = [...el.querySelectorAll(".day")].map((e) => e.textContent);
+        return days.length && new Set(days).size === days.length;
+      }),
+    );
+    await page.click("#chatLatest");
+    await page.waitForFunction(() => {
+      const el = document.querySelector("#chatLog");
+      return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+    });
+    assert.ok(await page.isHidden("#chatLatest"));
   },
 );
 
@@ -1068,5 +1085,88 @@ chatTest(
     await back();
     await open(true);
     assert.equal(await input.inputValue(), "");
+  },
+);
+
+chatTest(
+  "large chat lists filter names locally and distinguish matching groups",
+  async ({ page, back, input }) => {
+    await back();
+    assert.ok(await page.isHidden("#chatFilter"));
+    for (const name of ["Team", "猫", "研究室", "東京", "大阪", "図書室"]) {
+      await page.click("#watchCreateGroup");
+      await page.fill("#groupCreateName", name);
+      await page.click("#groupCreateSubmit");
+      await input.waitFor();
+      await back();
+    }
+    const filter = page.locator("#chatFilter");
+    await filter.waitFor({ timeout: 3000 });
+    await filter.fill("ＴＥＡＭ");
+    const matches = page.locator("#cloudIndex .groupRow:visible");
+    assert.equal(await matches.count(), 2);
+    const titles = await matches.locator("b").allTextContents();
+    assert.equal(new Set(titles).size, 2);
+    await matches.last().click();
+    await input.waitFor();
+    assert.equal(await page.innerText("#chatName"), titles[1]);
+    await back();
+    assert.equal(await filter.inputValue(), "ＴＥＡＭ");
+    await filter.fill("該当なし");
+    assert.equal(await matches.count(), 0);
+    await page.locator("#chatFilter ~ button").click({ timeout: 5000 });
+    assert.ok(await filter.evaluate((el) => el === document.activeElement));
+    assert.equal(await matches.count(), 7);
+    await page.click('nav a[href="#history"]');
+    await page.fill("#historyFilter", "研究室");
+    assert.equal(
+      await page.locator("#cloudHistory .cloudRow:visible").count(),
+      1,
+    );
+    await page.click("#cloudHistory .cloudRow:visible");
+    await input.waitFor();
+    await page.click(".chatBackCompact");
+    await page.waitForSelector("#historyFilter", { timeout: 2500 });
+    assert.equal(await page.inputValue("#historyFilter"), "研究室");
+    await page.evaluate(() => document.getElementById("lock").click());
+    assert.equal(await page.inputValue("#historyFilter"), "");
+  },
+);
+
+chatTest(
+  "large AI lists match the selected registration mark without exposing management text",
+  async ({ page, back }) => {
+    await back();
+    await page.click('nav a[href="#devices"]');
+    assert.ok(await page.isHidden("#agentFilter"));
+    for (let i = 0; i < 6; i++)
+      await registerAgent(page, i === 5 ? "Alpha" : "AI" + i);
+    const filter = page.locator("#agentFilter");
+    await filter.waitFor({ timeout: 3000 });
+    const cards = page.locator("#personalAgents .aiCard:visible");
+    await filter.fill("alpha");
+    assert.equal(await cards.count(), 2);
+    const mark = await cards.last().locator(".aiMark").textContent();
+    const title = await cards.last().locator("strong").textContent();
+    const receipt = await page.textContent("#linkedAgent", { timeout: 5000 });
+    assert.ok(receipt.includes(title) && receipt.includes(mark));
+    await filter.fill(mark);
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.locator(".aiMark").textContent(), mark);
+    await cards.locator("summary").click();
+    assert.ok(await cards.locator(".revokeRoot").isVisible());
+    await filter.fill("JKT hidden details");
+    assert.equal(await cards.count(), 0);
+    await filter.press("Escape");
+    assert.equal(await cards.count(), 8);
+    await page.click('nav a[href="#account"]');
+    await page.fill("#accountFilter", mark);
+    const selected = page.locator("#accountAgents .accountAgentRow:visible");
+    assert.equal(await selected.count(), 1);
+    assert.equal(await selected.locator("strong").textContent(), title);
+    await page.click("#accountAgentsLink");
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.locator("strong").textContent(), title);
+    assert.ok(await page.isHidden("#linkedAgent"));
   },
 );

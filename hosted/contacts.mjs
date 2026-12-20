@@ -2718,9 +2718,12 @@ function continuousChats({
        where m.owner=? and m.hidden=0
        order by (m.status='pending') desc, (m.role='owner' and pending_count>0) desc, g.changed desc, g.id`,
     ).all(s.owner);
-    return rows.map((r) => {
+    const labels = new Map();
+    const groups = rows.map((r) => {
       const parts = groupParticipants(r.id, s.owner);
       const displayName = groupDisplayName(r, parts);
+      const label = displayName.normalize("NFKC").toLowerCase();
+      labels.set(label, (labels.get(label) || 0) + 1);
       const bSummary =
         r.member_status === "active"
           ? boundarySummary(s.owner, "group", r.id)
@@ -2762,6 +2765,12 @@ function continuousChats({
         ...(bSummary ? { boundary: bSummary } : {}),
       };
     });
+    for (const group of groups) {
+      const label = group.displayName.normalize("NFKC").toLowerCase();
+      if (labels.get(label) > 1)
+        group.displayTag = displayTag("group", group.id);
+    }
+    return groups;
   }
   function prepareGroupCreate(s, x) {
     only(
@@ -4311,6 +4320,7 @@ function continuousChats({
           waiting,
           agents: own.map(({ id, name, mark, state }) => ({
             id,
+            displayTag: displayTag("agent", id),
             name,
             mark,
             state,

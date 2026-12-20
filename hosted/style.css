@@ -6369,3 +6369,25 @@ body.in-chat > header.app .bar {
 #passkeyStatus:empty {
   display: none;
 }
+
+.listFilter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  flex: none;
+}
+.listFilter input {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  font-size: 16px;
+}
+.listFilter [role="status"] {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.listFilter [role="status"]:empty {
+  display: none;
+}

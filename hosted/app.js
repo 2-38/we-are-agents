@@ -144,7 +144,7 @@ async function approvalTarget({ title, fields }) {
     const m = g.pendingMembers?.find((x) => x.id === f.memberId);
     if (g.id !== f.id || !m || g.closed) throw Error();
     return [
-      tr("グループ · {0}", "Group · {0}", g.displayName),
+      tr("グループ · {0}", "Group · {0}", groupLabel(g)),
       tr("申請者 · {0}", "Applicant · {0}", groupMemberName(m)),
       ...(m.agents || []).map(groupAgentName),
     ];
@@ -157,7 +157,7 @@ async function approvalTarget({ title, fields }) {
   }
   const ov = await api("personal", { op: "overview" });
   const agent = (id) => groupAgentName(ov.agents.find((a) => a.id === id));
-  const group = (id) => ov.groups.find((g) => g.id === id).displayName;
+  const group = (id) => groupLabel(ov.groups.find((g) => g.id === id));
   const peer = (id) => ov.peers.find((p) => p.id === id);
   if (title === "agent.chat") {
     const p = peer(f.id);
@@ -669,6 +669,9 @@ let scope,
   transfer,
   lockTimer;
 function lockHistory() {
+  personal.clearLinked();
+  for (const filter of [chatFilter, historyFilter, agentFilter, accountFilter])
+    filter.reset();
   $("groupCreateName").value = "";
   $("approvalQueue").replaceChildren();
   cloud.discardDrafts();
@@ -3471,6 +3474,91 @@ document.addEventListener("click", (e) => {
 let mobileOpen = false,
   selected,
   watchPage;
+// Match only labels already visible in this list, never the transcript,
+// invite data or management details. Nothing leaves this tab.
+function listFilter(id, target, agents = false) {
+  const list = $(target);
+  const bar = document.createElement("div");
+  bar.className = "listFilter";
+  bar.hidden = true;
+  list.before(bar);
+  const input = element(bar, "input");
+  input.id = id;
+  input.type = "search";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-controls", target);
+  const hint = agents
+    ? tr("AI 名・識別コードで絞り込み", "Filter by AI name or code")
+    : tr("会話名で絞り込み", "Filter by chat name");
+  uiAttribute(input, "aria-label", hint);
+  uiAttribute(input, "placeholder", hint);
+  const count = element(bar, "span");
+  count.setAttribute("role", "status");
+  const clear = element(bar, "button", tr("解除", "Clear"));
+  clear.type = "button";
+  clear.className = "sub small";
+  clear.onclick = () => {
+    reset();
+    input.focus();
+  };
+  const normalize = (text) => text.normalize("NFKC").toLowerCase().trim();
+  function refresh() {
+    const rows = list.querySelectorAll(
+      agents
+        ? ".aiCard, .accountAgentRow"
+        : "button.cloudRow:not(.pendingChat)",
+    );
+    bar.hidden = rows.length < 8;
+    if (bar.hidden) input.value = "";
+    clear.hidden = !input.value;
+    const query = normalize(input.value);
+    let matches = 0;
+    for (const row of rows) {
+      const label = row.querySelector(agents ? "strong" : "b");
+      const code = agents && row.querySelector(".aiMark");
+      row.hidden =
+        !!query &&
+        !normalize(label.textContent).includes(query) &&
+        !(code && code.textContent.includes(input.value.trim()));
+      if (!row.hidden) matches++;
+    }
+    if (!agents)
+      for (const box of list.querySelectorAll(".cloudRows")) {
+        const heading = box.previousElementSibling;
+        if (heading?.tagName === "H2")
+          heading.hidden = !box.querySelector(":scope > :not([hidden])");
+      }
+    const result = !query
+      ? ""
+      : matches
+        ? tr("{0} / {1}", "{0} / {1}", matches, rows.length)
+        : tr("一致なし", "No matches");
+    if (count.textContent !== String(result)) ui(count, result);
+  }
+  function reset() {
+    input.value = "";
+    refresh();
+  }
+  input.oninput = refresh;
+  input.onkeydown = (e) => {
+    if (e.key === "Escape" && !e.isComposing) {
+      e.stopPropagation();
+      e.preventDefault();
+      reset();
+    }
+  };
+  return { refresh, reset, bar, input };
+}
+const chatFilter = listFilter("chatFilter", "cloudIndex");
+const historyFilter = listFilter("historyFilter", "cloudHistory");
+const agentFilter = listFilter("agentFilter", "personalAgents", true);
+const accountFilter = listFilter("accountFilter", "accountAgents", true);
+$("accountAgentsLink").onclick = () => {
+  agentFilter.input.value = accountFilter.input.value;
+  if ($("personalAgents").childElementCount) agentFilter.refresh();
+};
+
 function resetWatchSearch() {
   watchPage = undefined;
   $("filter").value = "";
@@ -3553,7 +3641,8 @@ function drawThreadList(list, visible, populated, current) {
   // Pending approvals must remain reachable while a temporary feed is open.
   const cloudList = $("cloudIndex");
   const before = populated ? $("filter") : $("empty").querySelector(".starts");
-  if (cloudList.parentNode !== before.parentNode) before.before(cloudList);
+  if (cloudList.parentNode !== before.parentNode)
+    before.before(chatFilter.bar, cloudList);
   $("roomBar").hidden = !current;
   for (const t of visible) {
     const b = button(list, "", () => {
@@ -5711,12 +5800,21 @@ function createChatView() {
         hint.className = "hint";
       }
       announce(hint, emptyText);
-    } else if (
-      !older &&
-      log.childElementCount &&
-      count &&
-      v.rows.length >= count
-    ) {
+    } else if (older && count && log.childElementCount) {
+      // Keep the visible messages (and any selection) in place. The two
+      // pages may share a day heading at the join.
+      const added = v.rows.length - count;
+      if (added > 0) {
+        const page = document.createDocumentFragment();
+        drawMessages(page, v.rows.slice(0, added), added);
+        if (
+          new Date(v.rows[added - 1].at).toDateString() ===
+          new Date(v.rows[added].at).toDateString()
+        )
+          log.querySelector(":scope > .day")?.remove();
+        log.prepend(page);
+      }
+    } else if (log.childElementCount && count && v.rows.length >= count) {
       drawMessages(
         log,
         v.rows.slice(count),
@@ -5821,6 +5919,8 @@ function createChatView() {
     $("cloudIndex").hidden = $("newChat").hidden = true;
     $("cloudHistory").replaceChildren();
     $("cloudIndex").replaceChildren();
+    chatFilter.reset();
+    historyFilter.reset();
     ui($("homeTitle"), tr("会話を始める", "Start a chat"));
     $("homeIntro").hidden = false;
     ui(
@@ -5833,6 +5933,7 @@ function createChatView() {
   }
   function reset() {
     hasChats = false;
+    groupTags.clear();
     discardDrafts();
     leaveView();
     clearIndex();
@@ -5896,6 +5997,8 @@ function createChatView() {
   function addThread(container, t) {
     const row = button(container, "", () => showThread(t.id));
     row.className = "cloudRow";
+    // Keep pending approvals visible alongside the action covering all of them.
+    if (t.mode < 0 || t.approved) row.classList.add("pendingChat");
     const name = element(row, "span");
     element(name, "b", t.selfChat ? t.selfName + " ↔ " + t.name : t.name);
     element(
@@ -6084,7 +6187,7 @@ function createChatView() {
     row.className = "cloudRow groupRow";
     row.dataset.groupId = g.id;
     const name = element(row, "span");
-    element(name, "b", g.displayName);
+    element(name, "b", groupLabel(g));
     element(
       name,
       "small",
@@ -6107,6 +6210,7 @@ function createChatView() {
       badge.classList.add("attention");
   }
   function drawIndex({ threads, invites, groups = [] }) {
+    rememberGroupTags(groups);
     for (const t of threads)
       if (t.closed) discardDraft(drafts.get(draftKey(t.id, false)));
     for (const g of groups)
@@ -6199,6 +6303,8 @@ function createChatView() {
       tr("終了した会話", "Ended chats"),
       records.filter((t) => t.closed),
     );
+    chatFilter.refresh();
+    historyFilter.refresh();
   }
   async function refreshIndex() {
     if (
@@ -6433,6 +6539,10 @@ function createChatView() {
       if (!history.state?.waaChat)
         history.pushState({ waaChat: true }, "", "/");
     }
+    const back = $("chatBack");
+    const fromHistory = panel === "history";
+    back.href = fromHistory ? "#history" : "#watch";
+    ui(back, fromHistory ? tr("‹ 履歴", "‹ History") : tr("‹ 一覧", "‹ Chats"));
     navigate("chat");
   }
   addEventListener("popstate", (event) => {
@@ -7449,7 +7559,7 @@ function createChatView() {
       leave: tr(
         "「{0}」から退出しますか？ このアカウントは新しい招待でも再参加できません。再び話すには新しいグループが必要です。自分の AI も外れ、残ったメンバーが鍵を更新します。",
         "Leave “{0}”? This account cannot rejoin, even with a new invite. Start a new group to talk again. Your AIs will leave too, and remaining members will rotate the key.",
-        v.t.displayName,
+        groupLabel(v.t),
       ),
       forget: tr(
         "自分の履歴からこのグループを削除しますか？　元に戻せません。",
@@ -7487,8 +7597,8 @@ function createChatView() {
     const removed = g.memberStatus === "removed";
     syncChatLayout(!waiting && !!v.link);
     $("cloudChat").hidden = false;
-    if ($("chatName").textContent !== g.displayName)
-      $("chatName").textContent = g.displayName;
+    if ($("chatName").textContent !== groupLabel(g))
+      $("chatName").textContent = groupLabel(g);
     if (
       v.wasPending &&
       !waiting &&
@@ -7519,7 +7629,7 @@ function createChatView() {
     ui($("chatSource"), metaText);
     ui(
       $("chatMenuMeta"),
-      tr("{0} · {1}", "{0} · {1}", g.displayName, metaText),
+      tr("{0} · {1}", "{0} · {1}", groupLabel(g), metaText),
     );
     $("chatApproval").hidden = !waiting;
     $("chatMenu").hidden = waiting;
@@ -7578,7 +7688,7 @@ function createChatView() {
         boundaryEditor.open({
           targetKind: "group",
           targetId: g.id,
-          title: g.displayName,
+          title: groupLabel(g),
           agents: bm.agents,
           allAgents: bm.allAgents || bm.agents,
           onSaved(nextSummary) {
@@ -7834,7 +7944,13 @@ function createChatView() {
     if (!inView(v) || !canPaint() || !$("chatLog").clientHeight) return;
     const unread = v.ackDue > Math.max(v.t?.seen ?? 0, v.marked ?? 0);
     const latest = atLatest();
-    $("chatLatest").hidden = !unread || latest;
+    const jump = $("chatLatest");
+    jump.hidden = latest;
+    if (!latest)
+      announce(
+        jump,
+        unread ? tr("新着へ ↓", "New messages ↓") : tr("最新へ ↓", "Latest ↓"),
+      );
     if (!unread || !latest || v.marking || v.rows.some((m) => m.unverified))
       return;
     const seq = v.ackDue;
@@ -7914,6 +8030,16 @@ const cloud = createChatView();
 // Older servers omit display tags. Keep raw names and IDs for protocol use.
 function taggedName(name, tag) {
   return tag ? name + " · " + tag : name;
+}
+// Reads contain the original name. Use the same label as the signed-in
+// owner's list while switching between a chat and its management dialog.
+const groupTags = new Map();
+function rememberGroupTags(groups) {
+  groupTags.clear();
+  for (const g of groups) if (g.displayTag) groupTags.set(g.id, g.displayTag);
+}
+function groupLabel(g) {
+  return taggedName(g.displayName, g.displayTag || groupTags.get(g.id));
 }
 function groupAgentName(agent) {
   return taggedName(agent.name, agent.displayTag);
@@ -8334,13 +8460,14 @@ function createGroupManager() {
     ]);
     if (manageGroupId !== groupId) return;
     managed = g;
+    rememberGroupTags(ov.groups || []);
     const myRegistered = ov.agents || [];
     ui(
       $("groupManageSubtitle"),
       tr(
         "{0} · 鍵エポック v{1} · メンバー {2}人 · AI {3}台",
         "{0} · Key epoch v{1} · {2} member(s) · {3} AI(s)",
-        g.displayName,
+        groupLabel(g),
         g.keyEpoch,
         g.members.length,
         g.agents.length,
@@ -8487,7 +8614,7 @@ function createGroupManager() {
             tr(
               "「{0}」への {1} さんの参加申請を断りますか？ 参加には改めて申請が必要です。",
               "Decline {1}’s request to join “{0}”? They’ll need to apply again.",
-              g.displayName,
+              groupLabel(g),
               groupMemberName(pm),
             ),
           )
@@ -8858,7 +8985,7 @@ function createGroupManager() {
             tr(
               "「{0}」の{1}（残り{2}枠）を失効しますか？ このリンクは使えなくなります。",
               "Revoke {1} for “{0}” ({2} spots left)? This link will stop working.",
-              g.displayName,
+              groupLabel(g),
               label,
               inv.slots,
             ),
@@ -9610,9 +9737,13 @@ function createPersonal() {
     serial++;
     active = pending = snapshot = selection = availability = undefined;
     openSettings.clear();
+    clearLinked();
     peerChoice.clear();
     selfFirstId = selfSecondId = "";
     $("personalAgents").replaceChildren();
+    agentFilter.reset();
+    $("accountAgents").replaceChildren();
+    accountFilter.reset();
     $("personalGroups").replaceChildren();
     $("personalSelfChats").replaceChildren();
     $("personalSelfSection").hidden = true;
@@ -9652,6 +9783,7 @@ function createPersonal() {
     ui(countEl, tr("（{0} 台）", " ({0})", list.length));
     box.replaceChildren();
     if (!list.length) {
+      accountFilter.reset();
       element(
         box,
         "p",
@@ -9667,7 +9799,7 @@ function createPersonal() {
       row.className = "accountAgentRow";
       const info = element(row, "span");
       info.className = "accountAgentInfo";
-      element(info, "strong", a.name);
+      element(info, "strong", list.length > 1 ? groupAgentName(a) : a.name);
       if (a.mark) {
         const mark = element(info, "code", a.mark);
         mark.className = "aiMark";
@@ -9675,6 +9807,7 @@ function createPersonal() {
       const badge = element(row, "span", states[a.state] || states.offline);
       badge.className = "badge";
     }
+    accountFilter.refresh();
   }
   function available(next) {
     availability = next;
@@ -9712,8 +9845,15 @@ function createPersonal() {
       ),
     );
   }
+  let previewJkt, linkedJkt;
+  function clearLinked() {
+    linkedJkt = undefined;
+    $("linkedAgent").textContent = "";
+    $("linkedAgent").hidden = true;
+  }
   let expiryTimer;
   function clearPreview() {
+    previewJkt = undefined;
     clearTimeout(expiryTimer);
     $("rootMandate").replaceChildren();
     delete $("rootMandate").dataset.challenge;
@@ -9743,6 +9883,11 @@ function createPersonal() {
   }
   function linked(ref) {
     if (ref !== enrollment) return;
+    clearLinked();
+    linkedJkt = previewJkt;
+    agentFilter.reset();
+    accountFilter.reset();
+    snapshot = null;
     reset();
     note("");
   }
@@ -9850,6 +9995,7 @@ function createPersonal() {
         m = p.mandate;
       box.replaceChildren();
       box.dataset.challenge = p.challenge;
+      previewJkt = m.agentJkt;
       element(box, "strong", tr("AI への委任", "Root Mandate"));
       element(box, "p", "JKT " + m.agentJkt);
       element(
@@ -10575,6 +10721,7 @@ function createPersonal() {
     const maxAgents = data.maxAgents || 20;
     const peers = data.peers || [];
     const selfChats = data.selfChats || [];
+    rememberGroupTags(data.groups || []);
     const groups = (data.groups || []).filter(
       (g) => !g.closed && g.memberStatus !== "removed",
     );
@@ -10586,8 +10733,9 @@ function createPersonal() {
       waiting:
         peers.some((p) => p.theirs && !p.mine) ||
         groups.some((g) => g.pendingCount > 0),
-      agents: agents.map(({ id, name, mark, state }) => ({
+      agents: agents.map(({ id, name, mark, state, displayTag }) => ({
         id,
+        displayTag,
         name,
         mark,
         state,
@@ -10602,6 +10750,21 @@ function createPersonal() {
     for (let i = 0; i < agents.length; i++)
       renderAgentCard(agentBox, agents[i], i === 0, agents.length);
 
+    agentFilter.refresh();
+    if (linkedJkt) {
+      const linked = agents.find((a) => a.mandate?.agentJkt === linkedJkt);
+      if (linked && !linked.mandate.revoked && agents.length > 1) {
+        const label = tr(
+          "承認した AI は「{0}」です。一覧の識別コードは {1} です。",
+          "Approved “{0}”. Its code in this list is {1}.",
+          groupAgentName(linked),
+          linked.mark,
+        );
+        if ($("linkedAgent").textContent !== String(label))
+          ui($("linkedAgent"), label);
+        $("linkedAgent").hidden = false;
+      } else clearLinked();
+    }
     $("personalAddMore").hidden = agents.length >= maxAgents;
     ui(
       $("personalAddSummary"),
@@ -10620,7 +10783,7 @@ function createPersonal() {
       row.className = "aiPeer aiGroupChat";
       row.dataset.groupId = g.id;
       const body = element(row, "div");
-      element(body, "strong", g.displayName);
+      element(body, "strong", groupLabel(g));
       element(
         body,
         "p",
@@ -10670,7 +10833,7 @@ function createPersonal() {
               boundaryEditor.open({
                 targetKind: "group",
                 targetId: g.id,
-                title: g.displayName,
+                title: groupLabel(g),
                 agents: ownInGroup.length ? ownInGroup : agents,
                 allAgents: agents,
                 onSaved() {
@@ -10957,6 +11120,7 @@ function createPersonal() {
   function navigatePanel() {
     serial++;
     pending = null;
+    if (enrollment || panel !== "devices") clearLinked();
     if (enrollment) return void preview(enrollment);
     $("enrollment").hidden = true;
     if (visible()) {
@@ -10968,6 +11132,7 @@ function createPersonal() {
   return {
     navigate: navigatePanel,
     clear,
+    clearLinked,
     linked,
     ready,
     preview,
