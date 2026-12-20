@@ -3102,7 +3102,9 @@ function continuousChats({
         });
         response.invites = sql(
           "select id,slots,until_ms as until,host_pub as hostPub from group_invites where group_id=? and slots>0 and until_ms>? order by created desc",
-        ).all(g.id, now());
+        )
+          .all(g.id, now())
+          .map((inv) => ({ ...inv, displayTag: displayTag("invite", inv.id) }));
       }
       if (m.status === "active" && !g.closed) {
         const myActiveAgents = parts.rawAgents
@@ -3248,7 +3250,13 @@ function continuousChats({
          values(?,?,?,?,?,?,?,?)`,
       ).run(inviteId, g.id, s.owner, m.pub, b.ticket, b.max, until, ms);
       audit("group-invite", s.owner);
-      return { inviteId, until, hostPub: m.pub, slots: b.max };
+      return {
+        inviteId,
+        displayTag: displayTag("invite", inviteId),
+        until,
+        hostPub: m.pub,
+        slots: b.max,
+      };
     }
     if (b.op === "revokeInvite") {
       only(b, "op", "login", "id", "inviteId");

@@ -7577,13 +7577,24 @@ function createGroupManager() {
     );
   };
 
-  async function renderManage(groupId) {
-    manageGroupId = groupId;
-    ui($("groupManageStatus"), "");
+  let sharedInviteId;
+  function clearSharedInvite() {
+    sharedInviteId = null;
+    ui($("groupInviteHint"), "");
     $("groupInviteBox").hidden = true;
     inviteShare.clear();
     $("groupShowQR").open = false;
     $("groupInviteQR").removeAttribute("src");
+  }
+  function inviteLabel(inv) {
+    return inv.displayTag
+      ? tr("招待 {0}", "Invite {0}", inv.displayTag)
+      : tr("発行済みの招待", "Active invite");
+  }
+
+  async function renderManage(groupId) {
+    manageGroupId = groupId;
+    ui($("groupManageStatus"), "");
     const [g, ov] = await Promise.all([
       api("group", { op: "read", id: groupId }),
       api("personal", { op: "overview" }),
@@ -7957,6 +7968,25 @@ function createGroupManager() {
             ticket,
             max,
           });
+          if (!manageDlg.open || manageGroupId !== g.id) return;
+          clearSharedInvite();
+          sharedInviteId = res.inviteId;
+          const issued = {
+            id: res.inviteId,
+            displayTag: res.displayTag,
+            slots: res.slots,
+            until: res.until,
+          };
+          g.invites = [issued, ...(g.invites || [])];
+          renderInvites(g);
+          ui(
+            $("groupInviteHint"),
+            tr(
+              "{0} は閉じる前にコピーまたは共有してください。リンクは再表示できません。",
+              "Copy or share {0} before closing. This link won’t be shown again.",
+              inviteLabel(issued),
+            ),
+          );
           const link =
             location.origin +
             "/#" +
@@ -7983,50 +8013,88 @@ function createGroupManager() {
           manageBusy = false;
         }
       };
-      const invList = $("groupActiveInvites");
-      invList.replaceChildren();
-      for (const inv of g.invites || []) {
-        const row = element(invList, "div");
-        row.className = "groupItemRow";
-        const info = element(row, "div");
-        info.className = "groupItemInfo";
-        element(
-          info,
-          "strong",
-          tr(
-            "発行済みの招待 · あと{0}人",
-            "Active invite · {0} left",
-            inv.slots,
-          ),
-        );
-        element(
-          info,
-          "small",
-          tr("{0}まで", "Expires {0}", formatChatDate(inv.until)),
-        );
-        const actions = element(row, "div");
-        actions.className = "groupItemActions";
-        const revBtn = button(actions, tr("失効する", "Revoke"), async () => {
-          if (manageBusy) return;
-          manageBusy = true;
-          try {
-            await api("group", {
-              op: "revokeInvite",
-              id: g.id,
-              inviteId: inv.id,
-            });
-            await renderManage(g.id);
-          } finally {
-            manageBusy = false;
-          }
-        });
-        revBtn.className = "quiet small";
-      }
+    }
+    renderInvites(g);
+  }
+
+  function renderInvites(g) {
+    if (sharedInviteId && !g.invites?.some((inv) => inv.id === sharedInviteId))
+      clearSharedInvite();
+    const invList = $("groupActiveInvites");
+    invList.replaceChildren();
+    for (const inv of g.invites || []) {
+      const row = element(invList, "div");
+      row.className = "groupItemRow";
+      const info = element(row, "div");
+      info.className = "groupItemInfo";
+      const label = inviteLabel(inv);
+      element(info, "strong", label);
+      element(
+        info,
+        "small",
+        tr(
+          "あと{0}枠 · {1}まで",
+          "{0} spot(s) left · expires {1}",
+          inv.slots,
+          formatChatDate(inv.until),
+        ),
+      );
+      const actions = element(row, "div");
+      actions.className = "groupItemActions";
+      const revBtn = button(actions, tr("失効する", "Revoke"), async () => {
+        if (
+          manageBusy ||
+          !confirm(
+            tr(
+              "「{0}」の{1}（残り{2}枠）を失効しますか？ このリンクは使えなくなります。",
+              "Revoke {1} for “{0}” ({2} spots left)? This link will stop working.",
+              g.displayName,
+              label,
+              inv.slots,
+            ),
+          )
+        )
+          return;
+        manageBusy = true;
+        try {
+          await api("group", {
+            op: "revokeInvite",
+            id: g.id,
+            inviteId: inv.id,
+          });
+          g.invites = g.invites.filter((other) => other.id !== inv.id);
+          renderInvites(g);
+          ui(
+            $("groupManageStatus"),
+            tr("{0} を失効しました。", "Revoked {0}.", label),
+          );
+        } catch {
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "失効を確認できません。管理画面を開き直して確認してください。",
+              "Couldn’t confirm revocation. Reopen management to check.",
+            ),
+          );
+        } finally {
+          manageBusy = false;
+        }
+      });
+      revBtn.className = "quiet small";
     }
   }
 
+  manageDlg.oncancel = (e) => {
+    if (manageBusy) e.preventDefault();
+  };
+  manageDlg.onclose = () => {
+    if (manageDlg.open) return;
+    manageGroupId = null;
+    clearSharedInvite();
+  };
   async function openManage(groupId) {
-    if (!login) return;
+    if (!login || manageBusy) return;
+    clearSharedInvite();
     await renderManage(groupId);
     if (!manageDlg.open) manageDlg.showModal();
   }

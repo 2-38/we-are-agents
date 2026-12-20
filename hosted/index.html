@@ -1828,6 +1828,12 @@
         </div>
         <div id="groupInviteSection" hidden>
           <h3 data-en="Invite other people">他の人を招待</h3>
+          <p
+            class="hint"
+            data-en="Each request uses one spot, even if withdrawn or declined."
+          >
+            申請ごとに1枠を使います。取り消したり断ったりしても枠は戻りません。
+          </p>
           <div class="groupInviteControls">
             <label data-en="Request limit{0}"
               >申請上限<select id="groupInviteSlots">
@@ -1847,6 +1853,7 @@
             </button>
           </div>
           <div id="groupInviteBox" class="card groupInviteBox" hidden>
+            <p id="groupInviteHint" class="hint"></p>
             <input
               id="groupInviteLink"
               class="privateLink"

@@ -1036,12 +1036,11 @@ test("Group display labels distinguish duplicate devices and people across steps
     choices.sort(),
   );
   owner.removeAllListeners("dialog");
-  const prompt = owner.waitForEvent("dialog");
-  const click = devices.first().locator("button").click();
-  const dialog = await prompt;
-  const text = dialog.message();
-  await dialog.dismiss();
-  await click;
+  const text = await confirmTarget(
+    owner,
+    devices.first().locator("button"),
+    false,
+  );
   assert.ok(
     text.includes("Kai") &&
       text.includes(await devices.first().locator("strong").innerText()),
@@ -1070,4 +1069,51 @@ test("Group display labels distinguish duplicate devices and people across steps
   assert.ok(
     (await owner.innerText("#chatLog .message strong")).includes(applicant),
   );
+});
+
+async function ownerWithInvites(t) {
+  const f = await groupFixture(t);
+  await f.owner.click("#watchCreateGroup");
+  await f.create();
+  return f;
+}
+async function issueInvite(p) {
+  await p.click("#groupCreateInviteBtn");
+  await p.waitForSelector("#groupInviteLink");
+  return p.inputValue("#groupInviteLink");
+}
+async function confirmTarget(page, action, accept) {
+  const answer = page.waitForEvent("dialog");
+  const clicked = action.click();
+  const d = await answer;
+  const question = d.message();
+  if (accept) await d.accept();
+  else await d.dismiss();
+  await clicked;
+  return question;
+}
+test("Group invite list shows new links immediately and confirms the chosen label", async (t) => {
+  const { owner } = await ownerWithInvites(t);
+  owner.removeAllListeners("dialog");
+  const rows = owner.locator("#groupActiveInvites .groupItemRow");
+  await issueInvite(owner);
+  assert.equal(await rows.count(), 1);
+  const first = await rows.first().locator("strong").innerText();
+  assert.ok((await owner.innerText("#groupInviteHint")).includes(first));
+  await owner.click("#groupManageClose");
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await owner.waitForSelector("#groupManageDialog[open]");
+  assert.ok(!(await owner.inputValue("#groupInviteLink")));
+  await issueInvite(owner);
+  const labels = await rows.locator("strong").allInnerTexts();
+  assert.equal(new Set(labels).size, 2);
+  assert.ok(labels.includes(first));
+  const revoke = rows.filter({ hasText: first }).locator("button");
+  assert.ok((await confirmTarget(owner, revoke, false)).includes(first));
+  assert.equal(await rows.count(), 2);
+  await confirmTarget(owner, revoke, true);
+  await revoke.waitFor({ state: "hidden" });
+  assert.equal(await rows.count(), 1);
+  assert.ok(await owner.isVisible("#groupInviteLink"));
 });
