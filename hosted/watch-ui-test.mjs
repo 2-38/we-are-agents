@@ -1567,3 +1567,55 @@ chatTest(
     assert.equal(await page.locator("#chatLog .message").count(), 1);
   },
 );
+
+chatTest(
+  "a wait started before the unread list arrives observes another tab's receipt",
+  async ({ page, first }) => {
+    const tab = await page.context().newPage();
+    const release = Promise.withResolvers();
+    try {
+      await tab.goto(origin);
+      const row = tab.locator("#cloudIndex button.cloudRow:not(.groupRow)");
+      await row.waitFor();
+      const pending = Promise.withResolvers();
+      await page.route("**/api/dialog", async (route) => {
+        if (route.request().postDataJSON()?.op !== "list")
+          return route.continue();
+        const response = await route.fetch();
+        if ((await response.json()).threads.some((item) => item.unread)) {
+          pending.resolve();
+          await release.promise;
+        }
+        await route.fulfill({ response });
+      });
+      // Let the initial subscription settle before causing an unrelated wake.
+      const follow = (r) =>
+        r.url().endsWith("/api/group") && r.postDataJSON().follow;
+      const ready = page.waitForRequest(follow);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await ready;
+      const next = page.waitForRequest(follow);
+      await runOneAgentTurn(first, "during list fetch");
+      await pending.promise;
+      const active = await next;
+      assert.ok(active.postDataJSON().receipt);
+      const marked = tab.waitForResponse(
+        (r) => r.request().postDataJSON()?.op === "mark",
+      );
+      await row.click();
+      await tab.getByText("during list fetch", { exact: true }).waitFor();
+      await marked;
+      const updated = page.waitForResponse(
+        async (r) =>
+          r.request().postDataJSON()?.op === "list" &&
+          !(await r.json()).threads.some((item) => item.unread),
+      );
+      release.resolve();
+      await updated;
+      await page.locator("#newChat").waitFor({ state: "hidden" });
+    } finally {
+      release.resolve();
+      await tab.close();
+    }
+  },
+);

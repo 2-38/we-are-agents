@@ -8185,7 +8185,9 @@ function createChatView() {
         !v.preparing &&
         !v.t?.closed &&
         v.after !== undefined;
-      const track = $("newChat").hidden ? undefined : receipt;
+      // The list request may already contain an unread item whose badge
+      // hasn't painted yet. Keep listening through that window.
+      const track = refreshing || !$("newChat").hidden ? receipt : undefined;
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
         const body = { revision, id, receipt: track };
@@ -8215,7 +8217,10 @@ function createChatView() {
         // Use lightweight hints after an idle timeout. A receipt is activity:
         // keep the next message on a combined read after a receipt wake.
         quiet = !incoming && (!track || track === hint.receipt);
-        const marked = track && track !== hint.receipt && !$("newChat").hidden;
+        const marked =
+          receipt &&
+          receipt !== hint.receipt &&
+          (refreshing || !$("newChat").hidden);
         receipt = hint.receipt;
         revision = hint.revision;
         if (incoming && view?.id && (switched || hint.current)) {
