@@ -1410,3 +1410,31 @@ test("Interrupted keyboard registration keeps the name, announces the prompt and
   assert.ok(await page.locator("#register:focus").count());
   assert.equal(await page.inputValue("#display"), "Kai");
 });
+
+test("Cancel after a viewport shrink keeps the focused group action on screen", async (t) => {
+  const { owner } = await groupFixture(t);
+  await owner.setViewportSize({ width: 375, height: 667 });
+  const action = owner.locator("#watchCreateGroup");
+  await action.press("Enter");
+  await owner.waitForSelector("#groupCreateDialog[open]");
+  await owner.setViewportSize({ width: 375, height: 260 });
+  await owner.keyboard.press("Escape");
+  await owner.waitForSelector("#groupCreateDialog", { state: "hidden" });
+  await owner.evaluate(
+    () =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  assert.ok(
+    await action.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return (
+        el === document.activeElement &&
+        el.contains(
+          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+        )
+      );
+    }),
+  );
+});

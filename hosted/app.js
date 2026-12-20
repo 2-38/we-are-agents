@@ -7986,6 +7986,12 @@ function createGroupManager() {
     if (!createDlg.open) createDlg.showModal();
   }
 
+  createDlg.onclose = () => {
+    // Native focus restoration skips scrolling, even after a keyboard resize.
+    const action = document.activeElement;
+    if (action === $("watchCreateGroup") || action === $("openCreateGroup"))
+      action.scrollIntoView({ block: "nearest", behavior: "instant" });
+  };
   $("groupCreateCancel").onclick = () => {
     if (!createBusy && createDlg.open) createDlg.close();
   };
