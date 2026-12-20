@@ -313,6 +313,19 @@ test(
     const blocked = await (await prepare(signer, { op: "challenge", pub }))();
     assert.ok(!(await blocked.json()).mandate);
     const pending = python("register");
+    // A stale phone tab should explain how to recover without deleting
+    // the original registration. Only the client clock advances here.
+    const stale = await browser.newPage({
+      storageState: await page.context().storageState(),
+    });
+    await stale.clock.install();
+    await stale.goto(pending.confirm);
+    await stale.waitForSelector("#enrollNow");
+    assert.match(await stale.innerText("#enrollTitle"), /再承認|Reauthorize/);
+    await stale.clock.fastForward(11 * 60 * 1000);
+    assert.ok(await stale.isHidden("#enrollNow"));
+    assert.match(await stale.innerText("#enrollNotice"), /期限切れ|expired/);
+    await stale.close();
     await page.goto(pending.confirm);
     await page.waitForSelector("#enrollNow");
     await page.click("#enrollCancel");

@@ -6198,3 +6198,33 @@ body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
   color: var(--kan-accent);
   letter-spacing: 0.08em;
 }
+#stepUp[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#approvalSummary {
+  overflow-y: auto;
+  min-height: 0;
+}
+#stepUp button {
+  flex-shrink: 0;
+}
+#stepIssue:empty {
+  display: none;
+}
+.approvalContext {
+  font-weight: 600;
+  unicode-bidi: plaintext;
+}
+#approvalQueue section {
+  padding-block: 12px;
+  border-top: 1px solid currentColor;
+}
+#groupManageDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#groupManageBody {
+  min-height: 0;
+}

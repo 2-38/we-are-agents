@@ -68,10 +68,11 @@
   <main>
     <p id="notice" role="alert"></p>
     <dialog id="stepUp" class="kan-card" aria-labelledby="stepUpTitle">
-      <h2 id="stepUpTitle" data-en="Confirm with your passkey">
+      <h2 id="stepUpTitle" tabindex="-1" autofocus data-en="Confirm with your passkey">
         パスキーで操作を確認
       </h2>
-      <div id="approvalSummary"></div>
+      <div id="approvalSummary" tabindex="0"></div>
+      <p id="stepIssue" role="status"></p>
       <button
         id="signStepUp"
         class="kan-btn kan-btn-primary"
@@ -122,21 +123,21 @@
       hidden
     >
       <span class="mark" aria-hidden="true"></span>
-      <h1 id="enrollTitle" data-en="Register your AI">自分の AI を登録</h1>
+      <h1 id="enrollTitle">自分の AI を登録</h1>
       <p id="enrollNotice" role="status"></p>
       <div id="enrollPreview" hidden>
         <div class="card kan-card aiIdentity">
           <strong id="enrollName"></strong>
           <code id="enrollMark"></code>
+          <p
+            data-en="Compare the name, code and JKT with your AI’s reply. Cancel if you didn’t ask."
+          >
+            自分の AI
+            が返した名前、確認コード、JKT が合うか確認してください。心当たりがなければ取り消してください。
+          </p>
           <div id="rootMandate" class="kan-card"></div>
           <p class="hint" id="enrollEngine"></p>
         </div>
-        <p
-          data-en="Compare the name, code and JKT with your AI’s reply. Cancel if you didn’t ask."
-        >
-          自分の AI
-          が返した名前、確認コード、JKT が合うか確認してください。心当たりがなければ取り消してください。
-        </p>
         <p
           class="hint"
           data-en="You choose contacts separately. No personal chat history is shared."
@@ -1975,9 +1976,9 @@
             id="groupCreateCancel"
             type="button"
             class="sub kan-btn kan-btn-secondary"
-            data-en="Cancel"
+            data-en="Back"
           >
-            キャンセル
+            戻る
           </button>
           <button
             id="groupCreateSubmit"
@@ -2050,7 +2051,7 @@
         <p id="groupManageSubtitle" class="hint"></p>
       </div>
       <div id="groupManageBody" class="groupManageBody">
-        <div id="groupPendingSection" hidden>
+        <div id="groupPendingSection" tabindex="-1" hidden>
           <h3 data-en="Pending join requests">届いた参加申請</h3>
           <p
             class="hint"
@@ -2154,6 +2155,7 @@
       </div>
       <p id="groupManageStatus" class="hint" role="status"></p>
       <div class="dialog-actions">
+        <button id="groupReviewPending" type="button" class="kan-btn kan-btn-secondary" hidden></button>
         <button
           id="groupManageClose"
           type="button"

@@ -115,9 +115,10 @@ async function cliClient(dir, legacy) {
   };
 }
 
-async function person(browser, name, locale, width) {
+async function person(browser, name, locale, width, shared) {
   const context = await browser.newContext({
     locale,
+    hasTouch: width === 375,
     viewport: { width, height: width === 375 ? 667 : 800 },
     serviceWorkers: "block",
   });
@@ -130,21 +131,34 @@ async function person(browser, name, locale, width) {
   page.setDefaultTimeout(12000);
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      ctap2Version: "ctap2_1",
-      transport: "internal",
-      hasPrf: true,
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-      automaticPresenceSimulation: true,
+  const { authenticatorId } = await cdp.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        protocol: "ctap2",
+        ctap2Version: "ctap2_1",
+        transport: "internal",
+        hasPrf: true,
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
     },
-  });
+  );
+  page.demoCredentials = () =>
+    cdp.send("WebAuthn.getCredentials", { authenticatorId });
+  if (shared) {
+    const { credentials } = await shared.demoCredentials();
+    for (const credential of credentials)
+      await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
+  }
   await page.goto(origin);
-  await page.fill("#display", name);
-  await page.click("#register");
+  if (shared) await page.tap("#login");
+  else {
+    await page.fill("#display", name);
+    await page.click("#register");
+  }
   await page.waitForSelector("#navigation");
   return page;
 }
@@ -193,7 +207,7 @@ async function send(p, text) {
   await p.click("#chatSend");
   await received(p, text);
 }
-async function invite(a, b, legacy = false) {
+async function invite(a, b, legacy = false, phone) {
   await a.bringToFront();
   await a.click('nav a[href="#watch"]');
   await a.click('#stepInvite a[href="#setup"]');
@@ -227,7 +241,50 @@ async function invite(a, b, legacy = false) {
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     );
-    await a.click("#signStepUp");
+    if (phone) {
+      await a.keyboard.press("Escape");
+      await a.waitForSelector("#notice:not(:empty)");
+      await a.click("#bothWays");
+      await a.waitForSelector("#stepUp[open]");
+      const code = await a.innerText("#approvalSummary .approvalCode");
+      await phone.bringToFront();
+      await phone.tap('nav a[href="#account"]');
+      await phone.tap("#pendingApprovals");
+      await phone.waitForSelector("#approvalQueue button");
+      check((await phone.innerText("#approvalQueue .approvalCode")) === code);
+      for (const [page, box] of [
+        [a, "#approvalSummary"],
+        [phone, "#approvalQueue"],
+      ]) {
+        check(
+          (await page.innerText(box + " .approvalContext")).includes("Hana"),
+        );
+        for (const colorScheme of ["dark", "light"]) {
+          await page.emulateMedia({ colorScheme });
+          for (const width of [375, 1280]) {
+            await page.setViewportSize({
+              width,
+              height: width === 375 ? 667 : 800,
+            });
+            check(
+              await page.evaluate(
+                (sel) =>
+                  [document.documentElement, document.querySelector(sel)].every(
+                    (el) => el.scrollWidth <= el.clientWidth,
+                  ),
+                box,
+              ),
+            );
+          }
+        }
+      }
+      await phone.setViewportSize({ width: 375, height: 667 });
+      await phone.locator("#approvalQueue button").first().tap();
+      await phone.waitForSelector("#approvalQueue button", {
+        state: "detached",
+      });
+      await a.bringToFront();
+    } else await a.click("#signStepUp");
   }
   await a.waitForSelector(field);
 }
@@ -549,6 +606,24 @@ async function run() {
         server = localServer(dir);
         await ready(server);
       });
+      return;
+    }
+    if (process.argv.includes("--handoff")) {
+      stage("Use a second browser with a simulated synced passkey");
+      const pc = await person(browser, "ソラ", "ja-JP", 1280);
+      const phone = await person(browser, "", "en-US", 375, pc);
+      if ((await phone.getAttribute("html", "lang")) !== "en")
+        await phone.tap("#languageToggle");
+      stage("Compare the desktop CLI request and enroll from the phone");
+      await enroll(phone, cli, "Maple");
+      const guest = await person(browser, "Hana", "en-US", 375);
+      stage(
+        "Cancel on desktop, retry, compare approvals and sign from the phone",
+      );
+      await invite(pc, guest, false, phone);
+      await send(pc, "Hello");
+      await received(guest, "Hello");
+      stage("Cross-device approval and first message passed");
       return;
     }
     let shots;

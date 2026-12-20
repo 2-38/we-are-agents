@@ -1026,6 +1026,11 @@ test("Group display labels distinguish duplicate devices and people across steps
     mkdirSync(state);
     await enrollPyAgent(owner, scriptPath, bin, state, "Atlas");
   }
+  await owner.waitForSelector("#selfFirst option:nth-child(2)", {
+    state: "attached",
+  });
+  const names = await owner.locator("#selfFirst option").allTextContents();
+  assert.equal(new Set(names).size, 2);
   await owner.click("#openCreateGroup");
   await owner.waitForSelector("#groupCreateDialog[open]");
   const choices = await owner
@@ -1204,4 +1209,46 @@ test("Group invite preview can retry after reconnect without resubmitting", asyn
   await delay(500);
   assert.ok(await guest.isHidden("#notice"));
   assert.ok(await guest.isVisible("#chatApproval"));
+});
+
+test("Step-Up identifies a pending namesake, supports cancel and expires safely", async (t) => {
+  const { owner, account } = await ownerWithInvites(t);
+  await owner.setViewportSize({ width: 375, height: 667 });
+  const link = await issueInvite(owner);
+  const guest = await account("Kai");
+  await guest.goto(link);
+  await guest.click("#groupJoinSubmit");
+  const applicant = await owner.innerText("#groupPendingList strong");
+  assert.notEqual(applicant, "Kai");
+  await owner.click("#groupReviewPending");
+  const approve = owner.locator("#groupPendingList button:not(.quiet)");
+  await approve.click();
+  const target = owner.locator("#approvalSummary .approvalContext").last();
+  await target.waitFor();
+  assert.ok((await target.innerText()).includes(applicant));
+  assert.ok(
+    await owner.evaluate(() => document.activeElement.id !== "signStepUp"),
+  );
+  await owner.context().setOffline(true);
+  try {
+    await owner.waitForSelector("#stepIssue:not(:empty)");
+    assert.ok(await owner.isDisabled("#signStepUp"));
+  } finally {
+    await owner.context().setOffline(false);
+  }
+  await owner.waitForSelector("#stepUp[open] #signStepUp:enabled");
+  assert.ok((await target.innerText()).includes(applicant));
+  await owner.keyboard.press("Escape");
+  await owner.waitForSelector(
+    "#groupManageStatus:has-text('中止'), #groupManageStatus:has-text('cancel')",
+  );
+  await owner.clock.install();
+  await approve.click();
+  await target.waitFor();
+  await owner.clock.fastForward(15 * 60 * 1000);
+  await owner.waitForSelector(
+    "#groupManageStatus:has-text('期限'), #groupManageStatus:has-text('expired')",
+  );
+  assert.equal(await owner.locator("#stepUp").isVisible(), false);
+  assert.ok(await approve.isVisible());
 });

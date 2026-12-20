@@ -131,7 +131,78 @@ async function api(action, body = {}, resume, localPolicy) {
   }
   return value;
 }
-function summaryFor(box, approval) {
+// Only look up display names using IDs in the verified request. A name is
+// never an authorization input or a substitute for comparing the codes.
+async function approvalTarget({ title, fields }) {
+  const f = Object.fromEntries(
+    fields.map(({ label, value }) => [label, value]),
+  );
+  const read = (kind, id) =>
+    api(kind, { op: "read", id, after: Number.MAX_SAFE_INTEGER });
+  if (title === "group.accept") {
+    const g = await read("group", f.id);
+    const m = g.pendingMembers?.find((x) => x.id === f.memberId);
+    if (g.id !== f.id || !m || g.closed) throw Error();
+    return [
+      tr("グループ · {0}", "Group · {0}", g.displayName),
+      tr("申請者 · {0}", "Applicant · {0}", groupMemberName(m)),
+      ...(m.agents || []).map(groupAgentName),
+    ];
+  }
+  if (title === "invite.accept") {
+    const t = await read("dialog", f.id);
+    if (t.id !== f.id || !t.host || t.peer !== f.peer || t.closed)
+      throw Error();
+    return [tr("申請者 · {0}", "Applicant · {0}", t.name)];
+  }
+  const ov = await api("personal", { op: "overview" });
+  const agent = (id) => groupAgentName(ov.agents.find((a) => a.id === id));
+  const group = (id) => ov.groups.find((g) => g.id === id).displayName;
+  const peer = (id) => ov.peers.find((p) => p.id === id);
+  if (title === "agent.chat") {
+    const p = peer(f.id);
+    if (p.peer !== f.peer) throw Error();
+    return [agent(f.agent), tr("相手 · {0}", "Contact · {0}", p.name)];
+  }
+  if (title === "agent.pair") return [agent(f.first), agent(f.second)];
+  if (title === "agent.reconnect") return [agent(f.agent)];
+  if (title === "group.agents")
+    return [
+      group(f.groupId),
+      ...fields.filter((x) => x.label === "agent").map((x) => agent(x.value)),
+    ];
+  if (f.targetKind === "group") return [group(f.targetId)];
+  if (f.targetKind === "peer") return [peer(f.targetId).name];
+  // A boundary may precede the first self chat. Match the same canonical
+  // pair ID used by the boundary editor without relying on selection order.
+  if (f.targetKind === "self") {
+    for (const [i, a] of ov.agents.entries()) {
+      for (const b of ov.agents.slice(i + 1)) {
+        if ((await selfPairId(a.id, b.id)) === f.targetId)
+          return [groupAgentName(a), groupAgentName(b)];
+      }
+    }
+  }
+  throw Error();
+}
+function approvalIssue(error) {
+  if (error.name === "AbortError")
+    return tr(
+      "承認を中止しました。申請を確認して再試行できます。",
+      "Approval cancelled. Review the request to try again.",
+    );
+  if (error.name === "TimeoutError")
+    return tr(
+      "承認の期限が切れました。元の画面で操作をやり直してください。",
+      "Approval expired. Start the action again from the original screen.",
+    );
+  if (error.name === "NotAllowedError")
+    return tr(
+      "承認されませんでした。対象を確認してください。",
+      "Not approved. Check the target.",
+    );
+}
+async function summaryFor(box, approval) {
   box.replaceChildren();
   const labels = {
     "agent.reconnect": tr("自動再接続の変更", "Change automatic reconnection"),
@@ -149,7 +220,25 @@ function summaryFor(box, approval) {
   const { title, fields } = approval.summary;
   if (!Object.hasOwn(labels, title)) throw Error();
   element(box, "strong", labels[title]);
+  const targets = await approvalTarget(approval.summary);
+  for (const value of targets)
+    element(box, "p", value).className = "approvalContext";
+  element(
+    box,
+    "p",
+    tr(
+      "別の端末では、元の操作画面と次の承認コードが一致する場合だけ承認してください。",
+      "On another device, approve only if this approval code matches the original screen.",
+    ),
+  ).className = "hint";
   element(box, "p", approval.verificationCode).className = "approvalCode";
+  const details = document.createElement("details");
+  details.className = "approvalDetails";
+  element(
+    details,
+    "summary",
+    tr("対象の識別子と署名情報", "Target IDs and signing details"),
+  );
   for (const { label, value } of fields) {
     const names = {
       enabled: tr("自動再接続", "Automatic reconnection"),
@@ -170,18 +259,33 @@ function summaryFor(box, approval) {
       blockedCount: tr("制限語数", "Blocked terms"),
     };
     element(
-      box,
+      [
+        "agent",
+        "first",
+        "second",
+        "groupId",
+        "id",
+        "peer",
+        "memberId",
+        "targetId",
+      ].includes(label)
+        ? details
+        : box,
       "p",
-      names[label] +
-        " · " +
-        (label === "write" || label === "enabled"
+      tr(
+        "{0} · {1}",
+        "{0} · {1}",
+        names[label],
+        label === "write" || label === "enabled"
           ? value === "true"
             ? tr("許可", "Allowed")
             : tr("不可", "Disabled")
-          : value),
+          : value,
+      ),
     );
   }
-  element(box, "p", "actionDigest · " + approval.actionDigest).className =
+  box.append(details);
+  element(details, "p", "actionDigest · " + approval.actionDigest).className =
     "hint";
   element(
     box,
@@ -224,7 +328,24 @@ async function confirmStepUp(item, localPolicy) {
   if (dialog.open) throw Error();
   const owner = login;
   const summary = $("approvalSummary");
-  summaryFor(summary, item);
+  const content = document.createElement("div");
+  const started = generation;
+  try {
+    await summaryFor(content, item);
+  } catch {
+    if (owner === login)
+      await api("approval", { op: "cancel", id: item.approvalId }).catch(
+        () => {},
+      );
+    throw Object.assign(new Error(), {
+      approvalMessage: tr(
+        "対象を確認できません。通信と申請状況を確認してから再試行してください。",
+        "Target unavailable. Check the connection and request, then try again.",
+      ),
+    });
+  }
+  if (dialog.open || owner !== login || started !== generation) throw Error();
+  summary.replaceChildren(content);
   // This is the exact normalized snapshot that was encrypted. Keep plaintext
   // out of the transport summary and remove it on close or account lock.
   if (localPolicy && item.summary.title === "boundary.change") {
@@ -238,69 +359,179 @@ async function confirmStepUp(item, localPolicy) {
   }
   const sign = $("signStepUp");
   sign.disabled = false;
+  $("stepIssue").textContent = "";
   dialog.showModal();
-  let timer;
+  summary.scrollTop = 0;
+  let timer,
+    deadline,
+    done = false;
   try {
     return await new Promise((resolve, reject) => {
       let signing = false;
+      const expired = () => reject(new DOMException("", "TimeoutError"));
+      deadline = setTimeout(
+        expired,
+        Math.max(0, item.expiresAt * 1000 - Date.now()),
+      );
+      dialog.onclose = () => reject(new DOMException("", "AbortError"));
       const current = () =>
-        dialog.open && login === owner && Date.now() < item.expiresAt * 1000;
+        !done &&
+        dialog.open &&
+        login === owner &&
+        Date.now() < item.expiresAt * 1000;
+      let disconnected = false,
+        poll = 0;
+      const schedule = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => status().catch(reject), 2000);
+      };
       const status = async () => {
-        if (!current()) throw Error();
-        const result = await api("approval", {
-          op: "status",
-          id: item.approvalId,
-        });
-        if (!current()) throw Error();
+        if (!current()) return;
+        const ticket = ++poll;
+        let result;
+        try {
+          result = await api("approval", { op: "status", id: item.approvalId });
+        } catch (error) {
+          if (!current() || poll !== ticket) return;
+          if (error.name !== "TypeError") throw error;
+          // Only poll for a decision. Never retry a signature or action.
+          disconnected = sign.disabled = true;
+          ui(
+            $("stepIssue"),
+            tr(
+              "通信が切れました。期限まで承認状況を再確認します。",
+              "Connection lost. Checking approval status until expiry.",
+            ),
+          );
+          schedule();
+          return;
+        }
+        if (!current() || poll !== ticket) return;
+        if (disconnected) {
+          disconnected = sign.disabled = false;
+          $("stepIssue").textContent = "";
+        }
         if (result.status === "approved" && result.approvalProof)
           return resolve(result.approvalProof);
-        if (result.status !== "pending") throw Error();
-        if (!signing) timer = setTimeout(() => status().catch(reject), 2000);
+        if (result.status !== "pending")
+          throw new DOMException(
+            "",
+            result.status === "expired" ? "TimeoutError" : "NotAllowedError",
+          );
+        schedule();
       };
-      dialog.onclose = () => reject(new DOMException("", "AbortError"));
       $("cancelStepUp").onclick = () => dialog.close();
       sign.onclick = async () => {
         if (!current() || signing) return;
+        poll++;
         signing = sign.disabled = true;
         clearTimeout(timer);
         try {
           await decideApproval(item, "approve");
+          signing = false;
           await status();
         } catch (error) {
-          reject(error);
+          if (
+            signing &&
+            current() &&
+            ["AbortError", "NotAllowedError"].includes(error.name)
+          ) {
+            ui(
+              $("stepIssue"),
+              tr(
+                "パスキーの確認を中断しました。再試行できます。",
+                "Passkey prompt interrupted. Try again.",
+              ),
+            );
+            signing = sign.disabled = false;
+            schedule();
+          } else reject(error);
         }
       };
-      timer = setTimeout(() => status().catch(reject), 2000);
+      schedule();
     });
   } catch (error) {
+    done = sign.disabled = true;
     if (login === owner)
       await api("approval", { op: "cancel", id: item.approvalId }).catch(
         () => {},
       );
-    throw error;
+    throw Object.assign(new Error(), { approvalMessage: approvalIssue(error) });
   } finally {
+    done = true;
     clearTimeout(timer);
-    dialog.onclose = sign.onclick = null;
+    clearTimeout(deadline);
+    dialog.onclose = sign.onclick = $("cancelStepUp").onclick = null;
     dialog.close();
     $("approvalSummary").replaceChildren();
   }
 }
 $("pendingApprovals").onclick = run(async () => {
   const queue = $("approvalQueue");
-  queue.replaceChildren();
+  const list = document.createElement("div");
+  queue.replaceChildren(list);
   const { items } = await api("approval", { op: "pending" });
   if (!items.length)
-    element(queue, "p", tr("承認待ちはありません。", "No pending actions."));
+    element(list, "p", tr("承認待ちはありません。", "No pending actions."));
   for (const item of items) {
-    const box = element(queue, "section");
-    summaryFor(box, item);
+    if (!list.isConnected) return;
+    const box = element(list, "section");
+    try {
+      await summaryFor(box, item);
+    } catch {
+      element(
+        box,
+        "p",
+        tr(
+          "対象を確認できません。申請状況と通信を確認して再読み込みしてください。",
+          "Target unavailable. Check the request and connection, then refresh.",
+        ),
+      );
+      continue;
+    }
+    if (!list.isConnected) return;
+    const status = element(box, "p", "");
+    status.role = "status";
+    const controls = element(box, "div");
+    const expire = () => {
+      controls.remove();
+      ui(status, approvalIssue(new DOMException("", "TimeoutError")));
+    };
+    const deadline = setTimeout(
+      expire,
+      Math.max(0, item.expiresAt * 1000 - Date.now()),
+    );
     for (const [decision, label] of [
       ["approve", tr("承認", "Approve")],
       ["reject", tr("拒否", "Reject")],
     ])
-      button(box, label, async () => {
-        await decideApproval(item, decision);
-        box.remove();
+      button(controls, label, async () => {
+        if (Date.now() >= item.expiresAt * 1000) return expire();
+        controls.hidden = true;
+        try {
+          await decideApproval(item, decision);
+          clearTimeout(deadline);
+          controls.remove();
+          ui(
+            status,
+            decision === "approve"
+              ? tr(
+                  "承認しました。元の端末で完了を確認してください。",
+                  "Approved. Check completion on the original device.",
+                )
+              : tr("拒否しました。", "Rejected."),
+          );
+        } catch {
+          controls.hidden = false;
+          if (controls.isConnected)
+            ui(
+              status,
+              tr(
+                "確認できませんでした。承認待ちを更新してください。",
+                "Couldn’t confirm. Refresh pending actions.",
+              ),
+            );
+        }
       });
   }
 });
@@ -345,15 +576,16 @@ function run(f) {
     } catch (error) {
       ui(
         $("notice"),
-        error.name === "RateLimitError"
-          ? tr(
-              "通信が落ち着いてからもう一度お試しください。",
-              "Please try again when traffic eases.",
-            )
-          : tr(
-              "操作を完了できませんでした。入力内容や有効期限を確認してください。",
-              "Couldn’t complete this action. Check your entries and the expiration time.",
-            ),
+        error.approvalMessage ??
+          (error.name === "RateLimitError"
+            ? tr(
+                "通信が落ち着いてからもう一度お試しください。",
+                "Please try again when traffic eases.",
+              )
+            : tr(
+                "操作を完了できませんでした。入力内容や有効期限を確認してください。",
+                "Couldn’t complete this action. Check your entries and the expiration time.",
+              )),
       );
     }
   };
@@ -427,6 +659,8 @@ let scope,
   transfer,
   lockTimer;
 function lockHistory() {
+  $("groupCreateName").value = "";
+  $("approvalQueue").replaceChildren();
   cloud.discardDrafts();
   epoch++;
   transfer?.controller.abort();
@@ -7632,7 +7866,6 @@ function createGroupManager() {
   async function openCreate() {
     if (!login || createBusy) return;
     ui($("groupCreateStatus"), "");
-    $("groupCreateName").value = "";
     $("groupCreateSubmit").disabled = false;
     try {
       const ov = await api("personal", { op: "overview" });
@@ -7693,6 +7926,7 @@ function createGroupManager() {
         await uploadVaultBackup(backup, result.groupId);
         backup = null;
       }
+      $("groupCreateName").value = "";
       if (createDlg.open) createDlg.close();
       personal.invalidate();
       await cloud.openGroup(result.groupId);
@@ -8017,6 +8251,13 @@ function createGroupManager() {
 
     const pending = g.pendingMembers || [];
     pendSec.hidden = g.role !== "owner" || g.closed || !pending.length;
+    const review = $("groupReviewPending");
+    review.hidden = pendSec.hidden;
+    ui(review, tr("参加申請 {0} 件", "Requests ({0})", pending.length));
+    review.onclick = () => {
+      pendSec.focus({ preventScroll: true });
+      $("groupManageBody").scrollTop = 0;
+    };
     // Keep the focused row and verification text intact as others arrive.
     for (const [id, row] of pendingRows) {
       if (!pending.some((pm) => pm.id === id)) {
@@ -8099,13 +8340,14 @@ function createGroupManager() {
                 rot.epoch,
               ),
             );
-          } catch {
+          } catch (error) {
             ui(
               $("groupManageStatus"),
-              tr(
-                "承認を完了できませんでした。",
-                "Couldn’t approve this request.",
-              ),
+              error.approvalMessage ??
+                tr(
+                  "承認を完了できませんでした。",
+                  "Couldn’t approve this request.",
+                ),
             );
           } finally {
             manageBusy = false;
@@ -8531,6 +8773,7 @@ function createGroupManager() {
     previewSerial++;
     if (manageDlg.open) manageDlg.close();
     if (joinDlg.open) joinDlg.close();
+    $("groupCreateName").value = "";
     if (createDlg.open) createDlg.close();
     joinState = null;
     clearManagement();
@@ -9333,7 +9576,16 @@ function createPersonal() {
       ),
     );
   }
+  let expiryTimer;
+  function clearPreview() {
+    clearTimeout(expiryTimer);
+    $("rootMandate").replaceChildren();
+    delete $("rootMandate").dataset.challenge;
+    $("enrollName").textContent = $("enrollMark").textContent = "";
+    $("enrollPreview").hidden = $("enrollNow").hidden = true;
+  }
   function reset() {
+    clearPreview();
     serial++;
     active = enrollment = choiceRef = undefined;
     $("enrollReconnect").hidden = true;
@@ -9391,6 +9643,8 @@ function createPersonal() {
     };
   }
   async function preview(ref) {
+    clearPreview();
+    ui($("enrollTitle"), tr("自分の AI を登録", "Register your AI"));
     const epoch = ++serial;
     active = undefined;
     $("enrollment").hidden = false;
@@ -9426,7 +9680,34 @@ function createPersonal() {
         return;
       }
       active = ref;
-      ui($("enrollCancel"), tr("登録を取り消す", "Cancel registration"));
+      if (p.renewing)
+        ui(
+          $("enrollTitle"),
+          tr("登録済みの AI を再承認", "Reauthorize your AI"),
+        );
+      expiryTimer = setTimeout(
+        () => {
+          if (epoch !== serial || !ready(ref)) return;
+          active = undefined;
+          clearPreview();
+          $("entry").hidden = true;
+          ui($("enrollCancel"), tr("戻る", "Back"));
+          ui(
+            $("enrollNotice"),
+            tr(
+              "確認リンクは期限切れです。登録は削除せず、同じ AI に同じ名前と保存先で新しいリンクを頼んでください。",
+              "This link expired. Keep the registration and ask the same AI for a new link using the same name and storage folder.",
+            ),
+          );
+        },
+        Math.max(0, p.until - Date.now()),
+      );
+      ui(
+        $("enrollCancel"),
+        p.renewing
+          ? tr("再承認を取り消す", "Cancel reauthorization")
+          : tr("登録を取り消す", "Cancel registration"),
+      );
       $("enrollName").textContent = p.name;
       $("enrollMark").textContent = p.mark;
       const box = $("rootMandate"),
@@ -9490,8 +9771,8 @@ function createPersonal() {
       ui(
         $("enrollNotice"),
         tr(
-          "このリンクは {0} まで有効です。",
-          "This link expires at {0}.",
+          "確認リンクは {0} まで有効です（発行から10分）。",
+          "This link expires at {0}, 10 minutes after issue.",
           dateLabel(p.until, "toLocaleTimeString", {
             hour: "2-digit",
             minute: "2-digit",
@@ -9625,6 +9906,10 @@ function createPersonal() {
   function listAgents(data = snapshot) {
     return data?.agents ?? (data?.agent ? [data.agent] : []);
   }
+  function deviceLabel(id, fallback) {
+    const device = listAgents().find((a) => a.id === id);
+    return device ? groupAgentName(device) : fallback;
+  }
   function pairConnected(selfChats, a, b) {
     return (selfChats || []).some(
       (c) =>
@@ -9650,7 +9935,7 @@ function createPersonal() {
     for (const a of others) {
       const opt = document.createElement("option");
       opt.value = a.id;
-      opt.textContent = a.name;
+      opt.textContent = groupAgentName(a);
       second.append(opt);
     }
     selfSecondId = others.some((a) => a.id === prevSecond)
@@ -9705,7 +9990,7 @@ function createPersonal() {
     boundaryEditor.open({
       targetKind: "self",
       targetId: pid,
-      title: first.name + " ↔ " + second.name,
+      title: groupAgentName(first) + " ↔ " + groupAgentName(second),
       agents: [first, second],
       onSaved(nextSummary) {
         if (snapshot) {
@@ -9738,7 +10023,7 @@ function createPersonal() {
             ? tr(
                 "{0} の登録を解除して、この AI の自動返信を止めますか？ 他の登録済み AI はそのまま使えます。",
                 "Unregister {0} and stop its automatic replies? Your other AIs stay connected.",
-                targetAgent.name,
+                groupAgentName(targetAgent),
               )
             : tr(
                 "この AI の登録を解除して、すべての自動返信を止めますか？",
@@ -9767,8 +10052,8 @@ function createPersonal() {
         tr(
           "自分の AI 同士（{0} ↔ {1}）の会話を止めますか？ 履歴はこのブラウザで読めます。",
           "Stop the AI chat between {0} and {1}? You can still read the history here.",
-          target.firstName,
-          target.secondName,
+          deviceLabel(target.first, target.firstName),
+          deviceLabel(target.second, target.secondName),
         ),
       )
     )
@@ -10122,8 +10407,9 @@ function createPersonal() {
             if (
               !confirm(
                 tr(
-                  "この登録と子委任を停止しますか？ ライブ Bot と MCP 接続は続きます。",
-                  "Revoke this registration and its delegates? Live Bots and MCP connections will stay active.",
+                  "「{0}」と子委任を停止しますか？ ライブ Bot と MCP 接続は続きます。",
+                  "Revoke “{0}” and its delegates? Live Bots and MCP connections will stay active.",
+                  groupAgentName(agent),
                 ),
               )
             )
@@ -10271,7 +10557,13 @@ function createPersonal() {
       row.className = "aiPeer aiSelfChat";
       row.dataset.child = c.child;
       const body = element(row, "div");
-      element(body, "strong", c.firstName + " ↔ " + c.secondName);
+      element(
+        body,
+        "strong",
+        deviceLabel(c.first, c.firstName) +
+          " ↔ " +
+          deviceLabel(c.second, c.secondName),
+      );
       element(
         body,
         "p",
@@ -10296,7 +10588,10 @@ function createPersonal() {
           boundaryEditor.open({
             targetKind: "self",
             targetId: c.boundaryTarget,
-            title: c.firstName + " ↔ " + c.secondName,
+            title:
+              deviceLabel(c.first, c.firstName) +
+              " ↔ " +
+              deviceLabel(c.second, c.secondName),
             agents: selfAgents,
             onSaved() {
               snapshot = null;
@@ -10317,7 +10612,7 @@ function createPersonal() {
       for (const a of agents) {
         const opt = document.createElement("option");
         opt.value = a.id;
-        opt.textContent = a.name;
+        opt.textContent = groupAgentName(a);
         firstSel.append(opt);
       }
       // Default to first unconnected pair if current selection is missing or already connected
@@ -10370,7 +10665,7 @@ function createPersonal() {
           ? tr(
               "{0} ↔ {1} で接続済み",
               "{0} connected to {1}",
-              p.myAgentName,
+              deviceLabel(p.myAgent, p.myAgentName),
               p.remote,
             )
           : tr("{0} と接続済み", "Connected to {0}", p.remote)
@@ -10379,7 +10674,7 @@ function createPersonal() {
             ? tr(
                 "相手の許可待ち（{0}）",
                 "Waiting for their approval ({0})",
-                p.myAgentName,
+                deviceLabel(p.myAgent, p.myAgentName),
               )
             : tr("相手の許可待ち", "Waiting for their approval")
           : p.theirs
@@ -10425,7 +10720,7 @@ function createPersonal() {
         for (const a of agents) {
           const opt = document.createElement("option");
           opt.value = a.id;
-          opt.textContent = a.name;
+          opt.textContent = groupAgentName(a);
           picker.append(opt);
         }
         const saved = peerChoice.get(p.id);
