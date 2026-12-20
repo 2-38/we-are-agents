@@ -730,6 +730,41 @@ async function api(action, b, req, res, ip, bytes) {
     const pendingApproval = await stepUp.guard(s, action, b, req, res, bytes);
     if (pendingApproval) return pendingApproval;
   }
+  // A browser may wait on its normal read instead of making a second
+  // round trip after every wake. /changes itself still carries no chat data.
+  if (
+    (action === "dialog" || action === "group") &&
+    b.op === "read" &&
+    b.follow
+  ) {
+    check(
+      s &&
+        s.id === b.login &&
+        b.device === undefined &&
+        Number.isSafeInteger(b.after) &&
+        b.after >= 0,
+    );
+    const activity = await dispatch("changes", b, s, ip, res);
+    if (!activity.current || activity.revision === b.revision)
+      return { activity };
+    // The session was checked again when the wait ended. Apply the normal
+    // membership and visibility checks now, not when the wait began.
+    writable();
+    const read = { op: "read", id: b.id, after: b.after, login: s.id };
+    const page =
+      action === "group"
+        ? agents.groupHandle(s, read, ip)
+        : await dispatch("dialog", read, s, ip, res);
+    const { messages, more, changed, seen, ...details } = page;
+    // A session-scoped validator covers every other field, including keys,
+    // membership and permissions. It never grants access to a page.
+    const tag = hash(JSON.stringify([s.id, details]));
+    return {
+      activity,
+      tag,
+      page: tag === b.tag ? { messages, more, changed, seen } : page,
+    };
+  }
   if (action === "companion") {
     check(!s && b.login === undefined);
     const verified = await grants.authenticate(req, b, bytes);

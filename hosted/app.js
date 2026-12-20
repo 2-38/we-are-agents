@@ -94,7 +94,7 @@ async function api(action, body = {}, resume, localPolicy, signal) {
               action === "finish" ||
               action === "create" ||
               action === "join" ||
-              action === "dialog"
+              (action === "dialog" && !signal)
             ? AbortSignal.timeout(16000)
             : action === "remote"
               ? AbortSignal.timeout(8000)
@@ -5871,6 +5871,7 @@ function createChatView() {
     }
   });
   function leaveView() {
+    flushReceipt(view);
     view?.direct?.close();
     if (view?.draft && !view.draft.text && !view.draft.pending)
       drafts.delete(draftKey(view.id, view.isGroup));
@@ -5964,6 +5965,7 @@ function createChatView() {
       void refreshIndex();
   }
   function conceal() {
+    flushReceipt(view);
     stopChanges();
     syncChatLayout(false);
     $("cloudChat").hidden = $("cloudInvite").hidden = true;
@@ -6841,8 +6843,13 @@ function createChatView() {
       confirmSend(d, attempt);
       if (inView(v) && result.seq > (v.after ?? 0)) {
         v.sent = result.seq;
-        if (v.isGroup) await refreshGroup(v);
-        else await refreshThread(v);
+        if (v.following) {
+          // The pending read normally includes our own send. Recover from
+          // a dropped wake without resubmitting the message.
+          setTimeout(() => {
+            if (inView(v) && result.seq > v.after) refreshCurrent();
+          }, 1100);
+        } else refreshCurrent();
       }
     } catch (error) {
       // The read loop may already have authenticated this message.
@@ -7439,14 +7446,14 @@ function createChatView() {
     }
     readSucceeded(v);
   }
-  async function refreshThread(v, older = false) {
+  async function refreshThread(v, older = false, update) {
     if (!inView(v) || v.busy || v.preparing || !canPaint()) return;
     v.busy = true;
     const serial = (v.serial = (v.serial || 0) + 1);
     const active = () => inView(v) && v.serial === serial && canPaint();
     try {
       const page = chatPage(v, older);
-      const t = await request("read", { id: v.id, ...page });
+      const t = update ?? (await request("read", { id: v.id, ...page }));
       if (!active()) return;
       const prev = v.t || v.expected;
       if (
@@ -7812,7 +7819,7 @@ function createChatView() {
             ),
       );
   }
-  async function refreshGroup(v, older = false) {
+  async function refreshGroup(v, older = false, update) {
     if (!inView(v) || v.busy || !canPaint()) return;
     v.busy = true;
     const serial = (v.serial = (v.serial || 0) + 1);
@@ -7820,7 +7827,8 @@ function createChatView() {
     try {
       const page = chatPage(v, older);
       const updateReview = groupManager.observe(v.id);
-      const g = await api("group", { op: "read", id: v.id, ...page });
+      const g =
+        update ?? (await api("group", { op: "read", id: v.id, ...page }));
       if (!active()) return;
       updateReview?.(g);
       v.t = g;
@@ -7989,19 +7997,42 @@ function createChatView() {
         jump,
         unread ? tr("新着へ ↓", "New messages ↓") : tr("最新へ ↓", "Latest ↓"),
       );
-    if (!unread || !latest || v.marking || v.rows.some((m) => m.unverified))
-      return;
-    const seq = v.ackDue;
+    if (!unread || !latest || v.rows.some((m) => m.unverified)) return;
+    // Only queue a cursor actually displayed at the bottom. Send the first
+    // receipt immediately and the latest eligible one at least every 3s.
+    v.pendingReceipt = v.ackDue;
+    scheduleReceipt(v);
+  }
+  function scheduleReceipt(v) {
+    if (v.marking) return;
+    const remaining = (v.lastReceipt ?? -Infinity) + 3000 - performance.now();
+    if (remaining > 0)
+      v.receiptTimer ??= setTimeout(() => flushReceipt(v), remaining);
+    else flushReceipt(v);
+  }
+  function flushReceipt(v) {
+    if (!v?.pendingReceipt || v.marking || v.login !== login) return;
+    clearTimeout(v.receiptTimer);
+    v.receiptTimer = undefined;
+    const seq = v.pendingReceipt;
+    v.pendingReceipt = 0;
+    if (seq <= Math.max(v.t?.seen ?? 0, v.marked ?? 0)) return;
+    v.lastReceipt = performance.now();
     v.marking = true;
     void api(v.isGroup ? "group" : "dialog", { op: "mark", id: v.id, seq })
       .then(() => {
         v.marked = seq;
-        if (inView(v) && !$("newChat").hidden) changedList();
+        if (login !== v.login || !canPaint()) return;
+        if (!view?.id) void refreshIndex();
+        else if (!$("newChat").hidden) changedList();
       })
       .catch(() => {})
       .finally(() => {
         v.marking = false;
-        if (v.ackDue > seq) updateReceipt(v);
+        if (v.pendingReceipt > seq && v.login === login) {
+          if (inView(v) && canPaint()) scheduleReceipt(v);
+          else flushReceipt(v);
+        }
       });
   }
   $("chatLog").onscroll = () => updateReceipt(view);
@@ -8035,14 +8066,14 @@ function createChatView() {
     }
   }
   $("chatOlder").onclick = () => loadOlder(view);
-  function refreshCurrent() {
+  function refreshCurrent(update) {
     const v = view;
     if (!v?.id || !canPaint()) return;
     lastSync = performance.now();
     // A wake during decryption or a history fetch must survive that read.
     if (v.busy) v.due = true;
-    else if (v.isGroup) void refreshGroup(v);
-    else void refreshThread(v);
+    else if (v.isGroup) return refreshGroup(v, false, update);
+    else return refreshThread(v, false, update);
   }
   let subscription,
     listTimer,
@@ -8065,7 +8096,25 @@ function createChatView() {
     lastList = performance.now();
     void refreshIndex();
   }
+  let recoveryTimer,
+    retries = 0;
+  function recoverNetwork() {
+    // A failed long poll may be the only signal during a network handoff.
+    // Probe just the wait channel; the normal interval remains the fallback.
+    if (retries >= 5) return;
+    recoveryTimer ??= setTimeout(
+      () => {
+        recoveryTimer = undefined;
+        retryAt = 0;
+        syncChanges();
+      },
+      Math.min(1200, 350 * 2 ** retries++),
+    );
+  }
   function stopChanges() {
+    retries = 0;
+    clearTimeout(recoveryTimer);
+    recoveryTimer = undefined;
     clearTimeout(listTimer);
     listTimer = undefined;
     lastList = -Infinity;
@@ -8087,42 +8136,91 @@ function createChatView() {
   async function followChanges(controller) {
     let revision, receipt;
     while (!controller.signal.aborted) {
-      const id = view?.id;
+      let reading;
+      const v = view,
+        id = v?.id,
+        serial = v?.serial;
+      const follow =
+        revision &&
+        id &&
+        v.link &&
+        !v.busy &&
+        !v.preparing &&
+        !v.t?.closed &&
+        v.after !== undefined;
       const track = $("newChat").hidden ? undefined : receipt;
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
-        const hint = await api(
-          "changes",
-          { revision, id, receipt: track },
+        const body = { revision, id, receipt: track };
+        if (follow) {
+          v.following = controller;
+          Object.assign(body, {
+            op: "read",
+            follow: true,
+            after: v.after,
+            tag: v.detailsTag,
+          });
+        }
+        const result = await api(
+          follow ? (v.isGroup ? "group" : "dialog") : "changes",
+          body,
           undefined,
           undefined,
           controller.signal,
         );
         if (controller !== subscription) return;
         if (!canPaint()) return stopChanges();
-        if (!hint.revision) throw Error();
-        const switched = id !== view?.id;
+        const hint = follow ? result.activity : result;
+        if (!hint?.revision) throw Error();
+        if (revision) retries = 0;
+        const switched = v !== view;
         const incoming = revision !== hint.revision;
         const marked = track && track !== hint.receipt && !$("newChat").hidden;
         receipt = hint.receipt;
         revision = hint.revision;
-        if (incoming && view?.id && (switched || hint.current))
-          refreshCurrent();
-        if (marked || (incoming && (!view?.id || switched || hint.list)))
+        if (incoming && view?.id && (switched || hint.current)) {
+          let update;
+          if (!switched && result.page && serial === v.serial) {
+            update =
+              result.tag && result.tag === body.tag
+                ? { ...v.details, ...result.page }
+                : result.page;
+            const { messages, ...details } = update;
+            v.details = details;
+            v.detailsTag = result.tag;
+          }
+          reading = refreshCurrent(update);
+        }
+        // Other tabs can clear our badge promptly. A local receipt also
+        // schedules a refresh, so coalesce its echo during active reading.
+        if (
+          marked &&
+          !incoming &&
+          !v?.marking &&
+          performance.now() - (v?.lastReceipt ?? -Infinity) >= 3000
+        )
+          void refreshIndex();
+        else if (marked || (incoming && (!view?.id || switched || hint.list)))
           changedList();
-      } catch {
+      } catch (error) {
         if (controller === subscription) {
           subscription = undefined;
           retryAt = Date.now() + 6000;
+          if (error.name === "TypeError") recoverNetwork();
         }
         return;
       } finally {
+        if (v?.following === controller) v.following = undefined;
         clearTimeout(timeout);
       }
-      // Bound catch-up work on bursts. The revision covers this gap.
-      await new Promise((resolve) =>
-        setTimeout(resolve, !view?.id && !$("newChat").hidden ? 900 : 350),
-      );
+      // Do not start another notification-only wait while a slow read
+      // triggered by the previous one is still fetching the same page.
+      await Promise.all([
+        reading,
+        new Promise((resolve) =>
+          setTimeout(resolve, !view?.id && !$("newChat").hidden ? 900 : 350),
+        ),
+      ]);
     }
   }
   addEventListener("offline", stopChanges);

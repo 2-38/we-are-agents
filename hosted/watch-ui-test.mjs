@@ -1326,3 +1326,93 @@ chatTest(
     ]);
   },
 );
+
+chatTest(
+  "a following group read reuses only unchanged metadata and refreshes invitations",
+  async ({ page, back, open }) => {
+    await back();
+    const observer = await page.evaluateHandle(async () => {
+      const post = async (action, body) =>
+        (
+          await fetch("/api/" + action, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          })
+        ).json();
+      const { login } = await post("me", {});
+      const id = document.querySelector("#cloudIndex .groupRow").dataset
+        .groupId;
+      let tag;
+      return async () => {
+        // Omit the revision to request an immediate catch-up.
+        const next = await post("group", {
+          login,
+          id,
+          op: "read",
+          follow: true,
+          after: 0,
+          tag,
+        });
+        const same = !!tag && tag === next.tag;
+        tag = next.tag;
+        return [
+          !!next.activity?.revision,
+          same,
+          !!next.page?.keys,
+          !!next.page?.messages,
+          next.page?.invites?.length || 0,
+        ];
+      };
+    });
+    const read = () => observer.evaluate((run) => run());
+    assert.deepEqual(await read(), [true, false, true, true, 0]);
+    assert.deepEqual(await read(), [true, true, false, true, 0]);
+    await open(true);
+    await page.click("#chatMenuToggle");
+    await page.click("#groupManageBtn");
+    await page.click("#groupCreateInviteBtn");
+    await page.waitForSelector("#groupInviteLink");
+    assert.deepEqual(await read(), [true, false, true, true, 1]);
+  },
+);
+
+chatTest(
+  "a burst finishes with the final displayed receipt when leaving during a slow mark",
+  async ({ page, back, open, first, second }) => {
+    await back();
+    await open(false);
+    const marking = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    const sent = [];
+    await page.route("**/api/dialog", async (route) => {
+      const data = route.request().postDataJSON();
+      if (data.op === "mark") {
+        sent.push(data.seq);
+        if (sent.length === 1) {
+          marking.resolve();
+          await release.promise;
+        }
+      }
+      await route.continue();
+    });
+    try {
+      await runOneAgentTurn(first, "first visible");
+      await marking.promise;
+      await runOneAgentTurn(second, "final visible");
+      await page.getByText("final visible", { exact: true }).waitFor();
+      await back();
+      await page.waitForSelector(
+        "#cloudIndex button:not(.groupRow) .attention",
+      );
+    } finally {
+      release.resolve();
+    }
+    await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention", {
+      state: "hidden",
+      timeout: 5500,
+    });
+    assert.equal(sent.length, 2);
+    assert.ok(sent[1] > sent[0]);
+  },
+);
