@@ -661,7 +661,16 @@ impl<R: CommandRunner> UpdateManager<R> {
     }
 
     fn compatible(first: &ReleaseManifest, second: &ReleaseManifest) -> bool {
-        first.compatibility.state_format == second.compatibility.state_format
+        // Pre-release builds also used 0.4.0 for the new transport. Do not
+        // infer interoperability from the state format alone at this boundary.
+        let (Ok(a), Ok(b)) = (
+            parse_version_tuple(&first.version),
+            parse_version_tuple(&second.version),
+        ) else {
+            return false;
+        };
+        (a < (0, 5, 0)) == (b < (0, 5, 0))
+            && first.compatibility.state_format == second.compatibility.state_format
     }
 
     fn fetch_latest_version(&self) -> Result<String, UpdateError> {

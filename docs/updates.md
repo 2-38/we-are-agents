@@ -1,6 +1,14 @@
 # 安定版の配布と更新
 
-[変更履歴](../CHANGELOG.md)の候補は、[GitHub Releases](https://github.com/kandotrun/we-are-agents/releases) で Immutable release として公開されるまで未配布です。初回候補は `v0.4.0`。公開日は未定です。
+[変更履歴](../CHANGELOG.md)の候補は、[GitHub Releases](https://github.com/kandotrun/we-are-agents/releases) で Immutable release として公開されるまで未配布です。初回候補は `v0.5.0`。公開日は未定です。
+
+## v0.4.0 以前からの移行
+
+[PR #13](https://github.com/kandotrun/we-are-agents/pull/13) で案内した旧方式と v0.5.0 の Rust チームは相互接続できません。開発版には新方式で同じ v0.4.0 表示のものもあるため、旧番号の試験配布物は使用しません。Hosted、Watch、Mode B、パスキーはこの移行の対象外です。
+
+1. 未送信・確認待ちを相手と照合し、旧デーモンを停止します。旧 DB、WAL、鍵、台帳、キュー、設定と旧バイナリを一緒に保管します。削除や上書きはしません。旧キューは自動移送されません。
+2. チーム全員が別の新規 WAA_HOME と新規の network_state を使います。旧環境で apply を実行せず、検証済みの v0.5.0 を新規導入してください。[移行手順](network.md) に従い全端末を再招待し、宛先と許可を再確認します。
+3. Rust の配布情報は schema 2、state_format 2 です。更新確認での自動適用は無効です。状態形式が一致しても 0.5.0 をまたぐ更新とロールバックは拒否します。復帰時は新環境を止め、保管した旧バイナリ・旧設定・旧状態を組にして使用してください。
 
 ## 配布経路
 
@@ -28,7 +36,7 @@
 ```sh
 set -eu
 export GH_REPO=kandotrun/we-are-agents
-TAG=v0.4.0
+TAG=v0.5.0
 gh release verify "$TAG"
 gh release download "$TAG"
 for file in *; do gh release verify-asset "$TAG" "$file"; done
@@ -39,7 +47,7 @@ sha256sum --check SHA256SUMS
 
 ## 版の適用と復帰
 
-信頼済みソースから `cargo build --locked --release --bin waa` で構築した waa または検証済みの対象バイナリを使います。初回は `waa update install --version 0.4.0`、以後は `waa update status` と `waa update check` で確認し、所有者が `waa update apply --version X.Y.Z` を実行します。版の引数には v を付けません。
+信頼済みソースから `cargo build --locked --release --bin waa` で構築した waa または検証済みの対象バイナリを使います。初回は新規の保存先で `WAA_HOME=/absolute/new/waa-home waa update install --version 0.5.0`（以後も同じ WAA_HOME を指定）、以後は `waa update status` と `waa update check` で確認し、所有者が `waa update apply --version X.Y.Z` を実行します。版の引数には v を付けません。
 
 不具合時は所有者が `waa update rollback --version X.Y.Z` で導入済みの旧版を指定し、status と current の実行版を確認して所有プロセスを再起動します。状態形式などの互換条件を満たさない場合は停止して移行手順を確認します。WAA_HOME 配下の current の切替で鍵・登録簿・未読・監査記録は巻き戻しません。セッションファイルは更新前の検証済み版を保管し、所有者が旧版のタグと署名を再確認してファイルだけを戻します。サーバー互換性を確認し、利用者の状態ディレクトリを上書きしません。
 
@@ -50,7 +58,7 @@ sha256sum --check SHA256SUMS
 3. 以下の読み取り専用 dry run を実行します。タグはまだ不要です。既存タグがあれば同一 SHA が必須です。変更なしなら changed=false でビルドを省略します。
 
 ```sh
-TAG=v0.4.0
+TAG=v0.5.0
 SHA=$(git rev-parse origin/main)
 gh workflow run release.yml --ref main -f tag="$TAG" -f commit="$SHA" -f draft=false
 ```
@@ -86,7 +94,7 @@ WeAreAgents の版が上がっても、リレーの固定版が同じ場合は�
 `WAA_RELEASE_DIR`は検証済みで準備済みのリリースに、`WAA_RELAY_VERSION`はそのリリースの固定版に置き換えます。
 
 ```sh
-WAA_RELEASE_DIR=/absolute/stable/path/we-are-agents/releases/0.2.0
+WAA_RELEASE_DIR=/absolute/stable/path/we-are-agents/releases/0.5.0
 WAA_RELAY_VERSION=v1.7.0
 WAA_RELAY_CANDIDATE="$WAA_RELEASE_DIR/.tools/iroh-relay/$WAA_RELAY_VERSION/iroh-relay"
 WAA_RELAY_BACKUP="/etc/we-are-agents/backups/relay-$(date -u +%Y%m%dT%H%M%SZ)"

@@ -275,3 +275,59 @@ fn rejects_tampered_checksum_and_symlink_archive() {
     assert!(mgr2.install("0.3.0").is_err());
     assert!(!home.join("current").exists());
 }
+
+#[test]
+fn team_transport_boundary_requires_a_separate_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let runner = FakeGhRunner::new("v0.5.0");
+    // Even a development 0.4.0 receipt with state_format 2 is ambiguous.
+    for version in ["0.4.0", "0.5.0"] {
+        let dir = tmp.path().join(version);
+        fs::create_dir(&dir).unwrap();
+        build_release_archive(
+            &dir,
+            version,
+            format!("waa-bin-{version}\n").as_bytes(),
+            false,
+        );
+        let manifest =
+            generate_manifest(version, TEST_COMMIT, &dir, &dir.join(MANIFEST_FILENAME)).unwrap();
+        assert_eq!(manifest.compatibility.state_format, 2);
+        runner.register_release(&format!("v{version}"), dir);
+    }
+    let fresh_home = tmp.path().join("fresh");
+    let fresh_runner = FakeGhRunner::new("v0.5.0");
+    fresh_runner.register_release("v0.5.0", tmp.path().join("0.5.0"));
+    let fresh = UpdateManager::with_runner(Some(&fresh_home), fresh_runner, TEST_TARGET).unwrap();
+    fresh.install("0.5.0").unwrap();
+
+    let mgr = UpdateManager::with_runner(Some(&home), runner, TEST_TARGET).unwrap();
+    mgr.install("0.4.0").unwrap();
+    let state = home.join("state");
+    for name in ["network.db", "network.db-wal", "key", "queue"] {
+        fs::write(state.join(name), name).unwrap();
+    }
+    let check = mgr.check().unwrap();
+    assert_eq!(check["compatible"], false);
+    assert_eq!(check["automatic_apply"], false);
+    assert!(mgr.install("0.5.0").is_err());
+    assert!(mgr.apply("0.5.0").is_err());
+    assert_eq!(mgr.status().unwrap()["current_version"], "0.4.0");
+    assert!(!home.join("releases/0.5.0").exists());
+
+    // Simulate a valid older release retained in the new installation.
+    let old = home.join("releases/0.4.0");
+    let retained = fresh_home.join("releases/0.4.0");
+    fs::create_dir(&retained).unwrap();
+    for entry in fs::read_dir(old).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), retained.join(entry.file_name())).unwrap();
+    }
+    let error = fresh.rollback("0.4.0").unwrap_err();
+    assert!(error.to_string().contains("compatibility"));
+    assert_eq!(fresh.status().unwrap()["current_version"], "0.5.0");
+    for name in ["network.db", "network.db-wal", "key", "queue"] {
+        assert_eq!(fs::read_to_string(state.join(name)).unwrap(), name);
+    }
+}

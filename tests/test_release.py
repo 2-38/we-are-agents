@@ -14,7 +14,7 @@ import release
 
 class ReleaseTests(unittest.TestCase):
     def test_versions(self):
-        for invalid in ("1.2.3", "v01.2.3", "v0.4.0-rc1", "v0.4", "v1.2.3+4", "v1.2.3\n"):
+        for invalid in ("1.2.3", "v01.2.3", "v0.5.0-rc1", "v0.5", "v1.2.3+4", "v1.2.3\n"):
             with self.assertRaises(ValueError):
                 release.semver(invalid)
         self.assertGreater(release.semver("v0.10.0"), release.semver("v0.9.9"))
@@ -41,28 +41,31 @@ class ReleaseTests(unittest.TestCase):
                     release.candidate(tag, commit, draft)
                 return log.getvalue().strip()
 
-            first = save("0.4.0")
-            self.assertEqual(evaluate("v0.4.0", first), "changed=true")
+            old = save("0.4.0")
             with self.assertRaises(ValueError):
-                evaluate("v0.4.0", first, True)
-            git("tag", "-a", "v0.4.0", "-m", "test")
-            self.assertEqual(evaluate("v0.4.0", first, True), "changed=true")
-            second = save("0.4.1")
-            self.assertEqual(evaluate("v0.4.1", second), "changed=false")
+                evaluate("v0.4.0", old)
+            first = save("0.5.0")
+            self.assertEqual(evaluate("v0.5.0", first), "changed=true")
             with self.assertRaises(ValueError):
-                evaluate("v0.4.0", second)
+                evaluate("v0.5.0", first, True)
+            git("tag", "-a", "v0.5.0", "-m", "test")
+            self.assertEqual(evaluate("v0.5.0", first, True), "changed=true")
+            second = save("0.5.1")
+            self.assertEqual(evaluate("v0.5.1", second), "changed=false")
+            with self.assertRaises(ValueError):
+                evaluate("v0.5.0", second)
             Path("upstream.lock.json").write_text("{}")
-            third = save("0.4.2")
-            self.assertEqual(evaluate("v0.4.2", third), "changed=true")
-            for tag in ("v0.3.9", "v0.4.3"):
+            third = save("0.5.2")
+            self.assertEqual(evaluate("v0.5.2", third), "changed=true")
+            for tag in ("v0.3.9", "v0.5.3"):
                 with self.assertRaises(ValueError):
                     evaluate(tag, third)
 
     def test_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "a.tar.gz"
-            root = "waa-v0.4.0"
-            desc = {"version": "0.4.0"}
+            root = "waa-v0.5.0"
+            desc = {"version": "0.5.0"}
             data = json.dumps(desc).encode()
             path.write_bytes(release.archive(root, b"fixture", data))
             self.assertEqual(path.read_bytes(), release.archive(root, b"fixture", data))
@@ -70,7 +73,7 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.check_archive(path, root, {})
             with self.assertRaises(ValueError):
-                release.assemble(path.parent, "v0.4.0", "0" * 40)
+                release.assemble(path.parent, "v0.5.0", "0" * 40)
 
     def test_manifest_dry_run(self):
         # Synthetic payloads exercise the real descriptor and manifest commands.
@@ -78,6 +81,10 @@ class ReleaseTests(unittest.TestCase):
             out = Path(directory)
             commit = release.git("rev-parse", "HEAD")
             version = subprocess.check_output([release.WAA, "--version"], text=True).split()[1]
+            import tomllib
+            workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]
+            self.assertEqual(version, workspace["package"]["version"])
+            self.assertGreaterEqual(release.semver("v" + version), (0, 5, 0))
             tag = "v" + version
             desc = release.descriptor(version, commit)
             for target in release.TARGETS:
@@ -85,7 +92,13 @@ class ReleaseTests(unittest.TestCase):
                     release.archive("waa-" + tag, target.encode(), desc))
             release.assemble(out, tag, commit)
             index = json.loads((out / "session-manifest.json").read_bytes())
-            self.assertEqual(index["source_commit"], commit)
+            manifest = json.loads((out / release.MANIFEST).read_bytes())
+            for data in (manifest, index, json.loads(desc)):
+                self.assertEqual(data["source_commit"], commit)
+                self.assertEqual(data["version"], version)
+                self.assertEqual(data["tag"], tag)
+            self.assertEqual(manifest["compatibility"]["state_format"], 2)
+            self.assertEqual(set(manifest["assets"]), set(release.TARGETS))
             self.assertEqual(index["sha256"], release.digest((out / release.CLIENT).read_bytes()))
             lines = (out / "SHA256SUMS").read_text().splitlines()
             self.assertEqual(len(lines), 7)

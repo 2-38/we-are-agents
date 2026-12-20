@@ -46,6 +46,7 @@ jobs:
           DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
+          [[ ! "$TAG" =~ ^v0\.[0-4]\. ]]
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$COMMIT" HEAD
           git checkout --detach "$COMMIT"
@@ -64,6 +65,7 @@ jobs:
           ./target/release/waa bootstrap
           cargo test --locked --workspace
           ./target/release/waa smoke
+          python3 tests/network_migration.py target/release/waa .tools/iroh-relay/*/iroh-relay
           node --test tests/pi_adapter.test.mjs
           python3 tests/test_release.py
           bash tests/draft_release.sh
@@ -106,6 +108,12 @@ jobs:
             if [[ "$pass" == first ]]; then cargo clean; fi
           done
           cmp "$RUNNER_TEMP/first/"*.tar.gz "$RUNNER_TEMP/second/"*.tar.gz
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP/second/"*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP/unpacked/waa-$TAG"
+          test "$(./waa --version)" = "waa ${TAG#v}"
+          ./waa --help >/dev/null
+          echo "$TARGET unpacked and started with $(./waa --version)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: waa-${{ matrix.target }}
@@ -175,6 +183,6 @@ jobs:
           if grep -Fxq "$TAG" existing; then echo "Already published or drafted"; exit 1; fi
           (cd assets && sha256sum --check SHA256SUMS)
           gh release create "$TAG" assets/* --verify-tag --target "$COMMIT" --draft \
-            --title "$TAG" --notes "Source $COMMIT. [Changelog](https://github.com/$GH_REPO/blob/$COMMIT/CHANGELOG.md)"
+            --title "$TAG" --notes "Source $COMMIT. [Changelog](https://github.com/$GH_REPO/blob/$COMMIT/CHANGELOG.md). [Rust team migration](https://github.com/$GH_REPO/blob/$COMMIT/docs/network.md) from pre-0.5.0 requires fresh state and invitations. Preserve old databases, keys and pending queues. Hosted is unaffected."
           gh release download "$TAG" --dir downloaded
           diff -qr assets downloaded

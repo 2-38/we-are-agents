@@ -6,6 +6,7 @@ tag=${1:?expected tag}
 sha=${2:?expected commit}
 run=${3:?expected Actions run ID}
 [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+[[ ! $tag =~ ^v0\.[0-4]\. ]]
 [[ $sha =~ ^[0-9a-f]{40}$ && $run =~ ^[1-9][0-9]*$ ]]
 work=$(mktemp -d)
 echo "Review workspace: $work"
@@ -34,6 +35,6 @@ git ls-remote --exit-code --tags "https://github.com/$GH_REPO.git" \
   "refs/tags/$tag" "refs/tags/$tag^{}" > refs
 test "$(awk 'END {print $1}' refs)" = "$sha"
 gh release create "$tag" assets/* --verify-tag --target "$sha" --draft \
-  --title "$tag" --notes "Source $sha. [Changelog](https://github.com/$GH_REPO/blob/$sha/CHANGELOG.md)"
+  --title "$tag" --notes "Source $sha. [Changelog](https://github.com/$GH_REPO/blob/$sha/CHANGELOG.md). [Rust team migration](https://github.com/$GH_REPO/blob/$sha/docs/network.md) from pre-0.5.0 requires fresh state and invitations. Preserve old databases, keys and pending queues. Hosted is unaffected."
 gh release download "$tag" --dir downloaded
 diff -qr assets downloaded

@@ -42,6 +42,7 @@ def candidate(tag, commit, draft):
     import tomllib
 
     version = semver(tag)
+    require(version >= (0, 5, 0), "Pre-migration release number")
     require(git("rev-parse", "HEAD") == commit, "Candidate SHA mismatch")
     git("merge-base", "--is-ancestor", commit, "origin/main")
     tags = git("tag", "--list").splitlines()
@@ -168,7 +169,7 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
-    semver(args.tag)
+    require(semver(args.tag) >= (0, 5, 0), "Pre-migration release number")
     require(git("rev-parse", "HEAD") == args.commit, "Wrong checkout")
     if args.action == "candidate":
         candidate(args.tag, args.commit, args.draft)
@@ -178,7 +179,8 @@ def main():
         binary = Path("target") / args.target / "release/waa"
         desc = descriptor(args.tag[1:], args.commit)
         args.out.mkdir(parents=True, exist_ok=True)
-        require(set(json.loads(desc)["compatibility"]) <= {"iroh_relay", "state_format", "adapters"},
+        require(json.loads(desc)["compatibility"]["state_format"] == 2, "Unexpected state format")
+        require(set(json.loads(desc)["compatibility"]) == {"iroh_relay", "state_format", "adapters"},
                 "Unexpected dependency in release metadata")
         path = args.out / f"waa-{args.tag}-{args.target}.tar.gz"
         path.write_bytes(archive("waa-" + args.tag, binary.read_bytes(), desc))

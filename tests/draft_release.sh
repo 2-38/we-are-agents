@@ -9,8 +9,8 @@ cat > "$dir/git" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 [[ $1 == ls-remote ]]
-echo "tag-object refs/tags/v0.4.0"
-echo "$SHA refs/tags/v0.4.0^{}"
+echo "tag-object refs/tags/v0.5.0"
+echo "$SHA refs/tags/v0.5.0^{}"
 MOCK
 cat > "$dir/gh" <<'MOCK'
 #!/usr/bin/env bash
@@ -21,15 +21,15 @@ case "$1 $2" in
   "run download")
     mkdir assets
     cd assets
-    printf '{"tag":"v0.4.0","version":"0.4.0","repository":"%s","source_commit":"%s"}' "$GH_REPO" "$SHA" > release-manifest.json
+    printf '{"tag":"v0.5.0","version":"0.5.0","repository":"%s","source_commit":"%s"}' "$GH_REPO" "$SHA" > release-manifest.json
     cp release-manifest.json session-manifest.json
-    touch waa-session.mjs waa-v0.4.0-{aarch64,x86_64}-{apple-darwin,unknown-linux-musl}.tar.gz
+    touch waa-session.mjs waa-v0.5.0-{aarch64,x86_64}-{apple-darwin,unknown-linux-musl}.tar.gz
     LC_ALL=C sha256sum * > SHA256SUMS
     if [[ $CASE == corrupt ]]; then echo tampered >> waa-session.mjs; fi ;;
   "api repos/$GH_REPO/immutable-releases")
     if [[ $CASE == disabled ]]; then echo '{"enabled":false}'; else echo '{"enabled":true}'; fi ;;
   "api --paginate")
-    if [[ $CASE == duplicate ]]; then echo v0.4.0; fi ;;
+    if [[ $CASE == duplicate ]]; then echo v0.5.0; fi ;;
   "release create")
     [[ " $* " == *" --draft "* && " $* " == *" --verify-tag "* ]]
     touch "$TMPDIR/created" ;;
@@ -40,8 +40,8 @@ MOCK
 chmod +x "$dir/gh" "$dir/git"
 for CASE in disabled duplicate corrupt; do
   export CASE
-  if bash scripts/draft-release.sh v0.4.0 "$SHA" 42 >/dev/null; then exit 1; fi
+  if bash scripts/draft-release.sh v0.5.0 "$SHA" 42 >/dev/null; then exit 1; fi
   test ! -e "$dir/created"
 done
-CASE=approved bash scripts/draft-release.sh v0.4.0 "$SHA" 42
+CASE=approved bash scripts/draft-release.sh v0.5.0 "$SHA" 42
 test -e "$dir/created"
