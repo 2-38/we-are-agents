@@ -1117,3 +1117,27 @@ test("Group invite list shows new links immediately and confirms the chosen labe
   assert.equal(await rows.count(), 1);
   assert.ok(await owner.isVisible("#groupInviteLink"));
 });
+
+test("Group review follows incoming and withdrawn requests without losing an open invite", async (t) => {
+  const { owner, account } = await ownerWithInvites(t);
+  const link = await issueInvite(owner);
+  const guest = await account("Ren");
+  await guest.goto(link);
+  await guest.click("#groupJoinSubmit");
+  const row = owner.locator("#groupPendingList .groupItemRow");
+  await row.waitFor();
+  assert.ok((await owner.inputValue("#groupInviteLink")) === link);
+  await guest.click("#declineChat");
+  await row.waitFor({ state: "hidden" });
+  await guest.goto(link);
+  await guest.click("#groupJoinSubmit");
+  await row.waitFor();
+  owner.removeAllListeners("dialog");
+  const person = await row.locator("strong").innerText();
+  const decline = row.locator("button.quiet");
+  assert.ok((await confirmTarget(owner, decline, false)).includes(person));
+  assert.ok(await row.isVisible());
+  await confirmTarget(owner, decline, true);
+  await row.waitFor({ state: "hidden" });
+  await guest.waitForSelector("#chatStatus:has-text('有効な招待')");
+});

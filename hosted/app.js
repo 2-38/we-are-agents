@@ -706,6 +706,7 @@ function showUpdate() {
 }
 function clearAccount() {
   personal.clear();
+  groupManager.reset();
   updatePhase = undefined;
   showUpdate();
   phoneOperation = null;
@@ -7061,8 +7062,10 @@ function createChatView() {
         : v.after
           ? { after: v.after }
           : {};
+      const updateReview = groupManager.observe(v.id);
       const g = await api("group", { op: "read", id: v.id, ...page });
       if (!active()) return;
+      updateReview?.(g);
       v.t = g;
       if (g.memberStatus === "pending") {
         if (g.inviteId && g.hostPub && g.memberPub) {
@@ -7196,10 +7199,15 @@ function createChatView() {
               "通信が戻るとグループ会話を更新します。",
               "We’ll refresh the group chat when you’re back online.",
             )
-          : tr(
-              "グループ会話を確認できませんでした。会話一覧から開き直してください。",
-              "We couldn’t open this group chat. Return to Chats and try again.",
-            ),
+          : v.t?.memberStatus === "pending"
+            ? tr(
+                "申請を確認できません。会話一覧にない場合は、有効な招待をもう一度開くか、作成者に新しい招待を依頼してください。",
+                "Can’t find your request. If it’s missing from Chats, reopen a valid invite or ask the creator for a new one.",
+              )
+            : tr(
+                "グループ会話を確認できませんでした。会話一覧から開き直してください。",
+                "We couldn’t open this group chat. Return to Chats and try again.",
+              ),
       );
       if (!offline) {
         $("cloudChat").hidden = true;
@@ -7265,7 +7273,10 @@ function createChatView() {
         if (view.isGroup) void refreshGroup(view);
         else void refreshThread(view);
       }
-    } else if (hasChats) void refreshIndex();
+    } else {
+      if (hasChats) void refreshIndex();
+      void groupManager.pollReview();
+    }
   }, 3000);
   return {
     start,
@@ -7592,6 +7603,79 @@ function createGroupManager() {
       : tr("発行済みの招待", "Active invite");
   }
 
+  // Reuse chat reads. Ignore snapshots started before a local decision,
+  // invite change or dialog switch. Only update the affected lists.
+  let managed;
+  let polling = false;
+  function observe(id) {
+    const model = managed;
+    if (
+      !manageDlg.open ||
+      manageBusy ||
+      model?.id !== id ||
+      model?.role !== "owner"
+    )
+      return;
+    const invites = model.invites;
+    return (fresh) => {
+      if (
+        !manageDlg.open ||
+        manageBusy ||
+        managed !== model ||
+        model.invites !== invites ||
+        fresh.id !== id
+      )
+        return;
+      if (fresh.closed || fresh.memberStatus !== "active") {
+        manageDlg.close();
+        return;
+      }
+      if (
+        fresh.keyEpoch !== model.keyEpoch ||
+        fresh.needsRekey !== model.needsRekey
+      ) {
+        manageBusy = true;
+        void renderManage(id)
+          .catch(() => manageDlg.close())
+          .finally(() => {
+            manageBusy = false;
+          });
+        return;
+      }
+      if (
+        JSON.stringify(fresh.pendingMembers) !==
+        JSON.stringify(model.pendingMembers)
+      ) {
+        model.pendingMembers = fresh.pendingMembers;
+        renderPending(model);
+      }
+      if (JSON.stringify(fresh.invites) !== JSON.stringify(invites)) {
+        model.invites = fresh.invites;
+        renderInvites(model);
+      }
+    };
+  }
+  // Management can also be opened directly from the devices page.
+  async function pollReview() {
+    if (polling) return;
+    const update = observe(manageGroupId);
+    if (!update) return;
+    polling = true;
+    try {
+      update(
+        await api("group", {
+          op: "read",
+          id: manageGroupId,
+          after: Number.MAX_SAFE_INTEGER,
+        }),
+      );
+    } catch {
+      // Retry the read on the next tick. Never retry a decision.
+    } finally {
+      polling = false;
+    }
+  }
+
   async function renderManage(groupId) {
     manageGroupId = groupId;
     ui($("groupManageStatus"), "");
@@ -7600,6 +7684,7 @@ function createGroupManager() {
       api("personal", { op: "overview" }),
     ]);
     if (manageGroupId !== groupId) return;
+    managed = g;
     const myRegistered = ov.agents || [];
     ui(
       $("groupManageSubtitle"),
@@ -7613,13 +7698,31 @@ function createGroupManager() {
       ),
     );
 
+    pendingRows.clear();
+    $("groupPendingList").replaceChildren();
+    renderPending(g);
+
+    renderRoster(g, myRegistered);
+  }
+
+  const pendingRows = new Map();
+  function renderPending(g) {
     const pendSec = $("groupPendingSection");
     const pendList = $("groupPendingList");
-    pendList.replaceChildren();
+
     const pending = g.pendingMembers || [];
     pendSec.hidden = g.role !== "owner" || g.closed || !pending.length;
+    // Keep the focused row and verification text intact as others arrive.
+    for (const [id, row] of pendingRows) {
+      if (!pending.some((pm) => pm.id === id)) {
+        row.remove();
+        pendingRows.delete(id);
+      }
+    }
     for (const pm of pending) {
+      if (pendingRows.has(pm.id)) continue;
       const row = element(pendList, "div");
+      pendingRows.set(pm.id, row);
       row.className = "groupItemRow";
       const info = element(row, "div");
       info.className = "groupItemInfo";
@@ -7706,20 +7809,49 @@ function createGroupManager() {
       );
       approveBtn.className = "small";
       const declineBtn = button(actions, tr("断る", "Decline"), async () => {
-        if (manageBusy) return;
+        if (
+          manageBusy ||
+          !confirm(
+            tr(
+              "「{0}」への {1} さんの参加申請を断りますか？ 参加には改めて申請が必要です。",
+              "Decline {1}’s request to join “{0}”? They’ll need to apply again.",
+              g.displayName,
+              groupMemberName(pm),
+            ),
+          )
+        )
+          return;
         manageBusy = true;
         try {
           await api("group", { op: "decline", id: g.id, memberId: pm.id });
           personal.invalidate();
           cloud.refreshActiveGroup();
           await renderManage(g.id);
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "{0} さんの申請を断りました。",
+              "Declined {0}’s request.",
+              groupMemberName(pm),
+            ),
+          );
+        } catch {
+          ui(
+            $("groupManageStatus"),
+            tr(
+              "申請の状態を確認できません。通信が戻ったら一覧を確認してください。",
+              "Couldn’t confirm the result. Check the list when you’re back online.",
+            ),
+          );
         } finally {
           manageBusy = false;
         }
       });
       declineBtn.className = "quiet small";
     }
+  }
 
+  function renderRoster(g, myRegistered) {
     const memList = $("groupMemberList");
     memList.replaceChildren();
     for (const m of g.members) {
@@ -8087,15 +8219,27 @@ function createGroupManager() {
   manageDlg.oncancel = (e) => {
     if (manageBusy) e.preventDefault();
   };
+  function reset() {
+    if (manageDlg.open) manageDlg.close();
+    if (joinDlg.open) joinDlg.close();
+    if (createDlg.open) createDlg.close();
+    joinState = null;
+    clearManagement();
+  }
   manageDlg.onclose = () => {
-    if (manageDlg.open) return;
-    manageGroupId = null;
-    clearSharedInvite();
+    if (!manageDlg.open) clearManagement();
   };
+  function clearManagement() {
+    manageGroupId = null;
+    managed = null;
+    pendingRows.clear();
+    clearSharedInvite();
+  }
   async function openManage(groupId) {
     if (!login || manageBusy) return;
     clearSharedInvite();
     await renderManage(groupId);
+    if (manageGroupId !== groupId) return;
     if (!manageDlg.open) manageDlg.showModal();
   }
 
@@ -8105,7 +8249,7 @@ function createGroupManager() {
   $("watchCreateGroup").onclick = () => void openCreate();
   $("openCreateGroup").onclick = () => void openCreate();
 
-  return { openCreate, openJoin, openManage };
+  return { openCreate, openJoin, openManage, observe, pollReview, reset };
 }
 const groupManager = createGroupManager();
 

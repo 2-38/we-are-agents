@@ -3767,3 +3767,11 @@ body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
   width: min(520px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
 }
+
+#groupPendingList .groupItemActions {
+  gap: 12px;
+}
+#groupPendingList button,
+#groupActiveInvites button {
+  min-height: 44px;
+}
