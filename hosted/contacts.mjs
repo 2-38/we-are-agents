@@ -45,6 +45,22 @@ export function contacts(db, sql, check, token) {
   return { list, match, get, add };
 }
 
+// Prepare once per database. Only the statements survive a request. Each
+// read binds both cursor bounds after the caller has checked the live grant.
+function historyReader(sql) {
+  const query = `select seq,sent,outgoing,mid,kind,via,box from chat_messages
+    where thread=? and seq>? and seq<? order by seq `;
+  const newer = sql(query + "asc limit 51");
+  const older = sql(query + "desc limit 51");
+  return (id, after, before, forward) => {
+    const messages = (forward ? newer : older).all(id, after, before);
+    const more = messages.length > 50;
+    if (more) messages.pop();
+    if (!forward) messages.reverse();
+    return { messages, more };
+  };
+}
+
 // A durable conversation is one approved pair. Invite expiry only applies to
 // admissions. The relay commits ciphertext BEFORE acknowledging a send; Watch
 // is a reader, never the process responsible for keeping a transcript alive.
@@ -132,9 +148,11 @@ export function dialogStore({
       ? !!inviting.get(s.chatRoom, s.owner, time, time - day)
       : !!visiting.get(s.chatThread, s.chatRoom, s.owner, time - day);
   }
+  const byThread = sql(base + "where t.id=?");
+  const history = historyReader(sql);
   function pair(s, id) {
     check(word(id));
-    const t = sql(base + "where t.id=?").get(id);
+    const t = byThread.get(id);
     check(
       t &&
         (s.owner === t.owner
@@ -392,16 +410,7 @@ export function dialogStore({
     // from the newest record; a live cursor advances in ascending order.
     const forward = b.after !== undefined;
     check(!s.parent || (forward && b.before === undefined));
-    const messages = sql(
-      `select m.seq,m.sent,m.outgoing,m.mid,m.kind,m.via,m.box from chat_messages m
-      where m.thread=? and m.seq>? and m.seq<? order by m.seq ` +
-        (forward ? "asc" : "desc") +
-        " limit 51",
-    ).all(t.id, after, before);
-    response.more = messages.length > 50;
-    if (response.more) messages.pop();
-    response.messages = forward ? messages : messages.reverse();
-    return response;
+    return { ...response, ...history(t.id, after, before, forward) };
   }
   const canSend = (s, t) =>
     t.grant_mode >= 0 &&

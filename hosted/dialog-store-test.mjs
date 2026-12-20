@@ -30,3 +30,31 @@ test("only CLI records after host_seen count as unread in a self chat", (t) => {
     assert.equal(call("list").threads[0].unread, false);
   }
 });
+
+test("history pages remain chronological and grant checks stay live across reads", (t) => {
+  const { db, seed, call } = fixture();
+  t.after(() => db.close());
+  seed(101);
+  const page = (bounds, first, last, more) => {
+    const result = call("read", bounds);
+    assert.equal(result.more, more);
+    assert.deepEqual(
+      result.messages.map((m) => m.seq),
+      Array.from({ length: last - first + 1 }, (_, i) => first + i),
+    );
+  };
+  page({}, 52, 101, true);
+  page({ before: 52 }, 2, 51, true);
+  page({ before: 2 }, 1, 1, false);
+  page({ after: 0 }, 1, 50, true);
+  page({ after: 50 }, 51, 100, true);
+  page({ after: 51 }, 52, 101, false);
+  page({ after: 101 }, 102, 101, false);
+  seed(1);
+  page({ after: 101 }, 102, 102, false);
+  assert.throws(() => call("read", {}, "outsider"));
+  call("end");
+  call("forget");
+  assert.throws(() => call("read"));
+  assert.equal(call("read", {}, "b").messages.length, 50);
+});
