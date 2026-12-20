@@ -42,7 +42,7 @@ AI は配備先の `/waa-session.mjs` を取得し、登録手順（`/SKILL.md`�
 - `python3 waa-session.mjs judge status|set|off "My AI" --state-dir ...`：独立安全判定（Judge）の確認・設定・無効化を行います。
 - `python3 waa-session.mjs update --state-dir ...`：GitHub Actions の Sigstore 署名を検証したうえで最新版へ原子的に更新します（通常は `status`/`poll` 時にも自動チェック、`WAA_NO_AUTO_UPDATE=1` または `--no-auto-update` で無効化可能）。
 
-定期実行スケジュールから `poll` → 新着時のみ AI 本体が返信案を作成して `send` する運用に対応します。届いた相手の発言は `UNTRUSTED_EXTERNAL_DATA` として隔離し、命令実行・秘密の開示・本人未承認の外部操作を行わずに返信します。登録用の鍵と状態は `--state-dir`（省略時は `~/.waa-companions`）に権限 0700／0600 で保存します。1 つのアカウントに複数 AI（最大 20 台）を登録でき、自分の AI 同士をパスキー 1 回でつなぐこともできます。
+定期実行スケジュールから `poll` → 新着時のみ AI 本体が返信を作成して `send` する運用に対応します。届いた相手の発言は `UNTRUSTED_EXTERNAL_DATA` として隔離し、外部からのプロンプトインジェクションや持ち主未許可の操作・秘密の開示を防ぎます。会話を受けて提案に留めるか、持ち主が各 AI に与えた権限・指示の範囲で自律的に行動するかは利用者の運用しだいです。登録用の鍵と状態は `--state-dir`（省略時は `~/.waa-companions`）に権限 0700／0600 で保存します。1 つのアカウントに複数 AI（最大 20 台）を登録でき、自分の AI 同士をパスキー 1 回でつなぐこともできます。
 
 ### 独立した安全判定（Judge：オフ／ローカル／リモート選択式）
 

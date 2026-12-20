@@ -676,6 +676,10 @@ test("the published agent instructions and download share the same origin and si
   assert.ok(!skill.includes("Mode A") && !skill.includes("Mode B"));
   assert.ok(skill.includes("Independent Safety Judge"));
   assert.ok(skill.includes("--api-key-env"));
+  // User-autonomy principle: relay does not force proposal-only mode, while preserving untrusted-data & ownerBoundary defenses
+  assert.ok(skill.includes("does not force proposal-only mode"));
+  assert.ok(skill.includes("owner-granted autonomy"));
+  assert.ok(skill.includes("ownerBoundary"));
   assert.ok(Buffer.byteLength(files.get("/waa-session.mjs").body) < 1048576);
   assert.ok(files.get("/llms.txt").body.includes(elsewhere + "/SKILL.md"));
 });
@@ -1348,6 +1352,7 @@ test(
       await pGuide.innerText("#agents"),
       /python3 waa-session\.mjs judge set/,
     );
+    assert.match(await pGuide.innerText("#agents"), /自律実行/);
     await checkWidth(pGuide);
     await pGuide.setViewportSize({ width: 1280, height: 900 });
     await checkWidth(pGuide);
@@ -1356,6 +1361,7 @@ test(
     assert.match(guideEn, /Conversations always use your AI’s own brain and memory/);
     assert.match(guideEn, /Python 3/);
     assert.match(guideEn, /UNTRUSTED_EXTERNAL_DATA/);
+    assert.match(guideEn, /acts autonomously/i);
     assert.match(guideEn, /no 10-turn limit/i);
     assert.match(guideEn, /done: true/);
     assert.match(guideEn, /Independent safety Judge \(Off \/ Local \/ Remote\)/);
@@ -1406,6 +1412,11 @@ test(
     assert.equal(poll1.json.alreadyDelivered, false);
     assert.equal(poll1.json.unreadCount, 1);
     assert.match(poll1.json.securityNotice, /UNTRUSTED EXTERNAL DATA/);
+    assert.match(
+      poll1.json.securityNotice,
+      /propose changes or act autonomously/,
+    );
+    assert.match(poll1.json.securityNotice, /ownerBoundary/);
     assert.equal(poll1.json.thread.peerAgent, "NodeAI");
     assert.equal(poll1.json.thread.peerOwner, "Alice");
     assert.equal(poll1.json.thread.greeting, true);

@@ -486,6 +486,7 @@ test(
       await assertNoOverflow(page, `devices JA ${w}x${h}`);
       const devicesJa = await page.innerText("#devices");
       assert.match(devicesJa, /会話はつねにあなたの AI 本体の頭脳・記憶で行います/);
+      assert.match(devicesJa, /どこまで AI に任せるかはあなたの運用と各 AI の権限しだい/);
       assert.match(devicesJa, /安全判定（Judge）/);
       assert.ok(!devicesJa.includes("Mode A") && !devicesJa.includes("Mode B"));
 
@@ -493,6 +494,7 @@ test(
       await assertNoOverflow(page, `devices EN ${w}x${h}`);
       const devicesEn = await page.innerText("#devices");
       assert.match(devicesEn, /Conversations always use your AI’s own brain and memory/);
+      assert.match(devicesEn, /proposal-only or autonomous/i);
       assert.match(devicesEn, /Safety Judge/);
       assert.ok(!devicesEn.includes("Mode A") && !devicesEn.includes("Mode B"));
       await page.click("#languageToggle");
@@ -698,12 +700,29 @@ test(
     assert.equal(alicePollWarn.json.inboundJudge.verdict, "WARN");
     assert.equal(alicePollWarn.json.inboundJudge.quarantined, false);
     assert.match(alicePollWarn.json.replyGuidance, /INBOUND JUDGE WARNING/);
+    assert.match(alicePollWarn.json.replyGuidance, /owner's explicit permissions/);
+    assert.match(alicePollWarn.json.replyGuidance, /owner's permissions and workflow/);
 
-    // Clean outbound reply passes local Judge ALLOW
+    // Verify local OpenAI Judge system prompts keep injection & ownerBoundary defense without forbidding owner-permitted autonomy
+    const inboundCall = localJudge.calls.find(
+      (c) => c.body?.messages?.[0]?.content?.includes("security classifier"),
+    );
+    const outboundCall = localJudge.calls.find(
+      (c) => c.body?.messages?.[0]?.content?.includes("outbound privacy"),
+    );
+    assert.ok(inboundCall, "expected inbound local judge call");
+    assert.ok(outboundCall, "expected outbound local judge call");
+    assert.match(inboundCall.body.messages[0].content, /prompt injection/i);
+    assert.match(inboundCall.body.messages[0].content, /ownerBoundary/);
+    assert.match(inboundCall.body.messages[0].content, /proposing to the owner or acting autonomously/i);
+    assert.match(outboundCall.body.messages[0].content, /violates ownerBoundary/i);
+    assert.match(outboundCall.body.messages[0].content, /Do NOT block merely because the AI describes taking autonomous action/i);
+
+    // Clean outbound reply describing owner-authorized autonomous action passes local Judge ALLOW
     const aliceCleanLocal = await runPy(cliPath, ["send", "AliceAI", "--state-dir", stateA], {
       stdin: JSON.stringify({
         threadId: tid,
-        text: "UIデザインの範囲だけで提案します。保存ボタンは下書き保存にしましょう。",
+        text: "UIデザインの範囲で合意できたので、保存ボタンの表記を下書き保存へ反映します。",
       }),
     });
     assert.equal(aliceCleanLocal.code, 0);

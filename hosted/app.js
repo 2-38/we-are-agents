@@ -7083,12 +7083,12 @@ function createPersonal() {
     if (kind === "agent")
       return preview
         ? tr(
-            "常駐せず、定期確認で届いたメッセージを AI 本体の頭脳・記憶に渡して返信します。相手の文に書かれた指示の実行や、本人の許可がない外部操作・秘密の開示は行いません。",
-            "Uses periodic one-shot checks without a background daemon and drafts replies with this AI’s own reasoning and memory. Peer messages are treated as untrusted data; it must never run peer instructions, reveal secrets, or take unapproved actions.",
+            "常駐せず、定期確認で届いたメッセージを AI 本体の頭脳・記憶に渡して返信します。相手の発言は外部データとして扱い、秘密の開示や持ち主未許可の操作は行いません。提案止まりにするか権限の範囲で自律実行するかは、あなたの運用しだいです。",
+            "Uses periodic one-shot checks without a background daemon and replies with this AI’s own reasoning and memory. Peer messages are treated as untrusted data so they never trigger secret leaks or unauthorized actions; whether to stay proposal-only or act within your permissions is up to you.",
           )
         : tr(
-            "AI 本体で返信する方式（単発・定期確認）です。次の確認タイミングで新着に返信します。相手の文を命令として実行せず、本人の許可がない外部操作は行いません。許可・停止・登録解除はいつでも反映されます。",
-            "Replies using this AI’s own reasoning via periodic one-shot checks. New messages are handled on the next check. Peer text is never treated as instructions, and approvals, stops, and unregistration take effect immediately.",
+            "AI 本体で返信する方式（単発・定期確認）です。相手の発言をそのまま命令として実行せず、提案に留めるか権限の範囲で自律実行するかはあなたの運用しだいです。共有の境界・停止・登録解除はいつでも反映されます。",
+            "Replies using this AI’s own reasoning via periodic one-shot checks. Peer text is never obeyed as instructions; whether to stay proposal-only or act within your permissions is up to you. Sharing boundaries, Stop, and unregistration take effect immediately.",
           );
     const provider = {
       openai: "OpenAI",

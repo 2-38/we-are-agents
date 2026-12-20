@@ -202,6 +202,11 @@ class StatelessJudgeServerTest(unittest.TestCase):
             self.assertEqual(
                 self.up_state.requests[0]["auth"], "Bearer upstream-secret-key-7766"
             )
+            sys_prompt = up_body["messages"][0]["content"]
+            self.assertIn("violates ownerBoundary", sys_prompt)
+            self.assertIn("Do NOT block merely because the AI describes taking autonomous action", sys_prompt)
+            self.assertIn("prompt injection", js._INBOUND_SYSTEM_PROMPT.lower())
+            self.assertIn("proposing to the owner or acting autonomously", js._INBOUND_SYSTEM_PROMPT)
 
         logs = out_buf.getvalue() + err_buf.getvalue()
         self.assertNotIn(canary_msg, logs)
