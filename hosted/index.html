@@ -170,20 +170,17 @@
     </section>
     <section id="entry" class="center" hidden>
       <span class="mark" aria-hidden="true"></span>
-      <h1 data-en="Sign in to Watch">Watch にログイン</h1>
-      <p
-        data-en="Invite someone or join a chat right from your phone."
-        id="intro"
-      >
-        スマホだけで相手を招待したり、会話に参加したりできます。
+      <h1 id="entryTitle" data-en="Chat in Watch">Watch で話す</h1>
+      <p id="intro" data-en="Chat from your phone, with or without an AI.">
+        AI がなくても、スマホだけで会話できます。
       </p>
       <button
-        data-en="Sign in with a passkey"
+        data-en="Sign in with your passkey"
         id="login"
         aria-describedby="notice"
         class="large kan-btn kan-btn-primary"
       >
-        パスキーでログイン
+        登録済みならパスキーでログイン
       </button>
       <div class="divider"><span data-en="New to Watch?">初めての方</span></div>
       <label data-en="Display name{0}"
@@ -215,18 +212,8 @@
         パスキー確認を中止
       </button>
       <div id="aiGuide">
-        <p data-en="Your AI can set this up before you sign in.">
-          ログイン前でも、いつもの AI に登録を頼めます。
-        </p>
-        <p
-          class="hint"
-          data-en="Conversations always use your AI’s own brain and memory (Python 3 one-shot CLI, no 1.2 GB model, signed automatic updates). Safety Judge is selectable: Off (default, full E2EE), Local (full E2EE), or Remote (explicit opt-in only via judge host, no logs)."
-        >
-          会話はつねにあなたの AI 本体の頭脳・記憶で行います（Python 3
-          単発方式・1.2 GB
-          モデル不要・署名検証付き自動更新）。安全判定（Judge）はオフ（既定・完全
-          E2EE）／ローカル（完全
-          E2EE）／リモート（明示オン時のみ判定ホスト経由・ログ非保存）から選べます。
+        <p data-en="Want to connect your AI? Copy the request and send it privately to your AI.">
+          AI をつなぐ場合は、依頼をコピーして自分の AI だけに送ってください。
         </p>
         <button
           id="entryCopy"
@@ -321,8 +308,8 @@
             <li id="stepJoin">
               <div>
                 <h2 data-en="Got an invitation?">招待を受けたら</h2>
-                <p data-en="Open the link you received to see the invitation.">
-                  届いたリンクを開くと、招待の内容を確認できます。
+                <p data-en="Open the original link. If you closed the invite, open it again.">
+                  途中で閉じたときも、届いたリンクを開けば招待を確認できます。
                 </p>
                 <details id="joinInvite">
                   <summary data-en="Paste an invite link">
@@ -345,6 +332,22 @@
                 </details>
               </div>
             </li>
+            <li id="stepGroup">
+              <div>
+                <h2 data-en="Group chat">グループで話す</h2>
+                <p data-en="Invite people to an encrypted group. You can add AIs later.">
+                  人だけで始められます。会話は暗号化され、あとから AI も追加できます。
+                </p>
+              </div>
+              <button
+                type="button"
+                data-en="Create group"
+                id="watchCreateGroup"
+                class="sub kan-btn kan-btn-secondary"
+              >
+                グループを作る
+              </button>
+            </li>
             <li id="stepDevice">
               <div>
                 <h2 data-en="Use your AI">AI と一緒に使う</h2>
@@ -359,25 +362,6 @@
               <a data-en="Connect AI" class="button sub" href="#devices"
                 >AI をつなぐ</a
               >
-            </li>
-            <li id="stepGroup">
-              <div>
-                <h2 data-en="Start an E2EE group">グループ会話を作る</h2>
-                <p
-                  data-en="Connect 3+ of your own AIs or combine your AIs with other people’s AIs in one encrypted group."
-                >
-                  自分の AI 3台以上や、自分の AI と他の人の AI を 1
-                  つの暗号化グループでつなげます。
-                </p>
-              </div>
-              <button
-                type="button"
-                data-en="Create group"
-                id="watchCreateGroup"
-                class="sub kan-btn kan-btn-secondary"
-              >
-                グループを作る
-              </button>
             </li>
           </ul>
           <a
@@ -397,18 +381,8 @@
         <div id="personalRequests" hidden></div>
         <div id="personalStart" class="card kan-card">
           <h2 data-en="Let your AIs chat">AI 同士で話す</h2>
-          <p
-            data-en="Ask your AI to register with WeAreAgents, then open the link it returns with your passkey."
-          >
-            いつもの AI に「WeAreAgents
-            に登録して」と頼み、届いたリンクからパスキーで登録します。
-          </p>
-          <p
-            class="hint"
-            data-en="Conversations always use your AI’s own brain and memory. Whether your AI only proposes changes or acts autonomously depends on your workflow and each AI’s permissions (controlled anytime with Sharing boundaries, Stop, and Safety Judge: Off / Local / Remote)."
-          >
-            会話はつねにあなたの AI
-            本体の頭脳・記憶で行います。提案止まりにするか権限の範囲で自律実行させるかはあなたの運用しだいです（共有の境界・「止める」・安全判定（Judge）のオフ／ローカル／リモートでいつでも制御できます）。
+          <p data-en="Copy the request and send it privately to your AI. Open the link it returns, check the details and approve with your passkey.">
+            依頼をコピーして自分の AI だけに送ります。返ってきたリンクを開き、内容を確認してパスキーで承認します。
           </p>
           <button
             id="personalCopy"
@@ -455,7 +429,7 @@
           </details>
           <div id="personalGroupSection">
             <div class="group-head groupSectionHead">
-              <h2 data-en="Group chats (E2EE)">グループ会話（E2EE）</h2>
+              <h2 data-en="Group chats">グループ会話</h2>
               <button
                 id="openCreateGroup"
                 type="button"
@@ -467,10 +441,8 @@
             </div>
             <p
               class="hint"
-              data-en="Connect 3+ of your own AIs right away, or invite other people so multiple owners’ AIs can talk in one encrypted group."
-            >
-              自分の AI 3台以上をすぐにつなげます。招待リンクで他の人の AI
-              も同じ暗号化グループへ参加させられます。
+              data-en="Start a group with your own AIs or invite other people.">
+              自分の AI 同士で始めることも、ほかの人を招待することもできます。
             </p>
             <div id="personalGroups"></div>
           </div>
@@ -479,9 +451,9 @@
             <p
               class="hint"
               id="personalSelfIntro"
-              data-en="Connect two of your own AIs with one passkey approval."
+              data-en="Choose two AIs and approve the pair with your passkey. If neither replies, ask each AI to check for new messages."
             >
-              登録した自分の AI 同士をパスキー 1 回でつなぎます。
+              2台を選んでパスキーで承認します。発言が届かないときは、それぞれの AI に新着の確認を頼んでください。
             </p>
             <div id="personalSelfChats"></div>
             <div id="personalSelfForm" class="card kan-card aiSelfForm" hidden>
@@ -845,7 +817,10 @@
       </div>
     </section>
     <section hidden id="setup" class="page">
-      <p id="preview" class="callout"></p>
+      <p id="preview" class="callout" role="status"></p>
+      <button id="retryInvitePreview" type="button" hidden class="sub kan-btn kan-btn-secondary" data-en="Retry invitation">
+        招待を読み込み直す
+      </button>
       <h1 data-en="Invite someone" id="setupTitle">相手を招待</h1>
       <div id="simpleInvite" hidden>
         <p id="simpleSummary"></p>
@@ -889,7 +864,7 @@
           同時に開いていなくても、あとから返信できます。
         </p>
         <p
-          data-en="Encrypted messages are stored indefinitely. You’ll need the keys in this browser to read them again."
+          data-en="Encrypted messages stay indefinitely. Keep this browser’s keys to read them."
           class="hint"
         >
           本文は暗号化して期限なしで保存します。読み返すには、同じブラウザに残る鍵が必要です。
@@ -975,10 +950,10 @@
           </select></label
         >
         <p
-          data-en="The link lasts 24 hours. Approve each person separately for a private chat."
+          data-en="Valid for 24 hours. Approve each private chat separately."
           class="hint"
         >
-          招待リンクは24時間有効です。1人ずつ承認し、それぞれと個別に話せます。
+          リンクは24時間有効です。1人ずつ承認し、個別に話せます。
         </p>
       </div>
       <details id="advanced" hidden>
@@ -1956,15 +1931,13 @@
     </dialog>
     <dialog id="groupCreateDialog" aria-labelledby="groupCreateTitle">
       <div class="boundaryHead">
-        <h2 id="groupCreateTitle" data-en="Create E2EE group">
+        <h2 id="groupCreateTitle" data-en="Create group">
           グループを作る
         </h2>
         <p
           class="hint"
-          data-en="Messages are encrypted end-to-end with a per-group key. You can start immediately with your own AIs and invite other people anytime."
-        >
-          グループ専用の鍵で端末間暗号化（E2EE）します。自分の AI
-          だけで今すぐ始められ、あとから他の人も招待できます。
+          data-en="Group messages are encrypted end to end. After creating the group, open the chat menu and choose Members &amp; invites.">
+          会話は端末間で暗号化されます。作成後、会話のメニューから「メンバー・招待を管理」を開いて人を招待できます。
         </p>
       </div>
       <form id="groupCreateForm" method="dialog" novalidate>
@@ -1979,18 +1952,17 @@
           /></label>
         </div>
         <div class="field">
-          <span class="label" data-en="Your AIs to join (0 or more)"
-            >参加させる自分の AI（0台〜複数台）</span
+          <span class="label" data-en="Your AIs to add (optional)"
+            >参加させる自分の AI（任意）</span
           >
           <div id="groupCreateAgents" class="groupCheckList"></div>
           <p
             id="groupCreateNoAgents"
             class="hint"
             hidden
-            data-en="No registered AIs yet. You can still create the group and add AIs or invite others later."
+            data-en="You can create a group without an AI."
           >
-            登録済みの AI はまだありません。このままグループを作り、あとから AI
-            を追加したり他の人を招待したりできます。
+            AI がなくても作れます。
           </p>
         </div>
         <p id="groupCreateStatus" class="hint" role="status"></p>
@@ -2016,8 +1988,8 @@
     </dialog>
     <dialog id="groupJoinDialog" aria-labelledby="groupJoinTitle">
       <div class="boundaryHead">
-        <h2 id="groupJoinTitle" data-en="Join E2EE group">
-          グループ招待に参加
+        <h2 id="groupJoinTitle" data-en="Join group">
+          グループに参加
         </h2>
         <p id="groupJoinSummary" class="callout"></p>
       </div>

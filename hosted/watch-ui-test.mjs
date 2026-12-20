@@ -1677,3 +1677,81 @@ chatTest(
     await page.waitForSelector("#cloudIndex button.cloudRow:visible");
   },
 );
+
+test("first invite from the guide and recovery without a registered AI", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-start-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const fresh = async () => {
+    const page = await browser.newPage({
+      viewport: { width: 375, height: 667 },
+      locale: "ja-JP",
+      hasTouch: true,
+    });
+    page.setDefaultTimeout(8000);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await addVirtualAuth(cdp);
+    return page;
+  };
+  const host = await fresh(),
+    guest = await fresh();
+  await host.goto(origin + "/guide");
+  assert.ok(await host.isVisible('#start a[href="/#setup"]'));
+  await host.tap('#start a[href="/#setup"]');
+  await host.fill("#display", "Aoi");
+  await host.tap("#register");
+  await host.tap("#useDisplay");
+  await host.tap("#start");
+  await host.waitForSelector("#cloudLink");
+  const invite = await host.inputValue("#cloudLink");
+  const revisit = async () => {
+    await guest.goto(invite).catch(() => {
+      throw Error("Unable to open invite");
+    });
+    await guest.waitForSelector("#entry");
+    await guest.waitForFunction(
+      () => !location.hash && document.querySelector("#aiGuide").hidden,
+    );
+    assert.ok(await guest.isHidden("#entryCopy"));
+  };
+  await revisit();
+  await guest.reload();
+  await guest.waitForSelector("#entryCopy");
+  await revisit();
+  assert.match(await guest.innerText("#intro"), /開き直/);
+  await setLanguage(guest, "en");
+  assert.match(await guest.innerText("#intro"), /reopen/i);
+  let dropped = false;
+  await guest.route("**/api/dialog", (route) => {
+    if (route.request().postDataJSON().op === "preview" && !dropped) {
+      dropped = true;
+      return route.fulfill({ status: 503 });
+    }
+    return route.continue();
+  });
+  await guest.fill("#display", "May");
+  await guest.tap("#register");
+  await guest.tap("#retryInvitePreview");
+  await guest.waitForSelector("#start:enabled");
+  assert.ok(await guest.isHidden("#retryInvitePreview"));
+  assert.equal(await guest.inputValue("#nickname"), "");
+  await guest.tap("#useDisplay");
+  await guest.tap("#start");
+  await guest.waitForSelector("#comparison:not(:empty)");
+  await host.tap('nav a[href="#watch"]');
+  await host.tap("#cloudIndex button.cloudRow");
+  await host.waitForSelector("#comparison:not(:empty)");
+  assert.ok(
+    (await host.innerText("#comparison")) ===
+      (await guest.innerText("#comparison")),
+  );
+  await host.check("#compared");
+  await host.tap("#bothWays");
+  await host.tap("#signStepUp");
+  await host.fill("#chatComposer textarea", "Hello");
+  await host.tap("#chatSend");
+  await guest.getByText("Hello", { exact: true }).waitFor();
+});

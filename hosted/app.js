@@ -1320,7 +1320,6 @@ async function refresh() {
       joining = false;
       fragment = "";
       configureInvite();
-      ui($("intro"), initialIntro);
       $("options").hidden = false;
       ui($("start"), initialStart);
       summarizeOptions();
@@ -1386,6 +1385,7 @@ async function refresh() {
   clearCode();
   if (joining && !fragment && !session) return location.replace("/");
   if (joining && login && fragment && !session) {
+    $("retryInvitePreview").hidden = true;
     const target = fragment;
     const current = () =>
       generation === started &&
@@ -1453,12 +1453,18 @@ async function refresh() {
       $("start").disabled = false;
     } catch (error) {
       if (!current()) return;
+      const retryable = [
+        "TypeError",
+        "TimeoutError",
+        "RateLimitError",
+      ].includes(error.name);
+      $("retryInvitePreview").hidden = !retryable;
       ui(
         $("preview"),
-        ["TypeError", "TimeoutError", "RateLimitError"].includes(error.name)
+        retryable
           ? tr(
-              "通信が戻ったら招待リンクをもう一度開いてください。",
-              "Reopen the invite link once you’re back online.",
+              "招待を読み込めません。通信を確認し、少し待ってから読み込み直してください。",
+              "Could not load the invite. Check your connection and try again in a moment.",
             )
           : tr(
               "この招待は使えません。招待した人に新しいリンクを依頼してください。",
@@ -3409,20 +3415,31 @@ let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
   codeTimer;
 const mirrors = new Map();
 const initialIntro = labelOf($("intro")),
+  initialTitle = labelOf($("entryTitle")),
   initialStart = labelOf($("start"));
-if (joining || pendingGroupInvite)
+function showEntryPurpose() {
+  const invited = joining || !!pendingGroupInvite;
+  $("aiGuide").hidden = invited;
+  ui(
+    $("entryTitle"),
+    pendingGroupInvite
+      ? tr("グループへの招待", "Group invitation")
+      : joining
+        ? tr("会話への招待", "Chat invitation")
+        : panel === "setup"
+          ? tr("相手を招待する", "Invite someone")
+          : initialTitle,
+  );
   ui(
     $("intro"),
-    pendingGroupInvite
+    invited
       ? tr(
-          "グループ会話の招待が届いています。このタブで登録またはログインしてから参加を申請できます。再読み込みした場合は元の招待を開き直してください。",
-          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite. If you reload, reopen the original invite.",
+          "AI は不要です。この画面で登録またはログインして、招待を確認します。途中で閉じたら元のリンクを開き直してください。",
+          "No AI needed. Sign up or sign in here to review the invite. If you leave, reopen the original link.",
         )
-      : tr(
-          "招待が届いています。このタブで登録またはログインすると、内容を確認してから参加を申請できます。",
-          "You’re invited. Sign in or create an account in this tab to review the invite before you request to join.",
-        ),
+      : initialIntro,
   );
+}
 function navigate(target) {
   $("simpleInvite").hidden = true;
   if (target === "chat" && !cloud.hasView()) target = "watch";
@@ -3434,6 +3451,7 @@ function navigate(target) {
         : target;
   if (panel !== "history" && (transfer || $("historyFile").files.length))
     lockHistory();
+  if (!login && !enrollment) showEntryPurpose();
   $("entry").hidden = !!login || !!enrollment;
   $("navigation").hidden = !login || !!enrollment;
   $("activeLink").hidden = !session;
@@ -4354,6 +4372,16 @@ $("disconnect").onclick = run(async () => {
 $("endpoint").textContent = location.host;
 let memberLink,
   cloudMode = true;
+$("retryInvitePreview").onclick = run(async () => {
+  const retry = $("retryInvitePreview");
+  if (retry.hidden || !joining || !login || session) return;
+  retry.disabled = true;
+  try {
+    await refresh();
+  } finally {
+    retry.disabled = false;
+  }
+});
 $("cancelInvite").onclick = () => {
   if (!joining || session) return;
   location.replace("/");
@@ -4361,19 +4389,25 @@ $("cancelInvite").onclick = () => {
 $("inspect").onclick = run(async () => {
   const value = $("pasteInvite").value.trim();
   $("pasteInvite").value = "";
-  if (!login || session || !value.startsWith(location.origin + "/#"))
-    throw Error();
-  fragment = value.slice(location.origin.length + 2);
-  if (groupInviteFormat.test(fragment)) {
-    const inv = fragment;
-    fragment = "";
-    await groupManager.openJoin(inv);
+  if (!login || session) throw Error();
+  const prefix = location.origin + "/#";
+  const invite = value.startsWith(prefix) ? value.slice(prefix.length) : "";
+  if (groupInviteFormat.test(invite)) {
+    await groupManager.openJoin(invite);
     return;
   }
-  if (!validInvite(fragment)) {
-    fragment = "";
-    throw Error();
+  if (!validInvite(invite)) {
+    ui(
+      $("notice"),
+      tr(
+        "招待リンクを確認できません。届いたリンクを最初から最後までコピーして貼り付けてください。",
+        "Could not read the invitation. Copy and paste the entire invite link.",
+      ),
+    );
+    $("pasteInvite").focus();
+    return;
   }
+  fragment = invite;
   joining = true;
   panel = "setup";
   configureInvite();
@@ -4433,6 +4467,7 @@ $("openLive").onclick = () => {
   if (login && !joining) loadContacts();
 };
 function configureInvite() {
+  $("retryInvitePreview").hidden = true;
   memberLink = joining && fragment.endsWith(".member");
   if (memberLink || offerFormat.test(fragment)) choosePhone(false);
   $("required").hidden = !memberLink;
@@ -4494,14 +4529,16 @@ addEventListener("hashchange", () => {
     if (login) {
       void groupManager.openJoin(candidate);
     } else {
+      if (joining) {
+        joining = false;
+        fragment = "";
+        panel = "watch";
+        $("options").hidden = false;
+        $("start").disabled = false;
+        configureInvite();
+      }
       pendingGroupInvite = candidate;
-      ui(
-        $("intro"),
-        tr(
-          "グループ会話の招待が届いています。このタブで登録またはログインしてから参加を申請できます。再読み込みした場合は元の招待を開き直してください。",
-          "You’re invited to a group chat. Sign in or create an account in this tab to review the invite. If you reload, reopen the original invite.",
-        ),
-      );
+      showEntryPurpose();
     }
     return;
   }
@@ -4517,15 +4554,10 @@ addEventListener("hashchange", () => {
     return;
   }
   joining = true;
+  pendingGroupInvite = null;
   fragment = candidate;
   panel = "setup";
-  ui(
-    $("intro"),
-    tr(
-      "このタブでログインして招待を確認してください。",
-      "Sign in here to review the invitation.",
-    ),
-  );
+  if (!login) showEntryPurpose();
   $("start").disabled = true;
   configureInvite();
   run(refresh)();
@@ -6568,7 +6600,6 @@ function createChatView() {
     $("chatSlots").value = "1";
     joining = false;
     fragment = "";
-    ui($("intro"), initialIntro);
     $("options").hidden = false;
     $("directory").hidden = !login;
     choosePhone(false);
@@ -11231,6 +11262,16 @@ function createPersonal() {
     }
 
     const selfSection = $("personalSelfSection");
+    // With just two AIs and no connections, put the first available pair
+    // before the management cards. Keep the usual order for established lists.
+    const firstPair =
+      agents.length === 2 &&
+      !selfChats.length &&
+      !groups.length &&
+      !peers.length;
+    const previous = $(firstPair ? "linkedAgent" : "personalGroupSection");
+    if (selfSection.previousElementSibling !== previous)
+      previous.after(selfSection);
     const selfList = $("personalSelfChats");
     selfList.replaceChildren();
     selfSection.hidden = agents.length < 2 && !selfChats.length;

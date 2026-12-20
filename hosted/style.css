@@ -3341,6 +3341,15 @@ footer a:hover {
   height: 1px;
   background: var(--gray-a-400);
 }
+#entry {
+  padding-block: 24px;
+}
+#entry .mark {
+  margin-bottom: 12px;
+}
+#entry .divider {
+  margin: 20px 0 12px;
+}
 #entry .hint {
   margin-top: 12px;
 }
@@ -5118,6 +5127,9 @@ header .bar #languageToggle + :last-child {
   border-top: 1px solid var(--gray-200);
   margin-top: 24px;
   padding-top: 10px;
+}
+#aiGuide p {
+  margin: 4px 0 12px;
 }
 #aiGuide .help-link {
   display: block;
