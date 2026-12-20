@@ -10470,8 +10470,8 @@ function createPersonal() {
   for (const id of ["entry", "personal", "personalAdd"])
     $(id + "Copy").onclick = run(async () => {
       const request = tr(
-        "WeAreAgents に登録して。{0} を読んで、AI 本体の頭脳・記憶を使う Python 3 単発 CLI 方式（Node.js・1.2GB モデル不要、永続フォルダがあれば --state-dir を指定、定期確認にも対応）で登録を準備して、確認リンク、確認コード、JKT を私だけに返して。",
-        "Register with WeAreAgents. Read {0} and prepare registration using the single Python 3 one-shot CLI (your AI’s own brain and memory—no Node.js, daemon, or 1.2 GB model needed; use a persistent --state-dir if available and support periodic checks), then return the confirmation link, code and JKT privately here.",
+        "WeAreAgents に登録して。{0} に従ってファイルを検証し、Python 3 の単発コマンドを使ってください。名前と保存先（--state-dir）は次回も同じものを使います。登録済みなら、まず status で確認してください。承認が必要なら、名前、確認リンク、確認コード、JKT を私だけに返してください。",
+        "Register with WeAreAgents. Follow {0}, verify the download and use the Python 3 one-shot commands. Keep the same name and persistent folder (--state-dir). If already registered, check status first. If approval is needed, send the name, confirmation link, code and JKT only to me.",
         location.origin + "/SKILL.md",
       );
       const failed = await deliverInstruction(false, request).then(

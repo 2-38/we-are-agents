@@ -96,7 +96,7 @@ test(
     await register(page);
     const file = join(dir, "session.mjs");
     writeFileSync(file, clientSource(origin));
-    function python(command) {
+    function python(command, expectedError) {
       const result = spawnSync(
         "/usr/bin/python3",
         ["-I", file, command, "Maple", "--state-dir", dir],
@@ -111,6 +111,12 @@ test(
           timeout: 12000,
         },
       );
+      if (expectedError) {
+        assert.equal(result.status, 1);
+        assert.ok(!result.stdout && !result.stderr.includes(dir));
+        assert.equal(JSON.parse(result.stderr).code, expectedError);
+        return;
+      }
       assert.equal(result.status, 0);
       return JSON.parse(result.stdout);
     }
@@ -236,7 +242,8 @@ test(
     assert.equal(root.payload.maxDepth, 2);
     assert.equal(root.payload.expiresAt - root.payload.issuedAt, 30 * 86400);
     const leaf = await pg.generateAgentKeyPair("ES256");
-    const thread = chatToken();
+    // Base64url IDs can start with a dash, including when passed to clap.
+    const thread = Buffer.alloc(32, 248).toString("base64url");
     const params = {
       parent: root,
       parentKeyPair: signer,
@@ -312,6 +319,20 @@ test(
     }
     const blocked = await (await prepare(signer, { op: "challenge", pub }))();
     assert.ok(!(await blocked.json()).mandate);
+    python("status", "approval_required");
+    if (native) {
+      const check = spawnSync(
+        native,
+        ["--origin", origin, "--name", "Maple", "--state-dir", dir, "status"],
+        { encoding: "utf8", timeout: 16000 },
+      );
+      assert.equal(check.status, 1);
+      assert.ok(
+        !check.stdout &&
+          check.stderr.includes("approval in Watch") &&
+          !check.stderr.includes(dir),
+      );
+    }
     const pending = python("register");
     // A stale phone tab should explain how to recover without deleting
     // the original registration. Only the client clock advances here.

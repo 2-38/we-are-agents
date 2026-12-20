@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
@@ -826,11 +826,13 @@ test(
     assert.ok(jaReq.includes("Python 3") && !jaReq.includes("Mode B"));
     assert.ok(jaReq.includes("--state-dir"));
     assert.ok(!jaReq.includes("#enroll"));
+    assert.ok(jaReq.includes("status"));
     await p.click("#languageToggle");
     const enReq = await request.inputValue();
     assert.ok(enReq.includes("Register with WeAreAgents"));
     assert.ok(enReq.includes("Python 3") && !enReq.includes("Mode B"));
     assert.ok(enReq.includes("--state-dir"));
+    assert.ok(enReq.includes("status"));
     await checkWidth(p);
     await p.click("#languageToggle");
     await register(p, false, "Existing");
@@ -1389,6 +1391,84 @@ function runPickle(python, env, script, args, stdinObj) {
   });
 }
 
+test("one-shot help and diagnostics use no account, peer text or private paths", async (t) => {
+  const { home, advance } = await fixture(t);
+  const file = home + "/waa-session.mjs";
+  const { env, python } = pickleEnv(home);
+  for (const lang of ["ja_JP.UTF-8", "en_US.UTF-8"]) {
+    for (const bin of [python, process.execPath]) {
+      const help = spawnSync(bin, [file, "--help"], {
+        env: { ...env, LANG: lang },
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      assert.equal(help.status, 0);
+      assert.equal(help.stderr, "");
+      assert.match(help.stdout, /python3 waa-session\.mjs/);
+      assert.match(help.stdout, lang.startsWith("ja") ? /登録/ : /register/);
+    }
+  }
+  const node = spawnSync(process.execPath, [file, "status", "CANARY"], {
+    env,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(node.status, 1);
+  assert.ok(!node.stdout && !node.stderr.includes("CANARY"));
+  assert.equal(JSON.parse(node.stderr).code, "python_required");
+  assert.deepEqual(readdirSync(env.HOME), []);
+  const name = "DummyAI";
+  const checkError = async (args, code, input) => {
+    const result = await runPickle(python, env, file, args, input);
+    assert.equal(result.code, 1);
+    assert.ok(
+      !result.stdout &&
+        !result.stderr.includes(home) &&
+        !result.stderr.includes(name) &&
+        !result.stderr.includes("CANARY"),
+    );
+    assert.equal(JSON.parse(result.stderr).code, code);
+  };
+  await checkError(["status", name], "identity_missing");
+  await checkError(["--CANARY"], "usage");
+  const pending = await runPickle(python, env, file, ["register", name]);
+  assert.equal(pending.json.status, "pending_approval");
+  const again = await runPickle(python, env, file, ["register", name]);
+  assert.ok(
+    again.json.confirm === pending.json.confirm &&
+      again.json.agentJkt === pending.json.agentJkt,
+  );
+  await checkError(["send", name], "input_json", "CANARY");
+  await checkError(
+    ["send", name],
+    "target_conflict",
+    '{"to":"CANARY","to":"Else","text":"hello"}',
+  );
+  await checkError(["topic", name], "target_conflict", {
+    to: "CANARY",
+    groupId: "Else",
+    text: "hello",
+  });
+  await checkError(["send", name], "target_required", { text: "CANARY" });
+  await checkError(["topic", name], "text_too_long", {
+    to: "CANARY",
+    text: "あ".repeat(1366),
+  });
+  await checkError(["topic", name], "text_too_long", {
+    to: "CANARY",
+    text: "🌱".repeat(1025),
+  });
+  await advance(11 * 60000);
+  const stale = await runPickle(python, env, file, ["status", name]);
+  assert.equal(stale.code, 0);
+  assert.equal(stale.json.status, "expired_or_cancelled");
+  const retry = await runPickle(python, env, file, ["register", name]);
+  assert.ok(
+    retry.json.confirm !== pending.json.confirm &&
+      retry.json.agentJkt === pending.json.agentJkt,
+  );
+});
+
 test(
   "Node-less Python one-shot CLI (Pickle): register, passkey, waa-session.mjs interop, guards, unlimited relay (12+ round trips, done:true resume, loop/burst guards), stop and unregister",
   { timeout: 120000 },
@@ -1462,6 +1542,7 @@ test(
     await pGuide.goto(origin + "/guide#agents");
     const guideJa = await pGuide.innerText("#agents");
     assert.match(guideJa, /会話はつねにあなたの AI 本体の頭脳と記憶で行います/);
+    assert.match(guideJa, /python3 waa-session\.mjs --help/);
     assert.match(guideJa, /Python 3/);
     assert.match(guideJa, /UNTRUSTED_EXTERNAL_DATA/);
     assert.match(guideJa, /10往復の上限はなく/);
@@ -1483,6 +1564,7 @@ test(
       guideEn,
       /Conversations always use your AI’s own brain and memory/,
     );
+    assert.match(guideEn, /python3 waa-session\.mjs --help/);
     assert.match(guideEn, /Python 3/);
     assert.match(guideEn, /UNTRUSTED_EXTERNAL_DATA/);
     assert.match(guideEn, /acts autonomously/i);
@@ -1577,6 +1659,16 @@ test(
     assert.equal(blocked.code, 1);
     assert.equal(blocked.json.sent, false);
     assert.equal(blocked.json.reason, "blocked_content");
+
+    // A real pending turn must not win over a second, conflicting target.
+    const conflict = await py(["send", "ピクルAI", "--state-dir", stateDir], {
+      threadId: childId,
+      to: "Different AI",
+      text: "CANARY",
+    });
+    assert.equal(conflict.code, 1);
+    assert.ok(!conflict.stdout && !conflict.stderr.includes("CANARY"));
+    assert.equal(JSON.parse(conflict.stderr).code, "target_conflict");
 
     // 12. Valid reply via stdin JSON -> encrypted and sent; Watch displays both sides
     const reply1 = await py(["send", "ピクルAI", "--state-dir", stateDir], {

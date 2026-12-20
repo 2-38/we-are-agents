@@ -19,12 +19,29 @@ use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+// Only fixed guidance may reach stderr. Underlying errors can contain paths
+// or service details that must stay out of terminal transcripts.
+#[derive(Debug)]
+struct Advice(&'static str);
+impl std::fmt::Display for Advice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Advice {}
+
 #[derive(Parser)]
+#[command(
+    about = "Verify the public build, enroll an AI, check its grant or delegate offline.",
+    after_help = "For messages use the verified Python client. Run python3 waa-session.mjs --help."
+)]
 struct Options {
     #[arg(long, default_value = "https://weareagents.2-38.com")]
     origin: String,
+    /// Private directory (0700). Reuse the original --state-dir on every run.
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    /// Exact registered AI name. Required with --state-dir for register, status and delegate.
     #[arg(long)]
     name: Option<String>,
     /// Acknowledge an independently operated HTTPS origin. Never applies to the public service.
@@ -66,7 +83,7 @@ enum Command {
         chain: PathBuf,
         #[arg(long)]
         child_public: PathBuf,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         thread: String,
         #[arg(long)]
         output: PathBuf,
@@ -199,7 +216,9 @@ fn run(
     if public && !matches!(args.command, Command::Delegate { .. }) {
         verify(expected, None)?;
     }
-    let identity = device(&args)?;
+    let identity = device(&args).map_err(|_| Advice(
+        "Check the original --name and private --state-dir (0700). Keep existing keys. For a new AI, use register."
+    ))?;
     let key = AgentKeyPair::from_private_jwk(&identity.sign)?;
     if let Command::Delegate {
         chain,
@@ -269,7 +288,16 @@ fn run(
         if let Some(header) = mandate {
             req = req.header("X-Passgrant-Mandate", header)
         }
-        let response = req.body(bytes).send()?;
+        let response = req.body(bytes).send().map_err(|_| Advice(
+            "Connection failed. Check the network and try status with the same name and folder."
+        ))?;
+        if response.status() == 400
+            && matches!(args.command, Command::Status { .. })
+            && mandate.is_none()
+            && body["op"] == "proof"
+        {
+            return Err(Advice("Check approval in Watch. To renew, run register with the original name and folder.").into());
+        }
         if response.status() != 200 {
             return Err("request rejected".into());
         }
@@ -322,13 +350,24 @@ fn run(
         )?;
         println!("JKT {} pending approval {mark}", key.jkt());
     } else {
-        return Err("not linked".into());
+        return Err(Advice("No active link. Check the pending request in Watch and confirm the AI is still registered.").into());
     }
     Ok(())
 }
 fn main() {
-    if run(Options::parse(), provenance::verify_public).is_err() {
-        eprintln!("Unable to complete the requested Passgrant operation.");
+    let options = Options::try_parse().unwrap_or_else(|err| {
+        if err.exit_code() == 0 {
+            err.exit();
+        }
+        eprintln!("Check the arguments with waa-passgrant --help.");
+        std::process::exit(err.exit_code());
+    });
+    if let Err(err) = run(options, provenance::verify_public) {
+        if let Some(advice) = err.downcast_ref::<Advice>() {
+            eprintln!("{advice}");
+        } else {
+            eprintln!("Unable to complete the requested Passgrant operation.");
+        }
         std::process::exit(1);
     }
 }

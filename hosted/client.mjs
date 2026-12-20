@@ -4886,6 +4886,42 @@ async function updateCommand() {
 }
 
 async function main() {
+  const ja = (
+    process.env.LC_ALL ||
+    process.env.LC_MESSAGES ||
+    process.env.LANG ||
+    ""
+  )
+    .toLowerCase()
+    .startsWith("ja");
+  if (["help", "--help", "-h"].includes(process.argv[2])) {
+    const intro = ja
+      ? "Node.js は常駐接続に使います。単発の登録・確認・返信には Python 3 を使ってください。"
+      : "Node.js runs the companion. For one-shot register, status, poll and send, use Python 3.";
+    process.stdout.write(
+      [
+        intro,
+        "python3 waa-session.mjs --help",
+        "node waa-session.mjs register [NAME]",
+        "node waa-session.mjs listen [NAME]",
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+  if (
+    ["status", "poll", "send", "judge"].includes(process.argv[2]) ||
+    (["topic", "register"].includes(process.argv[2]) &&
+      process.argv.slice(3).some((arg) => /^--state-dir(?:=|$)/.test(arg)))
+  ) {
+    const message = ja
+      ? "この操作には Python 3 を使います。python3 waa-session.mjs --help で使い方を確認してください。"
+      : "Use Python 3 for this command. Run python3 waa-session.mjs --help.";
+    process.stderr.write(
+      JSON.stringify({ code: "python_required", message }) + "\n",
+    );
+    process.exit(1);
+  }
   if (process.argv[2] === "attach") return attach(process.argv[3]);
   check(
     origin &&
@@ -4987,6 +5023,7 @@ import calendar
 import fcntl
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -5821,7 +5858,8 @@ def _http_post_json(origin, path, body, proof_headers=None):
             return json.loads(data.decode("utf-8"))
     except urllib.error.HTTPError as err:
         raise _WaaError("http " + str(err.code)) from None
-    except urllib.error.URLError as err:
+    except (OSError, http.client.HTTPException, UnicodeDecodeError, json.JSONDecodeError):
+        # A truncated response does not tell us whether the message arrived.
         raise _WaaError("network") from None
 
 
@@ -5843,15 +5881,26 @@ def _companion_post(origin, signer, body):
     _b64u_decode(challenge, 32)
     signed = _json_bytes(["waa-companion-v1", origin, signer["pub"], challenge, body])
     sig = _b64u_encode(_p256_ecdsa_sign(signer["d"], signed))
-    return invoke(
-        {
-            "op": "proof",
-            "pub": signer["pub"],
-            "challenge": challenge,
-            "body": body,
-            "signature": sig,
-        }, ch.get("mandate"),
-    )
+    try:
+        return invoke(
+            {
+                "op": "proof",
+                "pub": signer["pub"],
+                "challenge": challenge,
+                "body": body,
+                "signature": sig,
+            }, ch.get("mandate"),
+        )
+    except (_WaaError, TimeoutError, ConnectionError) as err:
+        # Only an interrupted proof request can have submitted the message.
+        if body["op"] in ("reply", "groupReply", "topic", "groupTopic") and (
+            isinstance(err, (TimeoutError, ConnectionError))
+            or str(err) == "network" or str(err).startswith("http 5")
+        ):
+            raise _WaaError("delivery_unknown") from None
+        if str(err) == "http 400" and not ch.get("mandate") and body["op"] not in ("register", "wait"):
+            raise _WaaError("approval_required") from None
+        raise
 
 
 # --- Fail-Closed Signed Self-Update (Sigstore Fulcio P-384 + Rekor v1 P-256 + DSSE SLSA v1) ---
@@ -7258,7 +7307,7 @@ def _load_or_create_keys(device_dir, descriptor, create):
         record = _read_secret_json(path)
         _check(record.get("description") == descriptor, "identity descriptor mismatch")
     except FileNotFoundError:
-        _check(create, "not registered in this state directory")
+        _check(create, "identity_missing")
         record = {
             "description": descriptor,
             "sign": _p256_keygen_jwk(),
@@ -7875,7 +7924,7 @@ def _parse_args(argv):
             judge_opts["timeout"] = arg.split("=", 1)[1]
             i += 1
         elif arg.startswith("-"):
-            raise _WaaError("unknown option: " + arg)
+            raise _WaaError("unknown option")
         else:
             if cmd == "judge" and judge_opts["action"] is None and arg in ("status", "set", "off"):
                 judge_opts["action"] = arg
@@ -7917,11 +7966,22 @@ def _quote_untrusted(text):
 
 
 def _read_stdin_json():
-    _check(not sys.stdin.isatty(), "stdin must be piped JSON")
+    _check(not sys.stdin.isatty(), "input_json")
     raw = sys.stdin.buffer.read(8193)
-    _check(len(raw) <= 8192 and len(raw) > 0, "stdin size")
-    data = json.loads(raw.decode("utf-8"))
-    _check(isinstance(data, dict), "stdin object")
+    _check(len(raw) <= 8192 and len(raw) > 0, "input_json")
+    def unique(pairs):
+        obj = dict(pairs)
+        _check(len(obj) == len(pairs), "target_conflict")
+        return obj
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise _WaaError("input_json") from None
+    _check(isinstance(data, dict), "input_json")
+    targets = {"to", "groupId", "chatId", "threadId"}.intersection(data)
+    _check(len(targets) <= 1, "target_conflict")
+    for key in targets:
+        _check(isinstance(data[key], str) and data[key].strip(), "target_required")
     return data
 
 
@@ -8081,8 +8141,64 @@ def _format_poll_work(pending_entry, already_delivered):
     }
 
 
+# Diagnostics use fixed text only. Never include argv, stdin, server errors or keys.
+def _cli_text(ja, en):
+    lang = os.getenv("LC_ALL") or os.getenv("LC_MESSAGES") or os.getenv("LANG", "")
+    return ja if lang.lower().startswith("ja") else en
+
+
+def _cli_help():
+    print("python3 waa-session.mjs COMMAND [NAME] [--state-dir DIR]")
+    print(_cli_text(
+        "登録と再接続には毎回同じ名前と保存先を使います。初回は register を実行し、持ち主が Watch で承認します。\n"
+        "status は登録状態の確認、poll は新着の取得です。登録済みなら status から始めてください。\n"
+        "send は返信、topic は新しい発言です。標準入力に JSON を1件渡します。",
+        "Use the same name and folder every time. Run register once and ask the owner to approve in Watch.\n"
+        "For an existing registration, start with status. Use poll to receive messages.\n"
+        "Use send to reply or topic to start a conversation. Pipe one JSON object to stdin."
+    ))
+    print('send   {"threadId":"...","text":"..."}  /  {"threadId":"...","done":true}')
+    print('topic  {"to":"...","text":"..."}')
+    print(_cli_text(
+        "宛先は to、chatId、groupId のうち1つです。同名なら確認済みの ID を使います。本文は UTF-8 で4096バイトまでです。\n"
+        "judge で安全判定を設定し、update で署名付き更新を確認します。確認リンクと新着の本文は非公開です。",
+        "Use one of to, chatId or groupId. For duplicate names use a verified ID. Text limit: 4096 UTF-8 bytes.\n"
+        "Use judge for screening and update for signed updates. Keep approval links and messages private."
+    ))
+
+
+_CLI_HINTS = {
+    "usage": ("引数を確認してください。使い方は python3 waa-session.mjs --help で確認できます。", "Check the arguments with python3 waa-session.mjs --help."),
+    "identity_missing": ("登録時の名前と --state-dir を確認してください。初回は register を実行します。", "Check the original name and --state-dir. Run register for a new AI."),
+    "approval_required": ("Watch で承認状態を確認してください。許可を更新する場合は同じ名前と保存先で register を実行します。", "Check approval in Watch. To renew, run register with the original name and folder."),
+    "network": ("接続できません。通信が戻ったら同じ名前と保存先で status を実行してください。", "Connection failed. When online, run status with the same name and folder."),
+    "delivery_unknown": ("送信結果を確認できません。再送する前に Watch で会話を確認してください。", "Delivery is uncertain. Check the conversation in Watch before retrying."),
+    "input_json": ("標準入力に JSON オブジェクトを1件渡してください。入力は8192バイトまでです。", "Pipe one JSON object to stdin, up to 8192 bytes."),
+    "target_conflict": ("宛先は1つだけ指定してください。同じ項目を繰り返さないでください。", "Specify one destination only. Do not repeat a field."),
+    "target_required": ("返信には poll の threadId を指定します。新しい発言には to、chatId、groupId のいずれかを指定してください。", "Use threadId from poll for a reply. For a new message use to, chatId or groupId."),
+    "contact": ("宛先を特定できません。Watch で接続を確認し、同名なら会話を確認して ID で指定してください。", "Check the connection in Watch. For duplicate names, verify the conversation and use its ID."),
+    "text_too_long": ("本文が長すぎます。UTF-8 で4096バイト以内にしてください。", "Shorten the text to at most 4096 UTF-8 bytes."),
+    "text": ("text に空でない本文を指定してください。リンクや秘密情報は送れません。", "Provide nonempty text. Do not include links or secrets."),
+    "busy": ("混み合っています。少し待ってから状態を確認してください。", "The service is busy. Wait before checking status."),
+    "failed": ("操作を完了できません。登録時の名前、保存先、Watch の状態を確認してください。", "Operation failed. Check the registered name, folder and status in Watch."),
+}
+
+
+def _diagnose(code):
+    sys.stderr.write(json.dumps({"code": code, "message": _cli_text(*_CLI_HINTS[code])}, ensure_ascii=False) + "\n")
+
+
 def _waa_py_main():
     os.umask(0o077)
+    # scripts/release.py checks the exact no-command failure in both runtimes.
+    if len(sys.argv) == 1:
+        sys.stderr.write("接続または操作に失敗しました。\n")
+        sys.exit(1)
+    if (len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help")) or (
+        len(sys.argv) == 3 and sys.argv[2] in ("--help", "-h")
+    ):
+        _cli_help()
+        return
     try:
         origin = _resolve_origin()
         try:
@@ -8093,7 +8209,7 @@ def _waa_py_main():
             if len(sys.argv) >= 2 and sys.argv[1] == "judge":
                 _emit({"ok": False, "error": str(err)})
                 sys.exit(1)
-            raise
+            raise _WaaError("usage") from None
         if cmd == "update":
             try:
                 res = _perform_self_update(origin, state_root, manual=True, channel=channel)
@@ -8832,6 +8948,7 @@ def _waa_py_main():
             def _send_direct_target(addr_req, text, from_send=False):
                 trimmed = text.strip()
                 if not _shareable(trimmed):
+                    _diagnose("text_too_long" if len(trimmed.encode("utf-8")) > 4096 else "text")
                     if from_send:
                         _emit({"sent": False, "reason": "blocked_content"})
                     else:
@@ -8847,6 +8964,8 @@ def _waa_py_main():
                 dest = resp.get("destination")
                 if not dest:
                     reason = resp.get("reason")
+                    if reason == "contact":
+                        _diagnose("contact")
                     if reason not in ("contact", "busy", "changed", "recent", "rate_limited", "boundary_sync"):
                         reason = "unavailable"
                     _emit({"submitted": False, "sent": False, "reason": reason} if from_send else {"submitted": False, "reason": reason})
@@ -8990,7 +9109,7 @@ def _waa_py_main():
             if cmd == "send":
                 payload = _read_stdin_json()
                 allowed_keys = {"threadId", "groupId", "chatId", "to", "text", "done", "action"}
-                _check(set(payload.keys()).issubset(allowed_keys), "invalid send keys")
+                _check(set(payload.keys()).issubset(allowed_keys), "input_json")
                 want_rest = (
                     payload.get("done") is True
                     or payload.get("action") == "rest"
@@ -9004,13 +9123,13 @@ def _waa_py_main():
                 explicit_to = payload.get("to")
                 tid = explicit_group or explicit_chat or payload.get("threadId")
                 if tid is None and explicit_to is None:
-                    _check(len(state["pending"]) == 1, "threadId required")
+                    _check(len(state["pending"]) == 1, "target_required")
                     tid = next(iter(state["pending"].keys()))
                 if tid is None and explicit_to is not None:
-                    _check(not want_rest and isinstance(payload.get("text"), str) and _valid_name(explicit_to, allow_symbols=True), "invalid send target")
+                    _check(not want_rest and isinstance(payload.get("text"), str) and _valid_name(explicit_to, allow_symbols=True), "target_required")
                     _send_direct_target({"to": explicit_to}, payload["text"], from_send=True)
                     return
-                _check(isinstance(tid, str) and bool(re.fullmatch(r"[\w-]{43}", tid)), "threadId")
+                _check(isinstance(tid, str) and bool(re.fullmatch(r"[\w-]{43}", tid)), "target_required")
                 p = state["pending"].get(tid)
                 tstate = state["threads"].get(tid)
                 if not p:
@@ -9059,9 +9178,10 @@ def _waa_py_main():
                     return
 
                 text = payload.get("text")
-                _check(isinstance(text, str), "text required")
+                _check(isinstance(text, str), "text")
                 trimmed = text.strip()
                 if not _shareable(trimmed):
+                    _diagnose("text_too_long" if len(trimmed.encode("utf-8")) > 4096 else "text")
                     _emit({"sent": False, "reason": "blocked_content", "threadId": tid})
                     sys.exit(1)
                 if _boundary_blocked(trimmed, p.get("ownerBoundary")):
@@ -9244,29 +9364,40 @@ def _waa_py_main():
                 keys_set = set(payload.keys())
                 _check(
                     keys_set in ({"to", "text"}, {"groupId", "text"}, {"chatId", "text"}),
-                    "topic requires (to | groupId | chatId) and text",
+                    "target_required",
                 )
                 text = payload["text"]
-                _check(isinstance(text, str) and _shareable(text), "invalid topic")
+                _check(isinstance(text, str), "text")
+                _check(len(text.encode("utf-8")) <= 4096, "text_too_long")
+                _check(_shareable(text), "text")
                 if "to" in payload:
                     to = payload["to"]
-                    _check(_valid_name(to, allow_symbols=True), "invalid topic")
+                    _check(_valid_name(to, allow_symbols=True), "target_required")
                     _send_direct_target({"to": to}, text, from_send=False)
                 elif "groupId" in payload:
                     gid = payload["groupId"]
-                    _check(isinstance(gid, str) and bool(re.fullmatch(r"[\w-]{43}", gid)), "invalid groupId")
+                    _check(isinstance(gid, str) and bool(re.fullmatch(r"[\w-]{43}", gid)), "target_required")
                     _send_direct_target({"groupId": gid}, text, from_send=False)
                 else:
                     cid = payload["chatId"]
-                    _check(isinstance(cid, str) and bool(re.fullmatch(r"[\w-]{43}", cid)), "invalid chatId")
+                    _check(isinstance(cid, str) and bool(re.fullmatch(r"[\w-]{43}", cid)), "target_required")
                     _send_direct_target({"chatId": cid}, text, from_send=False)
                 return
         finally:
             os.close(lock_fd)
     except SystemExit:
         raise
-    except Exception:
-        sys.stderr.write("接続または操作に失敗しました。\n")
+    except Exception as err:
+        reason = str(err) if isinstance(err, _WaaError) else ""
+        if reason == "network" or isinstance(err, (TimeoutError, ConnectionError)):
+            code = "network"
+        elif reason in _CLI_HINTS:
+            code = reason
+        elif reason == "http 429":
+            code = "busy"
+        else:
+            code = "failed"
+        _diagnose(code)
         sys.exit(1)
 
 
