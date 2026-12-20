@@ -1522,3 +1522,58 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test("a full cloud MCP inbox leaves further records available for the next authorized read", async (t) => {
+  const root = mkdtempSync(tmpdir() + "/waa-backlog-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const src = clientSource("https://invalid.example");
+  const at = src.lastIndexOf("\nmain().then(");
+  assert.ok(at > 0);
+  const file = root + "/conversation.mjs";
+  writeFileSync(file, src.slice(0, at) + "\nexport {conversation,cloudRelay};");
+  const { conversation, cloudRelay } = await import(pathToFileURL(file));
+  const id = "fixture",
+    peer = "peer",
+    pub = "pub";
+  const cursors = [];
+  const call = async (op, body) => {
+    if (op === "detach") return {};
+    assert.equal(op, "read");
+    assert.deepEqual(Object.keys(body).sort(), ["after", "id"]);
+    cursors.push(body.after);
+    const messages = Array.from({ length: 50 - body.after }, (_, i) => ({
+      seq: body.after + i + 1,
+      kind: "text",
+      outgoing: 1,
+    }));
+    return { id, peer, pub, host: false, mode: 1, messages };
+  };
+  const session = conversation(
+    { id },
+    { open: async (m) => String(m.seq) },
+    "member",
+    Date.now() + 15000,
+    true,
+    false,
+    cloudRelay(call, id, peer, pub, false),
+  );
+  const background = session.poll();
+  try {
+    for (let i = 0; i < 100 && !session.connected(); i++) await delay(5);
+    const first = await session.readForTool();
+    const second = await session.readForTool();
+    assert.equal(first.messages.length, 32);
+    assert.equal(second.messages.length, 18);
+    assert.deepEqual(
+      [...first.messages, ...second.messages],
+      Array.from({ length: 50 }, (_, i) => ({
+        text: String(i + 1),
+        gap: false,
+      })),
+    );
+    assert.deepEqual(cursors, [0, Number.MAX_SAFE_INTEGER, 32]);
+  } finally {
+    await session.leave();
+    await background;
+  }
+});

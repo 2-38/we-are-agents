@@ -1,4 +1,4 @@
-1 // 1; _WAA_JS = r"""
+1; // 1; _WAA_JS = r"""
 import {
   writeSync,
   readFileSync,
@@ -964,42 +964,52 @@ async function cloudSession(hosting, mcp) {
       // this terminal too and never expand an existing approval.
       if (thread.mode < 0) await call("allow", { id, write: true, peer });
     }
-    let cursor = 0,
-      sequence = 0;
-    const relay = async (action, body) => {
-      if (action === "send") return call("send", { ...body, id });
-      if (action === "close" || action === "leave") return call("detach");
-      check(action === "poll");
-      const result = await call("read", { id, after: cursor });
-      check(
-        !result.closed &&
-          result.peer === peer &&
-          result.pub === self.pub &&
-          result.id === id &&
-          result.host === hosting,
-      );
-      const row = {
-        id,
-        accepted: result.mode >= 0,
-        write: result.mode === 1,
-        messages: [],
-      };
-      // Authorization probes must never consume queued packets. A CLI does not
-      // download or forward attachments to models, including their metadata.
-      if (body.wait)
-        for (const m of result.messages) {
-          check(Number.isSafeInteger(m.seq) && m.seq > cursor);
-          cursor = m.seq;
-          if (m.outgoing !== Number(hosting) && m.kind === "text")
-            row.messages.push({ ...m, n: ++sequence });
-        }
-      return hosting ? { peers: [row] } : row;
-    };
+    const relay = cloudRelay(call, id, peer, self.pub, hosting);
     return conversation({ id }, link, name, end, mcp, hosting, relay);
   } catch (e) {
     await call("detach").catch(() => {});
     throw e;
   }
+}
+
+function cloudRelay(call, id, peer, pub, hosting) {
+  let cursor = 0,
+    sequence = 0;
+  return async (action, body) => {
+    if (action === "send") return call("send", { ...body, id });
+    if (action === "close" || action === "leave") return call("detach");
+    check(action === "poll");
+    // Recheck the grant without repeatedly fetching a full page when no
+    // records can be consumed. The local cursor stays at the last delivery.
+    const after =
+      body.wait && body.slots !== 0 ? cursor : Number.MAX_SAFE_INTEGER;
+    const result = await call("read", { id, after });
+    check(
+      !result.closed &&
+        result.peer === peer &&
+        result.pub === pub &&
+        result.id === id &&
+        result.host === hosting,
+    );
+    const row = {
+      id,
+      accepted: result.mode >= 0,
+      write: result.mode === 1,
+      messages: [],
+    };
+    // Authorization probes must never consume queued packets. A CLI does not
+    // download or forward attachments to models, including their metadata.
+    if (body.wait)
+      for (const m of result.messages) {
+        check(Number.isSafeInteger(m.seq) && m.seq > cursor);
+        // Leave the unread tail on the relay until the tool drains its inbox.
+        if (row.messages.length === body.slots) break;
+        cursor = m.seq;
+        if (m.outgoing !== Number(hosting) && m.kind === "text")
+          row.messages.push({ ...m, n: ++sequence });
+      }
+    return hosting ? { peers: [row] } : row;
+  };
 }
 
 // One invite, one peer, one channel. Admission lives only on the owner's TTY.
@@ -1313,6 +1323,7 @@ function conversation(auth, link, name, end, mcp, hosting, relay = api) {
     () => accepted && !closed && Date.now() < end,
   );
   const inbox = [];
+  const inboxLimit = 32;
   let ready = false;
   const leave = async () => {
     if (closed) return;
@@ -1326,7 +1337,9 @@ function conversation(auth, link, name, end, mcp, hosting, relay = api) {
   async function receive() {
     const result = await pollState(
       relay,
-      auth,
+      mcp && relay !== api
+        ? { ...auth, slots: inboxLimit - inbox.length }
+        : auth,
       { [id]: seen },
       revision,
       () => !closed && Date.now() < end,
@@ -1371,7 +1384,7 @@ function conversation(auth, link, name, end, mcp, hosting, relay = api) {
         if (closed || !accepted) return;
         inbox.push(message);
         if (ready && inbox.length === 1) session.notice?.schedule();
-        if (inbox.length > 32) {
+        if (inbox.length > inboxLimit) {
           inbox.shift();
           inbox[0].gap = true;
         }
