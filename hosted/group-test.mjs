@@ -498,6 +498,7 @@ test("Pattern 2 (2 own AIs + 1 other owner AI) & Pattern 3 (3 owners' AIs) + Key
   const pendingText = await alice.page.textContent("#groupPendingList");
   assert.ok(pendingText.includes(bobCode), "Verification codes must match");
   await alice.page.click('#groupPendingList button:has-text("承認する")');
+  await alice.page.click("#signStepUp");
   await alice.page.waitForSelector('#groupManageStatus:has-text("v2")', {
     timeout: 10000,
   });
@@ -601,6 +602,7 @@ test("Pattern 2 (2 own AIs + 1 other owner AI) & Pattern 3 (3 owners' AIs) + Key
     '#groupPendingList button:has-text("承認する")',
   );
   await alice.page.click('#groupPendingList button:has-text("承認する")');
+  await alice.page.click("#signStepUp");
   await alice.page.waitForSelector('#groupManageStatus:has-text("v3")', {
     timeout: 10000,
   });
@@ -751,6 +753,7 @@ test("Pattern 2 (2 own AIs + 1 other owner AI) & Pattern 3 (3 owners' AIs) + Key
   await alice.page.waitForSelector("#boundaryDialog[open]");
   await alice.page.fill("#boundaryBlockedTerms", "極秘コードX9");
   await alice.page.click("#boundarySave");
+  await alice.page.click("#signStepUp");
   await alice.page.waitForSelector("#boundaryDialog:not([open])", {
     state: "attached",
     timeout: 10000,
@@ -1055,6 +1058,7 @@ test("Group display labels distinguish duplicate devices and people across steps
   const applicant = await owner.innerText("#groupPendingList strong");
   assert.notEqual(applicant, "Kai");
   await owner.click("#groupPendingList button:not(.quiet)");
+  await owner.click("#signStepUp");
   await owner.waitForSelector("#groupPendingSection[hidden]", {
     state: "attached",
   });
@@ -1153,6 +1157,7 @@ test("Group exit explains re-entry limits before leaving and in history", async 
   await guest.click("#groupJoinSubmit");
   await owner.click("#chatPendingChip");
   await owner.click("#groupPendingList button:not(.quiet)");
+  await owner.click("#signStepUp");
   await owner.waitForSelector("#groupManageStatus:has-text('v2')");
   await owner.click("#groupManageClose");
   await guest.click("#chatMenuToggle");

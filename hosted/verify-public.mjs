@@ -1,3 +1,7 @@
+import {
+  generateReleaseManifest,
+  verifyLiveDeploymentProvenance,
+} from "./vault.js";
 // Run only from a reviewed checkout. Never execute source downloaded from the target.
 import {
   publicFiles,
@@ -25,9 +29,32 @@ async function get(path) {
 }
 const data = JSON.parse(await get("/.well-known/waa-build.json"));
 assert.ok(
-  data.repository === repository &&
+  data.signed === true &&
+    data.schema === 1 &&
+    data.repository === repository &&
     data.commit === commit &&
     data.sha256 === sha256,
+);
+// The signed flag alone is insufficient evidence of build provenance.
+execFileSync(
+  "gh",
+  [
+    "attestation",
+    "verify",
+    archive,
+    "-R",
+    repository,
+    "--source-ref",
+    "refs/heads/main",
+    "--source-digest",
+    commit,
+    "--signer-digest",
+    commit,
+    "--deny-self-hosted-runners",
+    "--signer-workflow",
+    repository + "/.github/workflows/hosted-deploy.yml",
+  ],
+  { stdio: "ignore", timeout: 60000 },
 );
 const info = { commit, sha256, signed: data.signed === true };
 if (info.signed) {
@@ -40,10 +67,28 @@ if (info.signed) {
 }
 const assets = publicFiles(origin);
 attachManifest(assets, info);
-for (const [path, { body }] of assets) {
-  if (digest(await get(path)) !== digest(body))
-    throw Error("public file mismatch " + path);
-}
+// The reviewed checkout and locally rebuilt archive determine the allowlist.
+// Never follow paths supplied by a live manifest.
+const expected = JSON.parse(assets.get("/.well-known/waa-build.json").body);
+assert.deepEqual(data, expected);
+const manifest = await generateReleaseManifest({
+  repository,
+  commitSha: commit,
+  tag: commit,
+  files: [...assets].map(([path, { body, type }]) => ({
+    path,
+    content: body,
+    contentType: type,
+  })),
+});
+const { checkedCount } = await verifyLiveDeploymentProvenance({
+  liveOrigin: origin,
+  manifest,
+  fetch: (url, options) =>
+    fetch(url, { ...options, signal: AbortSignal.timeout(20000) }),
+});
 console.log(
-  "Public bytes match the local checkout and archive digest. Verify provenance separately.",
+  "Matched",
+  checkedCount,
+  "public assets to the reviewed build and verified its GitHub attestation.",
 );

@@ -1124,6 +1124,18 @@ export function rooms({
     check(false);
   };
   execute.invalidate = invalidate;
+  execute.approvalDevice = (b) => {
+    const d = device(b, "create");
+    check(d.cloud && d.used && d.chatRoom);
+    if (b.op === "allow")
+      check(
+        sql("select 1 from chat_threads where id=? and room=?").get(
+          b.id,
+          d.chatRoom,
+        ),
+      );
+    return d;
+  };
   execute.dialogs = dialogs;
   execute.phone = phone;
   execute.key = key;

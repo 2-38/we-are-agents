@@ -672,6 +672,19 @@ test("Mode B (pure Python 3, no node on PATH): signed update, fail-closed tamper
   ]);
 
   const tamperCases = [
+    ["missing_manifest", () => ({ buildJson: null })],
+    [
+      "unsigned_manifest",
+      () => ({ buildJson: { ...v2BuildJson, signed: false } }),
+    ],
+    [
+      "missing_client_hash",
+      () => ({ buildJson: { ...v2BuildJson, files: {} } }),
+    ],
+    [
+      "wrong_repository",
+      () => ({ buildJson: { ...v2BuildJson, repository: "other/repo" } }),
+    ],
     [
       "cert_sig",
       () => ({
@@ -791,7 +804,11 @@ test("Mode B (pure Python 3, no node on PATH): signed update, fail-closed tamper
             commit: v2Commit,
             run: "20002",
           }),
-          buildJson: { ...v2BuildJson, sha256: s, files: {} },
+          buildJson: {
+            ...v2BuildJson,
+            sha256: s,
+            files: { "/waa-session.mjs": v2Sha },
+          },
         };
       },
     ],
@@ -806,7 +823,19 @@ test("Mode B (pure Python 3, no node on PATH): signed update, fail-closed tamper
             commit: v2Commit,
             run: "20002",
           }),
-          buildJson: { ...v2BuildJson, sha256: s, files: {} },
+          buildJson: {
+            ...v2BuildJson,
+            sha256: s,
+            files: {
+              "/waa-session.mjs": sha256Hex(
+                Buffer.from(
+                  v2.built
+                    .toString()
+                    .replace("def _waa_py_main():", "def _waa_py_main(:"),
+                ),
+              ),
+            },
+          },
         };
       },
     ],
@@ -1190,6 +1219,24 @@ test("Mode A (Node.js): signed update, fail-closed tamper rejection, and resume.
   assert.equal(out.currentSha256, v2Sha);
   assert.equal(sha256Hex(readFileSync(scriptPath)), v2Sha);
 
+  // A cached verified archive never authorizes inconsistent deployment metadata.
+  for (const meta of [
+    null,
+    { ...v2BuildJson, signed: false },
+    { ...v2BuildJson, files: {} },
+    { ...v2BuildJson, repository: "other/repo" },
+    { ...v2BuildJson, files: { "/waa-session.mjs": "0".repeat(64) } },
+  ]) {
+    state.buildJson = meta;
+    const rejected = await runCmd(
+      process.execPath,
+      [scriptPath, "update", "--state-dir", stateDir],
+      { env: { ...process.env, HOME: work, WAA_TEST_TRUST_ROOT: trustPath } },
+    );
+    assert.equal(rejected.status, 1);
+    assert.ok(readFileSync(scriptPath).equals(v2.built));
+  }
+  state.buildJson = v2BuildJson;
   // 2. Unreleased stable tag -> clean no_stable_release
   const rSt = await runCmd(
     process.execPath,
@@ -1238,7 +1285,15 @@ test("Mode A (Node.js): signed update, fail-closed tamper rejection, and resume.
     ...v2BuildJson,
     sha256: badJsSha,
     run: "40003",
-    files: {},
+    files: {
+      "/waa-session.mjs": sha256Hex(
+        Buffer.from(
+          v2.built
+            .toString()
+            .replace("async function main() {", "async function main(( {"),
+        ),
+      ),
+    },
   };
   const rBadJs = await runCmd(
     process.execPath,

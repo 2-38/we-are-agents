@@ -3328,7 +3328,7 @@ export async function dialogChannel(
 // key. Only the registered device gets a second copy, sealed to its public
 // key and bound to this origin, grant and human contact. No old dialogue
 // key or account credential is exported.
-async function agentWrapper(self, other, context) {
+async function agentWrapper(self, other, context, vaultSalt) {
   const pub = await subtle.importKey(
     "raw",
     chatBytes(other, 65),
@@ -3347,8 +3347,12 @@ async function agentWrapper(self, other, context) {
       {
         name: "HKDF",
         hash: "SHA-256",
-        salt: await digest(payload(["waa-registered-ai-v1", context])),
-        info: payload(context),
+        salt:
+          vaultSalt ??
+          (await digest(payload(["waa-registered-ai-v1", context]))),
+        info: vaultSalt
+          ? encoder.encode("passgrant:ecdh-pair:v1:" + JSON.stringify(context))
+          : payload(context),
       },
       root,
       { name: "AES-GCM", length: 256 },
@@ -3372,22 +3376,48 @@ function agentContext(origin, agent, parent, pub, ephemeral) {
     ephemeral,
   ];
 }
+// Use the SDK for new grants. Older ciphertext remains readable in place.
+// First field = 65-byte P-256 point, then format, salt, IV and ciphertext.
+async function sealDelegation(recipientPublicKeyRaw, ctx, plaintext) {
+  const { wrapSecretForEcdhRecipient } = await import("./vault.js");
+
+  const wrapped = await wrapSecretForEcdhRecipient({
+    recipientPublicKeyRaw,
+    context: JSON.stringify(ctx),
+    plaintext,
+  });
+  return (
+    wrapped.ephemeralPublicKey +
+    "PG01" +
+    wrapped.salt +
+    wrapped.iv +
+    wrapped.ciphertext
+  );
+}
+async function openDelegation(recipient, envelope, ctx) {
+  const vault = ctx.at(-1) === "passgrant-v1";
+  const wrapper = await agentWrapper(
+    recipient.privateKey,
+    envelope.slice(0, 87),
+    ctx,
+    vault ? chatBytes(envelope.slice(91, 134), 32) : undefined,
+  );
+  return reveal(wrapper, ctx, envelope.slice(vault ? 134 : 87));
+}
 export async function grantAgent(
   origin,
   agent,
   parent,
   returnExtractable = false,
 ) {
-  const sender = await identity();
   const keys = await subtle.generateKey(curve, true, ["deriveBits"]);
   const pub = encode(await subtle.exportKey("raw", keys.publicKey));
-  const ctx = agentContext(origin, agent, parent, pub, sender.pub);
-  const wrapper = await agentWrapper(sender.privateKey, agent.recipient, ctx);
+  const ctx = agentContext(origin, agent, parent, pub, "passgrant-v1");
   const bytes = new Uint8Array(
     await subtle.exportKey("pkcs8", keys.privateKey),
   );
   try {
-    const envelope = sender.pub + (await protect(wrapper, ctx, bytes));
+    const envelope = await sealDelegation(agent.recipient, ctx, bytes);
     const privateKey = await subtle.importKey("pkcs8", bytes, curve, false, [
       "deriveBits",
     ]);
@@ -3401,15 +3431,15 @@ export async function grantAgent(
 export async function openAgent(origin, recipient, job) {
   const { thread, parent, agent, envelope } = job;
   const ephemeral = envelope.slice(0, 87);
+  const vault = envelope.slice(87, 91) === "PG01" && envelope.length === 356;
   const ctx = agentContext(
     origin,
     { id: agent, recipient: recipient.pub },
     parent,
     thread.pub,
-    ephemeral,
+    vault ? "passgrant-v1" : ephemeral,
   );
-  const wrapper = await agentWrapper(recipient.privateKey, ephemeral, ctx);
-  const raw = await reveal(wrapper, ctx, envelope.slice(87));
+  const raw = await openDelegation(recipient, envelope, ctx);
   try {
     const privateKey = await subtle.importKey("pkcs8", raw, curve, false, [
       "deriveBits",
@@ -3418,6 +3448,26 @@ export async function openAgent(origin, recipient, job) {
   } finally {
     raw.fill(0);
   }
+}
+// These fixed ASCII keys are in JCS order. Keep the single-file client free
+// of runtime imports and check this encoding against @passgrant/core.
+export async function companionHeaders(origin, signer, body, mandate) {
+  const claims = JSON.stringify({
+    bodyHash: encode(await subtle.digest("SHA-256", payload(body))),
+    htm: "POST",
+    htu: origin + "/api/companion",
+    iat: Math.floor(Date.now() / 1000),
+    jti: chatToken(),
+  });
+  const sig = await subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    signer.privateKey,
+    encoder.encode("passgrant:dpop:v1:" + claims),
+  );
+  return {
+    DPoP: encode(encoder.encode(claims)) + "." + encode(sig),
+    ...(mandate ? { "X-Passgrant-Mandate": mandate } : {}),
+  };
 }
 export async function companionProof(origin, identity, challenge, body) {
   chatBytes(challenge, 32);
@@ -3937,7 +3987,7 @@ function agentBoundaryContext(
   checkBoundaryMeta({ origin, targetKind, targetId, revision });
   chatBytes(agent.id, 32);
   chatBytes(agent.recipient, 65);
-  chatBytes(ephemeral, 65);
+  if (ephemeral !== "passgrant-v1") chatBytes(ephemeral, 65);
   return [
     "waa-agent-boundary-v1",
     origin,
@@ -3951,18 +4001,19 @@ function agentBoundaryContext(
 }
 export async function sealAgentBoundary(origin, agent, policy, meta) {
   const normalized = normalizeBoundaryPolicy(policy);
-  const sender = await identity();
   const ctx = agentBoundaryContext(
     origin,
     agent,
     meta.targetKind,
     meta.targetId,
     meta.revision,
-    sender.pub,
+    "passgrant-v1",
   );
-  const wrapper = await agentWrapper(sender.privateKey, agent.recipient, ctx);
-  const envelope =
-    sender.pub + (await protect(wrapper, ctx, payload(normalized)));
+  const envelope = await sealDelegation(
+    agent.recipient,
+    ctx,
+    payload(normalized),
+  );
   return { agent: agent.id, envelope };
 }
 export async function openAgentBoundary(origin, recipient, agentId, boundary) {
@@ -3980,10 +4031,9 @@ export async function openAgentBoundary(origin, recipient, agentId, boundary) {
     boundary.targetKind,
     boundary.targetId,
     boundary.revision,
-    ephemeral,
+    boundary.envelope.slice(87, 91) === "PG01" ? "passgrant-v1" : ephemeral,
   );
-  const wrapper = await agentWrapper(recipient.privateKey, ephemeral, ctx);
-  const clear = await reveal(wrapper, ctx, boundary.envelope.slice(87));
+  const clear = await openDelegation(recipient, boundary.envelope, ctx);
   if (clear.byteLength > 4096) throw Error("boundary too large");
   const parsed = JSON.parse(
     new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(clear),
@@ -4096,7 +4146,7 @@ function groupAgentKeyContext(
   chatBytes(groupId, 32);
   chatBytes(agentId, 32);
   chatBytes(recipientPub, 65);
-  chatBytes(ephemeral, 65);
+  if (ephemeral !== "passgrant-v1") chatBytes(ephemeral, 65);
   return [
     "waa-group-agent-key-v1",
     origin,
@@ -4110,17 +4160,15 @@ function groupAgentKeyContext(
 export async function sealGroupAgentKey(origin, groupId, epoch, agent, rawKey) {
   if (!(rawKey instanceof Uint8Array) || rawKey.length !== 32)
     throw Error("invalid group key");
-  const sender = await identity();
   const ctx = groupAgentKeyContext(
     origin,
     groupId,
     epoch,
     agent.id,
     agent.recipient,
-    sender.pub,
+    "passgrant-v1",
   );
-  const wrapper = await agentWrapper(sender.privateKey, agent.recipient, ctx);
-  return sender.pub + (await protect(wrapper, ctx, rawKey));
+  return sealDelegation(agent.recipient, ctx, rawKey);
 }
 export async function openGroupAgentKey(
   origin,
@@ -4130,7 +4178,7 @@ export async function openGroupAgentKey(
   agentId,
   envelope,
 ) {
-  if (typeof envelope !== "string" || envelope.length !== 167)
+  if (typeof envelope !== "string" || ![167, 214].includes(envelope.length))
     throw Error("invalid group agent key envelope");
   const ephemeral = envelope.slice(0, 87);
   const ctx = groupAgentKeyContext(
@@ -4139,10 +4187,11 @@ export async function openGroupAgentKey(
     epoch,
     agentId,
     recipient.pub,
-    ephemeral,
+    envelope.slice(87, 91) === "PG01" && envelope.length === 214
+      ? "passgrant-v1"
+      : ephemeral,
   );
-  const wrapper = await agentWrapper(recipient.privateKey, ephemeral, ctx);
-  const raw = await reveal(wrapper, ctx, envelope.slice(87));
+  const raw = await openDelegation(recipient, envelope, ctx);
   if (raw.length !== 32) throw Error("invalid group key length");
   return raw;
 }

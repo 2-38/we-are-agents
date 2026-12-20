@@ -18,6 +18,7 @@ import {
   oldVersions,
   complete,
 } from "./channel.js";
+import { approvals, mandates } from "./contacts.mjs";
 import { rooms } from "./rooms.mjs";
 import { dirname, resolve, basename } from "node:path";
 import http from "node:http";
@@ -284,6 +285,7 @@ function registrationOptions(user, display) {
       residentKey: "required",
       userVerification: "required",
     },
+    supportedAlgorithmIDs: [-7, -8],
     excludeCredentials: list(user),
   });
 }
@@ -316,14 +318,10 @@ async function beginPasskey(b, s, sid, ip) {
       "phone",
       "unphone",
       "enroll",
-      "autochat",
-      "selfchat",
       "rekeySelf",
       "groupCreate",
       "groupApply",
-      "groupAddAgents",
       "unlock",
-      "reconnect",
       "unregister",
     ].includes(mode) && pending.size < 2000,
   );
@@ -334,24 +332,20 @@ async function beginPasskey(b, s, sid, ip) {
     mode === "remove" ||
     mode === "unlock" ||
     phone ||
-    [
-      "enroll",
-      "autochat",
-      "selfchat",
-      "rekeySelf",
-      "groupCreate",
-      "groupApply",
-      "groupAddAgents",
-      "reconnect",
-      "unregister",
-    ].includes(mode);
+    ["enroll", "rekeySelf", "groupCreate", "groupApply", "unregister"].includes(
+      mode,
+    );
   const enrollment =
     b.enroll !== undefined ? agents.enrollment(b.enroll) : null;
-  if (enrollment)
-    check(mode === "enroll" || (!s && ["login", "register"].includes(mode)));
+  if (enrollment) check(mode === "enroll" || (!s && mode === "login"));
   if (b.reconnect !== undefined)
     check(enrollment?.platform && typeof b.reconnect === "boolean");
-  if (mode === "enroll") check(enrollment && agents.canBind(owner ?? ""));
+  if (mode === "enroll")
+    check(
+      enrollment &&
+        (agents.canBind(owner ?? "") ||
+          (enrollment.existing && agents.device(owner, enrollment.existing))),
+    );
   const keys = managing ? list(owner ?? "") : [];
   if (managing) {
     check(s && b.login === sid);
@@ -365,37 +359,29 @@ async function beginPasskey(b, s, sid, ip) {
   }
   const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
   const target =
-    mode === "reconnect"
-      ? agents.prepareReconnect(owner, b.target)
-      : mode === "autochat"
-        ? agents.prepare(s, b.target)
-        : mode === "selfchat"
-          ? agents.prepareSelf(s, b.target)
-          : mode === "rekeySelf"
-            ? agents.prepareRekeySelf(s, b.target)
-            : mode === "groupCreate"
-              ? agents.prepareGroupCreate(s, b.target)
-              : mode === "groupApply"
-                ? agents.prepareGroupApply(s, b.target)
-                : mode === "groupAddAgents"
-                  ? agents.prepareGroupAddAgents(s, b.target)
-                  : mode === "unlock"
-                    ? (b.ref ?? null)
-                    : mode === "unregister"
-                      ? b.ref
-                      : phone
-                        ? dispatch.phone.prepare(s, mode, b.ref)
-                        : mode === "remove"
-                          ? b.ref
-                          : mode === "lost"
-                            ? [...sessions.values()].find(
-                                (x) =>
-                                  x.ref === b.ref &&
-                                  x !== s &&
-                                  x.owner === owner &&
-                                  x.end > now(),
-                              )
-                            : null;
+    mode === "rekeySelf"
+      ? agents.prepareRekeySelf(s, b.target)
+      : mode === "groupCreate"
+        ? agents.prepareGroupCreate(s, b.target)
+        : mode === "groupApply"
+          ? agents.prepareGroupApply(s, b.target)
+          : mode === "unlock"
+            ? (b.ref ?? null)
+            : mode === "unregister"
+              ? b.ref
+              : phone
+                ? dispatch.phone.prepare(s, mode, b.ref)
+                : mode === "remove"
+                  ? b.ref
+                  : mode === "lost"
+                    ? [...sessions.values()].find(
+                        (x) =>
+                          x.ref === b.ref &&
+                          x !== s &&
+                          x.owner === owner &&
+                          x.end > now(),
+                      )
+                    : null;
   if (mode === "lost") check(target);
   if (confirming) check(s);
   const user = confirming ? owner : token();
@@ -414,8 +400,11 @@ async function beginPasskey(b, s, sid, ip) {
           userVerification: "required",
         })
       : await registrationOptions(user, display);
+  const root = enrollment ? await grants.offer(enrollment) : null;
+  if (root) options.challenge = root.challenge;
   const id = token();
   pending.set(id, {
+    root,
     mode,
     confirming,
     keySet: managing ? JSON.stringify(keys) : null,
@@ -431,7 +420,13 @@ async function beginPasskey(b, s, sid, ip) {
   return { id, options };
 }
 
-async function confirmAccountChange(p, owner, checkKeys, credentialId) {
+async function confirmAccountChange(
+  p,
+  owner,
+  checkKeys,
+  credentialId,
+  response,
+) {
   const agents = dispatch.dialogs.agents;
   const session = sessions.get(p.sid);
   if (session) session.vaultAuth = now();
@@ -443,31 +438,9 @@ async function confirmAccountChange(p, owner, checkKeys, credentialId) {
       vault: vaultView(owner, credentialId),
     };
   }
-  if (p.mode === "reconnect") {
-    accountTransaction(() => agents.setReconnect(owner, p.target));
-    return { retained: true };
-  }
   if (p.mode === "enroll") {
-    accountTransaction(() => agents.bind(p.enrollment, owner, p.reconnect));
+    accountTransaction(() => grants.bind(agents, p, owner, response));
     return { retained: true, linked: true };
-  }
-  if (p.mode === "autochat") {
-    ensureVaultSalt(owner);
-    return {
-      retained: true,
-      ...agents.grant(session, p.target),
-      credentialId,
-      vault: vaultView(owner, credentialId),
-    };
-  }
-  if (p.mode === "selfchat") {
-    ensureVaultSalt(owner);
-    return {
-      retained: true,
-      ...agents.grantSelf(session, p.target),
-      credentialId,
-      vault: vaultView(owner, credentialId),
-    };
   }
   if (p.mode === "rekeySelf") {
     ensureVaultSalt(owner);
@@ -492,15 +465,6 @@ async function confirmAccountChange(p, owner, checkKeys, credentialId) {
     return {
       retained: true,
       ...agents.applyGroup(session, p.target),
-      credentialId,
-      vault: vaultView(owner, credentialId),
-    };
-  }
-  if (p.mode === "groupAddAgents") {
-    ensureVaultSalt(owner);
-    return {
-      retained: true,
-      ...agents.addGroupAgents(session, p.target),
       credentialId,
       vault: vaultView(owner, credentialId),
     };
@@ -598,8 +562,6 @@ function storeCredential(p, c, checkKeys) {
       now(),
     );
     if (p.mode === "add") audit("add", user);
-    if (p.enrollment)
-      dispatch.dialogs.agents.bind(p.enrollment, user, p.reconnect);
   });
 }
 
@@ -660,7 +622,7 @@ async function finishPasskey(b, s, sid, res) {
     credentialId = k.id;
     if (p.enrollment && p.mode === "login")
       accountTransaction(() =>
-        dispatch.dialogs.agents.bind(p.enrollment, user, p.reconnect),
+        grants.bind(dispatch.dialogs.agents, p, user, b.response),
       );
     if (p.confirming) {
       check(
@@ -678,7 +640,13 @@ async function finishPasskey(b, s, sid, res) {
         });
         return { retained: true, phone: dispatch.phone.view(s) };
       }
-      return confirmAccountChange(p, owner, checkKeys, credentialId);
+      return confirmAccountChange(
+        p,
+        owner,
+        checkKeys,
+        credentialId,
+        b.response,
+      );
     }
   } else {
     const v = await verifyRegistrationResponse(args);
@@ -706,7 +674,7 @@ async function finishPasskey(b, s, sid, res) {
   };
 }
 
-async function api(action, b, req, res, ip) {
+async function api(action, b, req, res, ip, bytes) {
   if (action !== "me") writable();
   const sid = hash(
     (req.headers.cookie || "")
@@ -724,9 +692,56 @@ async function api(action, b, req, res, ip) {
   }
   const owner = s?.owner;
   const agents = dispatch.dialogs.agents;
+  if (
+    !test &&
+    (action === "companion" ||
+      action === "approval" ||
+      (action === "begin" && b.enroll))
+  ) {
+    // The isolated deploy service writes this metadata only after signature
+    // verification. Never trust a claim supplied by a connecting agent.
+    refreshManifest();
+    check(manifestInfo.signed === true);
+  }
+  if (
+    !s &&
+    b.device &&
+    ((action === "dialog" && b.op === "allow") ||
+      (action === "approval" && b.op === "status"))
+  ) {
+    const device = dispatch.approvalDevice(b);
+    if (action === "approval") return stepUp.handle(device, b);
+    const pendingApproval = await stepUp.guard(
+      device,
+      action,
+      b,
+      req,
+      res,
+      bytes,
+    );
+    if (pendingApproval) return pendingApproval;
+    return dispatch(action, b, s, ip, res);
+  }
+  if (action === "approval") {
+    check(s && b.login === sid);
+    return stepUp.handle(s, b);
+  }
+  if (["dialog", "group", "personal"].includes(action)) {
+    const pendingApproval = await stepUp.guard(s, action, b, req, res, bytes);
+    if (pendingApproval) return pendingApproval;
+  }
   if (action === "companion") {
     check(!s && b.login === undefined);
-    return agents.request(b, ip);
+    const verified = await grants.authenticate(req, b, bytes);
+    writable();
+    const result = agents.request(b, ip, verified, !grants.active(b.pub));
+    if (b.op === "challenge") result.mandate = grants.header(b.pub);
+    if (result.ref) {
+      const offer = await grants.offer(agents.enrollment(result.ref));
+      result.mark = offer.code;
+      result.agentJkt = offer.payload.agentJkt;
+    }
+    return result;
   }
   if (action === "group") {
     check(s && b.login === sid);
@@ -735,12 +750,30 @@ async function api(action, b, req, res, ip) {
   if (action === "personal") {
     if (b.op === "preview" || b.op === "cancel") {
       limit("agent-preview:" + ip, 40);
-      return b.op === "preview"
-        ? agents.preview(b.ref)
-        : agents.cancelEnrollment(b.ref);
+      if (b.op === "cancel") return agents.cancelEnrollment(b.ref);
+      const offer = await grants.offer(agents.enrollment(b.ref));
+      return {
+        ...agents.preview(b.ref),
+        renewing: !!agents.enrollment(b.ref).existing,
+        mark: offer.code,
+        mandate: offer.payload,
+        challenge: offer.challenge,
+      };
     }
     check(s && b.login === sid);
-    if (b.op === "overview") return agents.overview(s);
+    if (b.op === "overview") {
+      const data = agents.overview(s);
+      for (const agent of data.agents) agent.mandate = grants.info(agent.id);
+      return data;
+    }
+    if (b.op === "reconnect") {
+      accountTransaction(() => agents.setReconnect(owner, b.target));
+      return { retained: true };
+    }
+    if (b.op === "autochat") return agents.grant(s, b.target);
+    if (b.op === "selfchat") return agents.grantSelf(s, b.target);
+    if (b.op === "groupAddAgents") return agents.addGroupAgents(s, b.target);
+    if (b.op === "revokeRoot") return grants.revoke(owner, b.id);
     if (b.op === "getBoundary") return agents.getBoundary(s, b);
     if (b.op === "saveBoundary") return agents.saveBoundary(s, b);
     if (b.op === "syncBoundaryEnvelopes")
@@ -860,6 +893,7 @@ async function api(action, b, req, res, ip) {
       ...(dispatch.dialogs.has(owner) ? { chats: true } : {}),
       phone: dispatch.phone.view(s),
       companion: agents.status(owner),
+      pushAvailable: stepUp.pushEnabled,
     };
   }
   if (action === "permissions") {
@@ -937,6 +971,20 @@ const dispatch = rooms({
   fresh,
   vaultKeyLookup,
 });
+// Protocol UTC is independent of the simulated conversation scheduler.
+const grants = mandates({ db, origin, check, now: () => new Date().getTime() });
+const stepUp = approvals({
+  pushEnabled: process.env.WAA_WEB_PUSH === "1",
+  db,
+  origin,
+  check,
+  now,
+  credentials: grants.credentials,
+  hash,
+  live: (s) =>
+    s.end > now() && sessions.get((s.parent ?? s).id) === (s.parent ?? s),
+  writable,
+});
 // Optional local signal. No route, participant data or room identifier.
 if (statusFile)
   process.on("SIGUSR2", () => {
@@ -975,7 +1023,7 @@ const server = http.createServer(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:",
+      "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; img-src 'self' data:",
     );
     try {
       check(req.headers.host === host);
@@ -1032,12 +1080,14 @@ const server = http.createServer(
         check(size <= 32768);
         parts.push(chunk);
       }
+      const bytes = Buffer.concat(parts);
       const data = await api(
         req.url.slice(5),
-        JSON.parse(Buffer.concat(parts)),
+        JSON.parse(bytes),
         req,
         res,
         ip,
+        bytes,
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));

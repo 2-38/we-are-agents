@@ -468,10 +468,12 @@ test(
     await page.fill("#boundaryNeverShare", "具体的な年収や社内の未公開プロジェクト名");
     await page.fill("#boundaryBlockedTerms", "極秘コードX");
     await page.click("#boundarySave");
+    await page.click("#signStepUp");
     await page.waitForFunction(() => !document.getElementById("boundaryDialog").open);
 
     // Connect AliceAI <-> BobAI
     await page.click("#selfConnect");
+    await page.click("#signStepUp");
     await page.waitForSelector("#chatBoundaryChip:not([hidden])");
 
     // Check responsive layout on Watch UI (#devices, /, /guide#agents) in JA & EN at 375x667, 375x812, 1280x900

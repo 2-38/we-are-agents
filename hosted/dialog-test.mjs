@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { otherMethods, register } from "./account-test.mjs";
+import { authenticator, otherMethods, register } from "./account-test.mjs";
 import { clientSource } from "./download.mjs";
 import {
   identity,
@@ -59,7 +59,17 @@ async function usingServer(t, drain) {
     p.setDefaultTimeout(8000);
     await p.goto(origin);
     const auth = await register(p, false, name);
-    return { context, p, auth };
+    const { credentials } = await auth.cdp.send("WebAuthn.getCredentials", {
+      authenticatorId: auth.authenticatorId,
+    });
+    async function restorePasskey(page) {
+      const { cdp, authenticatorId } = await authenticator(page);
+      await cdp.send("WebAuthn.addCredential", {
+        authenticatorId,
+        credential: credentials[0],
+      });
+    }
+    return { context, p, auth, restorePasskey };
   }
   return {
     browser,
@@ -156,6 +166,20 @@ test(
     try {
       const ready = once(proc.stdio[3], "data");
       for (const code of codes) await helper.write(code + "\n");
+      const approver = await users[0].context.newPage();
+      await users[0].restorePasskey(approver);
+      await approver.goto(origin + "/#account");
+      await approver.waitForSelector("#pendingApprovals");
+      for (let i = 0; i < 40; i++) {
+        await approver.click("#pendingApprovals");
+        await delay(200);
+        if (await approver.isVisible("#approvalQueue button")) break;
+      }
+      await approver.locator("#approvalQueue button").first().click();
+      await approver.waitForSelector("#approvalQueue button", {
+        state: "detached",
+      });
+      await approver.close();
       await helper.wait(ready, "closed-page exchange");
       await helper.write("finish\n");
       await helper.finish();
@@ -297,12 +321,14 @@ test(
     await fullWidth(b);
     await b.close();
     const p = await inbox(host.context);
+    await host.restorePasskey(p);
     await p.click("#cloudIndex button.cloudRow");
     await p.waitForSelector("#comparison:not(:empty)");
     assert.ok(compare === (await p.textContent("#comparison")));
     assert.ok(await p.isDisabled("#bothWays"));
     await p.check("#compared");
     await p.click("#bothWays");
+    await p.click("#signStepUp");
     await messageVia(p, "一緒に確認しましょう");
     await fullWidth(p);
     await p.close();
@@ -682,6 +708,7 @@ test(
     );
     await a.check("#compared");
     await a.click("#bothWays");
+    await a.click("#signStepUp");
     await messageVia(a, "この一言だけ残します");
     await a.click("#chatMenuToggle");
     await a.click("#directStart");
@@ -903,6 +930,7 @@ test(
     assert.ok(await a.isDisabled("#oneWay"));
     await a.check("#compared");
     await a.click("#oneWay");
+    await a.click("#signStepUp");
     await messageVia(a, "お知らせ");
     await b.bringToFront();
     await b.waitForSelector("#chatLog .message");
@@ -1079,6 +1107,7 @@ test(
     await fromInvite(guest.p, url);
     await guest.p.close();
     const p = await inbox(host.context);
+    await host.restorePasskey(p);
     const calls = { allow: 0, send: 0, mark: 0 };
     await p.route("**/api/dialog", (route) => {
       const op = route.request().postDataJSON().op;
@@ -1100,6 +1129,7 @@ test(
     assert.ok(await p.isHidden("#chatComposer textarea"));
     await p.check("#compared");
     await p.click("#bothWays");
+    await p.click("#signStepUp");
     const text = "確認して送信";
     await p.fill("#chatComposer textarea", text);
     await p.click("#chatSend");
@@ -1109,7 +1139,8 @@ test(
     await p.click("#chatSend");
     await p.waitForSelector("#chatLog .message p");
     assert.equal(await p.locator("#chatLog .message p").count(), 1);
-    assert.deepEqual(calls, { allow: 2, send: 2, mark: 0 });
+    // One throttled request, one approval request, one proof-bound resume.
+    assert.deepEqual(calls, { allow: 3, send: 2, mark: 0 });
     await p.close();
     const q = await inbox(guest.context);
     let reads = 0,
@@ -1477,6 +1508,7 @@ test(
     assert.equal(await b.innerText("#chatName"), "承認済み");
     await a.close();
     const p = await inbox(host.context);
+    await host.restorePasskey(p);
     p.on("pageerror", (e) => errors.push(e.name));
     const source = p.locator("#cloudIndex .cloudRow small").first();
     assert.match(await source.innerText(), /Started in Watch/);
@@ -1496,6 +1528,7 @@ test(
     assert.equal(await p.innerText("#bothWays"), "Allow two-way chat");
     assert.ok((await p.textContent("#comparison")) === code);
     await p.click("#bothWays");
+    await p.click("#signStepUp");
     const original = "接続済み {0} <span data-en='test'> & 設定";
     await messageVia(p, original);
     const field = p.locator("#chatComposer textarea");

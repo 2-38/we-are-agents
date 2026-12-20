@@ -1,3 +1,9 @@
+import {
+  computeActionDigest,
+  computeBodyHash,
+  computeMandateDigest,
+  deriveVerificationCode,
+} from "./vault.js";
 const accountChanges =
   typeof BroadcastChannel === "function"
     ? new BroadcastChannel("waa-account")
@@ -37,7 +43,7 @@ const traffic = requestGate((delay) => {
     Math.min(delay, 2147483647),
   );
 });
-async function api(action, body = {}) {
+async function api(action, body = {}, resume, localPolicy) {
   const started = generation,
     owner = login;
   const readOnly =
@@ -52,7 +58,18 @@ async function api(action, body = {}) {
     if (started !== generation || owner !== login) throw Error();
     return fetch("/api/" + action, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(["dialog", "personal", "group"].includes(action)
+          ? { Prefer: "respond-async" }
+          : {}),
+        ...(resume
+          ? {
+              "Idempotency-Key": resume.idempotencyKey,
+              "Approval-Proof": resume.proof,
+            }
+          : {}),
+      },
       body: JSON.stringify(action === "me" ? {} : { ...body, login }),
       keepalive:
         (action === "remote" && body.op === "cancel") ||
@@ -87,12 +104,239 @@ async function api(action, body = {}) {
   if (!r.ok) throw Error();
   const value = await r.json();
   if (started !== generation) throw Error();
+  if (value.error === "approval_required") {
+    if (resume || owner !== login) throw Error();
+    const digest = await computeActionDigest({
+      rpId: location.hostname,
+      method: "POST",
+      path: "/api/" + action,
+      bodyHash: await computeBodyHash(JSON.stringify({ ...body, login })),
+      summary: value.summary,
+      agentJkt: value.agentJkt,
+      rootMandateId: value.rootMandateId,
+      idempotencyKey: value.idempotencyKey,
+    });
+    if (
+      digest !== value.actionDigest ||
+      (await deriveVerificationCode(digest)) !== value.verificationCode
+    )
+      throw Error();
+    const proof = await confirmStepUp(value, localPolicy);
+    if (started !== generation || owner !== login) throw Error();
+    return api(action, body, { idempotencyKey: value.idempotencyKey, proof });
+  }
   if (["finish", "logout"].includes(action) && !value.retained) {
     accountChanges?.postMessage("changed");
     clearAccount();
   }
   return value;
 }
+function summaryFor(box, approval) {
+  box.replaceChildren();
+  const labels = {
+    "agent.reconnect": tr("自動再接続の変更", "Change automatic reconnection"),
+    "agent.chat": tr("AI 同士の会話を許可", "Allow an AI chat"),
+    "agent.pair": tr(
+      "自分の AI 同士の会話を許可",
+      "Allow two of your AIs to chat",
+    ),
+    "group.agents": tr("グループに AI を追加", "Add AIs to the group"),
+    "invite.accept": tr("招待の申請を承認", "Accept invitation request"),
+    "group.accept": tr("グループへの参加を承認", "Accept group member"),
+    "boundary.change": tr("共有境界を変更", "Change sharing boundary"),
+    "boundary.clear": tr("共有境界を解除", "Clear sharing boundary"),
+  };
+  const { title, fields } = approval.summary;
+  if (!Object.hasOwn(labels, title)) throw Error();
+  element(box, "strong", labels[title]);
+  element(box, "p", approval.verificationCode).className = "approvalCode";
+  for (const { label, value } of fields) {
+    const names = {
+      enabled: tr("自動再接続", "Automatic reconnection"),
+      version: tr("設定の版", "Settings version"),
+      agent: "AI",
+      first: "AI 1",
+      second: "AI 2",
+      groupId: tr("グループ", "Group"),
+      epoch: tr("鍵の世代", "Key epoch"),
+      id: tr("会話", "Chat"),
+      peer: tr("相手の公開鍵", "Peer key"),
+      write: tr("返信", "Replies"),
+      memberId: tr("参加者", "Member"),
+      targetKind: tr("種類", "Type"),
+      targetId: tr("対象", "Target"),
+      baseRevision: tr("現在の版", "Current revision"),
+      revision: tr("変更後", "New revision"),
+      blockedCount: tr("制限語数", "Blocked terms"),
+    };
+    element(
+      box,
+      "p",
+      names[label] +
+        " · " +
+        (label === "write" || label === "enabled"
+          ? value === "true"
+            ? tr("許可", "Allowed")
+            : tr("不可", "Disabled")
+          : value),
+    );
+  }
+  element(box, "p", "actionDigest · " + approval.actionDigest).className =
+    "hint";
+  element(
+    box,
+    "p",
+    tr(
+      "期限 {0}",
+      "Expires {0}",
+      new Date(approval.expiresAt * 1000).toLocaleTimeString(),
+    ),
+  );
+}
+async function decideApproval(item, decision) {
+  const owner = login;
+  if (
+    (await deriveVerificationCode(item.actionDigest)) !== item.verificationCode
+  )
+    throw Error();
+  const response = await SimpleWebAuthnBrowser.startAuthentication({
+    optionsJSON: {
+      challenge: item.actionDigest,
+      rpId: location.hostname,
+      userVerification: "required",
+      allowCredentials: vaultState.keys.map((k) => ({
+        type: "public-key",
+        id: k.id,
+      })),
+      timeout: 60000,
+    },
+  });
+  if (owner !== login) throw Error();
+  return api("approval", {
+    op: "decide",
+    decision,
+    id: item.approvalId,
+    response: sanitizePasskeyResponse(response),
+  });
+}
+async function confirmStepUp(item, localPolicy) {
+  const dialog = $("stepUp");
+  if (dialog.open) throw Error();
+  const owner = login;
+  const summary = $("approvalSummary");
+  summaryFor(summary, item);
+  // This is the exact normalized snapshot that was encrypted. Keep plaintext
+  // out of the transport summary and remove it on close or account lock.
+  if (localPolicy && item.summary.title === "boundary.change") {
+    for (const [label, value] of [
+      [tr("共有範囲", "Share"), localPolicy.shareScope],
+      [tr("共有しない話題", "Never share"), localPolicy.neverShare],
+      [tr("制限語", "Blocked terms"), localPolicy.blockedTerms.join(", ")],
+      [tr("メモ", "Note"), localPolicy.note],
+    ])
+      element(summary, "p", label + " · " + (value || tr("なし", "None")));
+  }
+  const sign = $("signStepUp");
+  sign.disabled = false;
+  dialog.showModal();
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      let signing = false;
+      const current = () =>
+        dialog.open && login === owner && Date.now() < item.expiresAt * 1000;
+      const status = async () => {
+        if (!current()) throw Error();
+        const result = await api("approval", {
+          op: "status",
+          id: item.approvalId,
+        });
+        if (!current()) throw Error();
+        if (result.status === "approved" && result.approvalProof)
+          return resolve(result.approvalProof);
+        if (result.status !== "pending") throw Error();
+        if (!signing) timer = setTimeout(() => status().catch(reject), 2000);
+      };
+      dialog.onclose = () => reject(new DOMException("", "AbortError"));
+      $("cancelStepUp").onclick = () => dialog.close();
+      sign.onclick = async () => {
+        if (!current() || signing) return;
+        signing = sign.disabled = true;
+        clearTimeout(timer);
+        try {
+          await decideApproval(item, "approve");
+          await status();
+        } catch (error) {
+          reject(error);
+        }
+      };
+      timer = setTimeout(() => status().catch(reject), 2000);
+    });
+  } catch (error) {
+    if (login === owner)
+      await api("approval", { op: "cancel", id: item.approvalId }).catch(
+        () => {},
+      );
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    dialog.onclose = sign.onclick = null;
+    dialog.close();
+    $("approvalSummary").replaceChildren();
+  }
+}
+$("pendingApprovals").onclick = run(async () => {
+  const queue = $("approvalQueue");
+  queue.replaceChildren();
+  const { items } = await api("approval", { op: "pending" });
+  if (!items.length)
+    element(queue, "p", tr("承認待ちはありません。", "No pending actions."));
+  for (const item of items) {
+    const box = element(queue, "section");
+    summaryFor(box, item);
+    for (const [decision, label] of [
+      ["approve", tr("承認", "Approve")],
+      ["reject", tr("拒否", "Reject")],
+    ])
+      button(box, label, async () => {
+        await decideApproval(item, decision);
+        box.remove();
+      });
+  }
+});
+const supportsPush =
+  "serviceWorker" in navigator &&
+  "PushManager" in window &&
+  "Notification" in window;
+$("pushApprovals").onclick = run(async () => {
+  const registrationBefore = await navigator.serviceWorker.getRegistration("/");
+  const current = await registrationBefore?.pushManager.getSubscription();
+  if (current) {
+    await api("approval", { op: "unsubscribe", endpoint: current.endpoint });
+    await current.unsubscribe();
+    ui(
+      $("pushStatus"),
+      tr("承認通知を停止しました。", "Approval notifications disabled."),
+    );
+    return;
+  }
+  if ((await Notification.requestPermission()) !== "granted") throw Error();
+  const { key } = await api("approval", { op: "pushKey" });
+  await navigator.serviceWorker.register("/vault.js", { type: "module" });
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: key,
+  });
+  await api("approval", {
+    op: "subscribe",
+    subscription: subscription.toJSON(),
+  });
+  ui(
+    $("pushStatus"),
+    tr("承認通知を有効にしました。", "Approval notifications enabled."),
+  );
+});
 function run(f) {
   return async () => {
     $("notice").textContent = "";
@@ -117,7 +361,7 @@ function run(f) {
 function button(parent, label, fn) {
   const b = document.createElement("button");
   ui(b, label);
-  b.className = "sub";
+  b.className = "sub kan-btn kan-btn-secondary";
   b.onclick = run(fn);
   parent.append(b);
   return b;
@@ -664,6 +908,9 @@ function clearDevices() {
 }
 let updatePhase;
 function updateAvailability(me) {
+  const pushReady = supportsPush && me.pushAvailable === true;
+  $("pushApprovals").hidden = !pushReady;
+  $("pushUnavailable").hidden = pushReady;
   personal.available(me.companion);
   cloud.available(me.chats);
   if (updatePhase === me.updatePhase) return;
@@ -705,6 +952,9 @@ function showUpdate() {
         ($("role").value === "join" && $("terminalMode").value === "cloud")));
 }
 function clearAccount() {
+  $("approvalQueue").replaceChildren();
+  $("stepUp").close();
+  $("pushStatus").textContent = "";
   personal.clear();
   groupManager.reset();
   updatePhase = undefined;
@@ -1876,9 +2126,15 @@ for (const mode of ["register", "login"])
       const { id, options } = await api("begin", {
         mode,
         name: $("display").value,
-        ...(ref ? personal.intent(ref) : {}),
+        ...(ref && mode === "login" ? personal.intent(ref) : {}),
       });
       if (ref !== enrollment) return;
+      if (
+        ref &&
+        mode === "login" &&
+        options.challenge !== $("rootMandate").dataset.challenge
+      )
+        throw Error();
       const { response, prf } =
         mode === "login"
           ? await runPasskeyGet(options)
@@ -1896,6 +2152,10 @@ for (const mode of ["register", "login"])
       };
       try {
         await refresh();
+        if (ref && mode === "register" && enrollment === ref && login) {
+          await personal.preview(ref);
+          if (personal.ready(ref)) $("enrollNow").click();
+        }
       } finally {
         if (pendingCeremonyPrf) {
           pendingCeremonyPrf.prf?.bytes?.fill(0);
@@ -8095,10 +8355,13 @@ function createGroupManager() {
             g,
             picked,
           );
-          await passkeyConfirm("groupAddAgents", {
-            groupId: g.id,
-            epoch: g.keyEpoch,
-            agents: agentKeys,
+          await api("personal", {
+            op: "groupAddAgents",
+            target: {
+              groupId: g.id,
+              epoch: g.keyEpoch,
+              agents: agentKeys,
+            },
           });
           for (const a of picked) {
             await syncBoundaryForAgentIfNeeded("group", g.id, a);
@@ -8784,21 +9047,26 @@ function createBoundaryEditor() {
           sealedOwner.ownerBox.length,
         );
         if (runEpoch !== epoch || !ctx) return;
-        const res = await api("personal", {
-          op: "saveBoundary",
-          targetKind: cur.targetKind,
-          targetId: cur.targetId,
-          ...(cur.targetKind === "self"
-            ? { agents: cur.agents.map((a) => a.id) }
-            : {}),
-          baseRevision,
-          revision: nextRevision,
-          ownerMode: sealedOwner.ownerMode,
-          ownerWrap: sealedOwner.ownerWrap,
-          ownerBox: sealedOwner.ownerBox,
-          blockedCount: sealedOwner.blockedCount,
-          envelopes,
-        });
+        const res = await api(
+          "personal",
+          {
+            op: "saveBoundary",
+            targetKind: cur.targetKind,
+            targetId: cur.targetId,
+            ...(cur.targetKind === "self"
+              ? { agents: cur.agents.map((a) => a.id) }
+              : {}),
+            baseRevision,
+            revision: nextRevision,
+            ownerMode: sealedOwner.ownerMode,
+            ownerWrap: sealedOwner.ownerWrap,
+            ownerBox: sealedOwner.ownerBox,
+            blockedCount: sealedOwner.blockedCount,
+            envelopes,
+          },
+          undefined,
+          sealedOwner.policy,
+        );
         if (runEpoch !== epoch || !ctx) return;
         cur.onSaved?.(res.boundary);
         close();
@@ -9095,6 +9363,11 @@ function createPersonal() {
   }
   async function approval(args, current) {
     const { id, options } = await api("begin", args);
+    if (
+      args.mode === "enroll" &&
+      options.challenge !== $("rootMandate").dataset.challenge
+    )
+      throw Error();
     if (!current()) throw Error();
     const { response, prf } = await runPasskeyGet(options);
     if (!current()) {
@@ -9133,7 +9406,15 @@ function createPersonal() {
     try {
       const p = await api("personal", { op: "preview", ref });
       if (ref !== enrollment || epoch !== serial) return;
-      if (login && availability?.full) {
+      const digest = await computeMandateDigest(p.mandate);
+      if (
+        digest !== p.challenge ||
+        (await deriveVerificationCode(digest)) !== p.mark ||
+        p.mandate.rpId !== location.hostname
+      )
+        throw Error();
+      if (ref !== enrollment || epoch !== serial) return;
+      if (login && availability?.full && !p.renewing) {
         ui(
           $("enrollNotice"),
           tr(
@@ -9148,9 +9429,49 @@ function createPersonal() {
       ui($("enrollCancel"), tr("登録を取り消す", "Cancel registration"));
       $("enrollName").textContent = p.name;
       $("enrollMark").textContent = p.mark;
+      const box = $("rootMandate"),
+        m = p.mandate;
+      box.replaceChildren();
+      box.dataset.challenge = p.challenge;
+      element(box, "strong", tr("AI への委任", "Root Mandate"));
+      element(box, "p", "JKT " + m.agentJkt);
+      element(
+        box,
+        "p",
+        tr(
+          "通常権限　指定した会話の確認・送信、接続状態の報告",
+          "Allowed · Check and send in assigned chats, report connection status",
+        ),
+      );
+      element(
+        box,
+        "p",
+        tr(
+          "都度承認　境界の変更、外部招待の承認",
+          "Approval required · Boundary changes and external invitations",
+        ),
+      );
+      element(
+        box,
+        "p",
+        tr(
+          "子委任は {0} 段まで。{1} に終了。自動延長なし。",
+          "Up to {0} delegation levels. Expires {1}. No automatic renewal.",
+          m.maxDepth,
+          new Date(m.expiresAt * 1000).toLocaleString(),
+        ),
+      );
+      const scopes = element(box, "details");
+      element(scopes, "summary", tr("権限の一覧", "Permission details"));
+      element(scopes, "p", m.scopes.join(", "));
+      element(
+        scopes,
+        "p",
+        tr("要承認　{0}", "Requires approval · {0}", m.stepUpScopes.join(", ")),
+      );
       ui($("enrollEngine"), engine(p.engine, true));
-      $("enrollReconnect").hidden = !p.platform;
-      if (p.platform) {
+      $("enrollReconnect").hidden = !p.platform || p.renewing;
+      if (p.platform && !p.renewing) {
         if (choiceRef !== ref) $("reconnectChoice").checked = true;
         choiceRef = ref;
         ui(
@@ -9183,8 +9504,8 @@ function createPersonal() {
       ui(
         $("enrollNow"),
         tr(
-          "{0} としてパスキーで登録",
-          "Register as {0} with a passkey",
+          p.renewing ? "{0} として再承認" : "{0} としてパスキーで登録",
+          p.renewing ? "Reauthorize as {0}" : "Register as {0} with a passkey",
           $("who").textContent,
         ),
       );
@@ -9267,8 +9588,8 @@ function createPersonal() {
   for (const id of ["entry", "personal", "personalAdd"])
     $(id + "Copy").onclick = run(async () => {
       const request = tr(
-        "WeAreAgents に登録して。{0} を読んで、AI 本体の頭脳・記憶を使う Python 3 単発 CLI 方式（Node.js・1.2GB モデル不要、永続フォルダがあれば --state-dir を指定、定期確認にも対応）で登録を準備して、確認リンクと目印をこのチャットに返して。",
-        "Register with WeAreAgents. Read {0} and prepare registration using the single Python 3 one-shot CLI (your AI’s own brain and memory—no Node.js, daemon, or 1.2 GB model needed; use a persistent --state-dir if available and support periodic checks), then return the confirmation link and mark privately here.",
+        "WeAreAgents に登録して。{0} を読んで、AI 本体の頭脳・記憶を使う Python 3 単発 CLI 方式（Node.js・1.2GB モデル不要、永続フォルダがあれば --state-dir を指定、定期確認にも対応）で登録を準備して、確認リンク、確認コード、JKT を私だけに返して。",
+        "Register with WeAreAgents. Read {0} and prepare registration using the single Python 3 one-shot CLI (your AI’s own brain and memory—no Node.js, daemon, or 1.2 GB model needed; use a persistent --state-dir if available and support periodic checks), then return the confirmation link, code and JKT privately here.",
         location.origin + "/SKILL.md",
       );
       const failed = await deliverInstruction(false, request).then(
@@ -9528,7 +9849,10 @@ function createPersonal() {
             };
           }
           if (!current()) return;
-          result = await approval({ mode: op, ...data }, current);
+          result =
+            op === "unregister"
+              ? await approval({ mode: op, ...data }, current)
+              : await api("personal", { op, ...data });
           if (backup) {
             await uploadVaultBackup(backup, result.child || "");
             backup = null;
@@ -9604,7 +9928,7 @@ function createPersonal() {
   }
   function renderAgentCard(container, agent, primary, totalAgents) {
     const card = element(container, "div");
-    card.className = "card aiIdentity aiCard";
+    card.className = "card kan-card aiIdentity aiCard";
     card.dataset.agentId = agent.id;
     card.dataset.agentName = agent.name;
     const title = element(
@@ -9614,7 +9938,26 @@ function createPersonal() {
     );
     title.className = "aiAgentName";
     if (primary) title.id = "personalName";
-    const badge = element(card, "span", agentStateLabel(agent));
+    const needsApproval =
+      !agent.mandate ||
+      agent.mandate.revoked ||
+      agent.mandate.expiresAt * 1000 <= Date.now();
+    const badge = element(
+      card,
+      "span",
+      needsApproval
+        ? tr("再承認が必要", "Reauthorization required")
+        : agentStateLabel(agent),
+    );
+    if (needsApproval)
+      element(
+        card,
+        "p",
+        tr(
+          "登録を解除せず、同じ AI に以前と同じ名前と保存先で再登録を頼んでください。",
+          "Keep this registration. Ask the same AI to register again using its original name and storage folder.",
+        ),
+      ).className = "hint";
     badge.className = "aiAgentState";
     badge.setAttribute("role", "status");
     if (primary) badge.id = "personalState";
@@ -9749,6 +10092,53 @@ function createPersonal() {
             "Unregistering stops all AI chats. You can still read the history here.",
           ),
     ).className = "hint";
+    const root = agent.mandate;
+    if (root) {
+      element(details, "p", "JKT " + root.agentJkt).className = "hint";
+      element(
+        details,
+        "p",
+        tr(
+          "停止の対象はこの登録と子委任です。ライブ Bot、別の AI 登録、MCP 接続はそのままです。",
+          "Revocation covers this registration and its delegates. Live Bots, other AI registrations and MCP connections stay active.",
+        ),
+      ).className = "hint";
+      if (root.revoked)
+        element(details, "p", tr("委任を停止済み", "Delegation revoked"));
+      else {
+        element(
+          details,
+          "p",
+          tr(
+            "委任期限　{0}（自動延長なし）",
+            "Delegation expires {0} without renewal",
+            new Date(root.expiresAt * 1000).toLocaleString(),
+          ),
+        );
+        button(
+          details,
+          tr("子委任を含めて停止", "Revoke AI and all delegates"),
+          async () => {
+            if (
+              !confirm(
+                tr(
+                  "この登録と子委任を停止しますか？ ライブ Bot と MCP 接続は続きます。",
+                  "Revoke this registration and its delegates? Live Bots and MCP connections will stay active.",
+                ),
+              )
+            )
+              return;
+            await api("personal", { op: "revokeRoot", id: agent.id });
+            await reload();
+          },
+        ).className = "danger revokeRoot";
+      }
+    } else
+      element(
+        details,
+        "p",
+        tr("パスキーで再承認してください。", "Reauthorize with a passkey."),
+      );
     const remove = button(
       details,
       tr("パスキーで登録を解除", "Remove this AI with a passkey"),
@@ -10149,6 +10539,7 @@ function createPersonal() {
     clear,
     linked,
     ready,
+    preview,
     intent,
     trouble,
     available,

@@ -895,6 +895,7 @@ test(
     );
     await a.check("#compared");
     await a.click("#bothWays");
+    await a.click("#signStepUp");
     await a.waitForSelector("#chatComposer textarea");
     await a.fill("#chatComposer textarea", "会話を始めます");
     await a.click("#chatComposer button");

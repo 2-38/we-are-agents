@@ -1,0 +1,19 @@
+[package]
+name = "waa-passgrant"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+passgrant-core = { path = "../../vendor/passgrant/crates/passgrant-core", version = "=0.1.0" }
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+url.workspace = true
+base64.workspace = true
+flate2.workspace = true
+tar.workspace = true
+tempfile.workspace = true

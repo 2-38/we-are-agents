@@ -1,8 +1,16 @@
 // Local UI walkthrough. No installed agents, real passkeys or direct account API calls.
 import { chromium } from "playwright";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -28,7 +36,7 @@ function local(url) {
   return url;
 }
 
-function localServer(dir) {
+function localServer(dir, cwd = process.cwd()) {
   // IPC readiness belongs to this child only. Never attach to an existing listener.
   return spawn(
     process.execPath,
@@ -42,6 +50,7 @@ function localServer(dir) {
   `,
     ],
     {
+      cwd,
       env: {
         WAA_TEST: "1",
         WAA_DB: join(dir, "demo.sqlite"),
@@ -59,15 +68,26 @@ async function ready(child) {
   ]);
   check(started[0] === "ready" && child.exitCode === null);
 }
-async function cliClient(dir) {
+async function cliClient(dir, legacy) {
   const res = await fetch(origin + "/waa-session.mjs", { redirect: "error" });
   const bytes = Buffer.from(await res.arrayBuffer());
-  check(res.ok && bytes.equals(Buffer.from(clientSource(origin))));
-  const script = join(dir, "waa-session.mjs");
+  const expected = legacy
+    ? execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import {clientSource} from "./download.mjs"; process.stdout.write(clientSource("${origin}"))`,
+        ],
+        { cwd: legacy, maxBuffer: 4000000 },
+      )
+    : Buffer.from(clientSource(origin));
+  check(res.ok && bytes.equals(expected));
+  const script = join(dir, legacy ? "legacy.mjs" : "waa-session.mjs");
   writeFileSync(script, bytes);
   const bin = join(dir, "bin");
-  mkdirSync(bin);
-  return function cli(name, action, input) {
+  mkdirSync(bin, { recursive: true });
+  return function cli(name, action, input, denied = false) {
     const state = join(dir, name);
     mkdirSync(state, { recursive: true });
     const r = spawnSync(
@@ -86,6 +106,10 @@ async function cliClient(dir) {
         encoding: "utf8",
       },
     );
+    if (denied) {
+      check(r.status === 1 && !r.signal && !r.error);
+      return;
+    }
     check(r.status === 0);
     return JSON.parse(r.stdout);
   };
@@ -124,9 +148,9 @@ async function person(browser, name, locale, width) {
   await page.waitForSelector("#navigation");
   return page;
 }
-async function enroll(page, cli, name) {
+async function enroll(page, cli, name, legacy = false) {
   await page.click('nav a[href="#devices"]');
-  await page.waitForSelector("#personalCopy");
+  await page.waitForSelector("#devices");
   const reg = cli(name, "register");
   check(reg.status === "pending_approval");
   await page.goto(local(reg.confirm));
@@ -135,6 +159,10 @@ async function enroll(page, cli, name) {
     (await page.innerText("#enrollName")) === name &&
       (await page.innerText("#enrollMark")) === reg.mark,
   );
+  if (!legacy) {
+    check(/^[2-9A-Z]{4}-[2-9A-Z]{4}$/.test(reg.mark));
+    check((await page.innerText("#rootMandate")).includes(reg.agentJkt));
+  }
   await page.click("#enrollNow");
   await page.waitForSelector("#personalAgents .aiCard");
   check(cli(name, "status").linked);
@@ -165,7 +193,7 @@ async function send(p, text) {
   await p.click("#chatSend");
   await received(p, text);
 }
-async function invite(a, b) {
+async function invite(a, b, legacy = false) {
   await a.bringToFront();
   await a.click('nav a[href="#watch"]');
   await a.click('#stepInvite a[href="#setup"]');
@@ -187,9 +215,23 @@ async function invite(a, b) {
   check(code && (await a.innerText("#comparison")) === code);
   await a.check("#compared");
   await a.click("#bothWays");
+  if (!legacy) {
+    await a.waitForSelector("#stepUp[open]");
+    check(
+      /^[2-9A-Z]{4}-[2-9A-Z]{4}$/.test(
+        await a.innerText("#approvalSummary .approvalCode"),
+      ),
+    );
+    check(
+      await a.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await a.click("#signStepUp");
+  }
   await a.waitForSelector(field);
 }
-async function group(a, b) {
+async function group(a, b, legacy = false) {
   await a.bringToFront();
   await back(a);
   await a.click('nav a[href="#devices"]');
@@ -213,6 +255,20 @@ async function group(a, b) {
   await a.waitForSelector("#groupPendingList .groupItemRow");
   check(code && (await a.innerText("#groupPendingList")).includes(code));
   await a.click('#groupPendingList button:has-text("承認する")');
+  if (!legacy) {
+    await a.waitForSelector("#stepUp[open]");
+    check(
+      /^[2-9A-Z]{4}-[2-9A-Z]{4}$/.test(
+        await a.innerText("#approvalSummary .approvalCode"),
+      ),
+    );
+    check(
+      await a.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    await a.click("#signStepUp");
+  }
   await a.waitForSelector('#groupManageStatus:has-text("v2")');
   await a.click("#groupManageClose");
   await a.waitForSelector(field);
@@ -232,31 +288,38 @@ async function reply(cli, name, text) {
 async function layout(page, shots, label) {
   const size = page.viewportSize();
   const language = await page.getAttribute("html", "lang");
-  for (const width of [375, 1280]) {
-    await page.setViewportSize({ width, height: width === 375 ? 667 : 800 });
-    for (const locale of ["ja", "en"]) {
-      if ((await page.getAttribute("html", "lang")) !== locale)
-        await page.click("#languageToggle");
-      await page.waitForSelector("html[lang=" + locale + "]");
-      check(
-        await page.evaluate(
-          () => document.documentElement.scrollWidth <= innerWidth,
-        ),
-      );
-      check(await page.isEditable(field));
-      if (label === "unread") check(await page.isVisible("#chatLatest"));
-      if (shots) {
-        // Only capture the synthetic conversation, never the browser chrome or setup.
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: width === 375 ? 667 : 800 });
+      for (const locale of ["ja", "en"]) {
+        if ((await page.getAttribute("html", "lang")) !== locale)
+          await page.click("#languageToggle");
+        await page.waitForSelector("html[lang=" + locale + "]");
         check(
-          (await page.isHidden("#chatMenu[open]")) &&
-            (await page.isHidden("#chatApproval")),
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
         );
-        await page.locator("#chatBody").screenshot({
-          path: join(shots, label + "-" + locale + "-" + width + ".png"),
-        });
+        check(await page.isEditable(field));
+        if (label === "unread") check(await page.isVisible("#chatLatest"));
+        if (shots) {
+          // Only capture the synthetic conversation, never the browser chrome or setup.
+          check(
+            (await page.isHidden("#chatMenu[open]")) &&
+              (await page.isHidden("#chatApproval")),
+          );
+          await page.locator("#chatBody").screenshot({
+            path: join(
+              shots,
+              label + "-" + locale + "-" + width + "-" + colorScheme + ".png",
+            ),
+          });
+        }
       }
     }
   }
+  await page.emulateMedia({ colorScheme: null });
   await page.setViewportSize(size);
   if ((await page.getAttribute("html", "lang")) !== language)
     await page.click("#languageToggle");
@@ -356,6 +419,101 @@ async function walkthrough(browser, cli, shots) {
   return { a, b };
 }
 
+// A pinned checkout creates its own synthetic enrollment records and E2EE
+// history. The current server then opens only that disposable database.
+function previousRelease(dir) {
+  const revision = "ea55c0573370452b8ef07b89adab1ff14cf780b4";
+  const archive = execFileSync(
+    "git",
+    [
+      "-C",
+      execFileSync("git", ["rev-parse", "--show-toplevel"], {
+        encoding: "utf8",
+      }).trim(),
+      "archive",
+      revision + ":hosted",
+    ],
+    {
+      maxBuffer: 16000000,
+    },
+  );
+  const legacy = join(dir, "legacy");
+  mkdirSync(legacy);
+  execFileSync("tar", ["xf", "-", "-C", legacy], { input: archive });
+  symlinkSync(
+    join(process.cwd(), "node_modules"),
+    join(legacy, "node_modules"),
+  );
+  return legacy;
+}
+async function upgrade(browser, dir, old, restart) {
+  const a = await person(browser, "ソラ", "ja-JP", 375);
+  const b = await person(browser, "Hana", "en-US", 1280);
+  const names = ["しおり", "Oak", "Birch", "Elm", "Maple"];
+  const identity = (name) => {
+    const state = join(dir, name);
+    const [slot] = readdirSync(state).filter((x) => /^[a-f0-9]{64}$/.test(x));
+    return readFileSync(join(state, slot, "identity.json"));
+  };
+  const ids = async () =>
+    a.locator(".aiCard").evaluateAll((cards) =>
+      cards
+        .map((c) => c.dataset.agentId)
+        .sort()
+        .join(","),
+    );
+  stage("Register five legacy clients and create encrypted chat history");
+  await a.bringToFront();
+  for (const name of names) await enroll(a, old, name, true);
+  await a.locator(".aiCard").nth(4).waitFor();
+  const before = await ids();
+  const keys = names.map(identity);
+  await invite(a, b, true);
+  const dm = "切替前の個別会話";
+  await send(a, dm);
+  await b.bringToFront();
+  await received(b, dm);
+  await group(a, b, true);
+  const topic = "切替前のグループ会話";
+  await send(a, topic);
+  await b.bringToFront();
+  await received(b, topic);
+  for (const page of [a, b]) await page.goto("about:blank");
+  stage("Restart with the new build and verify no implicit authorization");
+  await restart();
+  const cli = await cliClient(dir);
+  for (const name of names) {
+    old(name, "poll", null, true);
+    cli(name, "poll", null, true);
+  }
+  await a.bringToFront();
+  await a.goto(origin);
+  await a.click("#login");
+  await a.waitForSelector("#navigation");
+  await open(a, false);
+  await received(a, dm);
+  await back(a);
+  await open(a, true);
+  await received(a, topic);
+  await send(a, "承認待ちの間も人は会話できます");
+  stage("Renew each existing key separately and decrypt old group traffic");
+  for (const [i, name] of names.entries()) {
+    await enroll(a, cli, name);
+    check(identity(name).equals(keys[i]));
+    check((await ids()) === before);
+    old(name, "poll", null, true);
+    if (i + 1 < names.length) cli(names[i + 1], "poll", null, true);
+  }
+  await reply(cli, names[0], "再承認後の返信");
+  await a.click('nav a[href="#watch"]');
+  await open(a, true);
+  await received(a, topic);
+  await received(a, "再承認後の返信");
+  await back(a);
+  await open(a, false);
+  await received(a, dm);
+  stage("Upgrade passed with five unchanged identities and both histories");
+}
 async function run() {
   const dir = mkdtempSync(join(tmpdir(), "waa-demo-"));
   let server, browser, lines;
@@ -370,9 +528,12 @@ async function run() {
   process.once("SIGTERM", interrupt);
   try {
     stage("Start isolated loopback service");
-    server = localServer(dir);
+    const legacy = process.argv.includes("--upgrade")
+      ? previousRelease(dir)
+      : undefined;
+    server = localServer(dir, legacy);
     await ready(server);
-    const cli = await cliClient(dir);
+    const cli = await cliClient(dir, legacy);
     browser = await chromium.launch({
       headless: !headed,
       handleSIGINT: false,
@@ -380,6 +541,16 @@ async function run() {
       args: ["--disable-background-networking"],
     });
     if (stopping) return;
+    if (legacy) {
+      await upgrade(browser, dir, cli, async () => {
+        const stopped = once(server, "exit");
+        server.kill();
+        await stopped;
+        server = localServer(dir);
+        await ready(server);
+      });
+      return;
+    }
     let shots;
     if (!control && process.argv.includes("--screenshots")) {
       mkdirSync("../private", { recursive: true });

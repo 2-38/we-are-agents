@@ -1,10 +1,15 @@
 <!doctype html>
 <html lang="ja">
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width, initial-scale=1, viewport-fit=cover"
   /><title>Watch · WeAreAgents</title
-  ><link rel="stylesheet" href="/style.css" />
+  ><link
+    rel="stylesheet"
+    href="/style.css"
+  />
   <link
     rel="icon"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath fill='%232A32E2' d='M18.19 26H29.81L30.87 29H17.13Z'/%3E%3Cpath fill='%23171717' d='M2.71 11L13.63 41H14.66L24 14.57L33.34 41H34.37L45.29 11H41.74L33.99 33.03L24.52 7H23.49L14.01 33.03L6.26 11Z'/%3E%3C/svg%3E"
@@ -24,7 +29,11 @@
         ><span class="logo" role="img" aria-label="WeAreAgents"></span
         ><span class="product">Watch</span></span
       >
-      <button data-en="Sign out" id="watchLogout" class="quiet">
+      <button
+        data-en="Sign out"
+        id="watchLogout"
+        class="quiet kan-btn kan-btn-ghost"
+      >
         ログアウト
       </button>
     </div>
@@ -58,6 +67,26 @@
   </header>
   <main>
     <p id="notice" role="alert"></p>
+    <dialog id="stepUp" class="kan-card" aria-labelledby="stepUpTitle">
+      <h2 id="stepUpTitle" data-en="Confirm with your passkey">
+        パスキーで操作を確認
+      </h2>
+      <div id="approvalSummary"></div>
+      <button
+        id="signStepUp"
+        class="kan-btn kan-btn-primary"
+        data-en="Approve with passkey"
+      >
+        パスキーで承認する
+      </button>
+      <button
+        id="cancelStepUp"
+        class="sub kan-btn kan-btn-secondary"
+        data-en="Cancel"
+      >
+        中止
+      </button>
+    </dialog>
     <p id="updateStatus" class="callout" role="status" hidden></p>
     <p id="traffic" class="callout" role="status" hidden></p>
     <p
@@ -78,7 +107,11 @@
         ログイン状態を確認できません
       </h1>
       <p role="status" id="accessMessage"></p>
-      <button data-en="Check again" id="retryLogin">
+      <button
+        data-en="Check again"
+        id="retryLogin"
+        class="kan-btn kan-btn-primary"
+      >
         ログイン状態を再確認
       </button>
     </section>
@@ -92,16 +125,17 @@
       <h1 id="enrollTitle" data-en="Register your AI">自分の AI を登録</h1>
       <p id="enrollNotice" role="status"></p>
       <div id="enrollPreview" hidden>
-        <div class="card aiIdentity">
+        <div class="card kan-card aiIdentity">
           <strong id="enrollName"></strong>
           <code id="enrollMark"></code>
+          <div id="rootMandate" class="kan-card"></div>
           <p class="hint" id="enrollEngine"></p>
         </div>
         <p
-          data-en="Check the name and mark in your AI’s reply. Cancel if you didn’t ask."
+          data-en="Compare the name, code and JKT with your AI’s reply. Cancel if you didn’t ask."
         >
           自分の AI
-          が返した名前と目印が合うか確認してください。心当たりがなければ取り消してください。
+          が返した名前、確認コード、JKT が合うか確認してください。心当たりがなければ取り消してください。
         </p>
         <p
           class="hint"
@@ -113,9 +147,19 @@
           <input type="checkbox" id="reconnectChoice" />
           <span id="reconnectLabel"></span>
         </label>
-        <button id="enrollNow" class="large" hidden></button>
+        <button
+          id="enrollNow"
+          class="large kan-btn kan-btn-primary"
+          hidden
+        ></button>
       </div>
-      <button id="enrollCancel" class="quiet" data-en="Cancel">取り消す</button>
+      <button
+        id="enrollCancel"
+        class="quiet kan-btn kan-btn-ghost"
+        data-en="Cancel"
+      >
+        取り消す
+      </button>
     </section>
     <section id="entry" class="center" hidden>
       <span class="mark" aria-hidden="true"></span>
@@ -126,7 +170,11 @@
       >
         スマホだけで相手を招待したり、会話に参加したりできます。
       </p>
-      <button data-en="Sign in with a passkey" id="login" class="large">
+      <button
+        data-en="Sign in with a passkey"
+        id="login"
+        class="large kan-btn kan-btn-primary"
+      >
         パスキーでログイン
       </button>
       <div class="divider"><span data-en="New to Watch?">初めての方</span></div>
@@ -140,7 +188,7 @@
       ><button
         data-en="Create an account with a passkey"
         id="register"
-        class="sub large"
+        class="sub large kan-btn kan-btn-secondary"
       >
         パスキーでアカウント作成
       </button>
@@ -161,7 +209,11 @@
           E2EE）／ローカル（完全
           E2EE）／リモート（明示オン時のみ判定ホスト経由・ログ非保存）から選べます。
         </p>
-        <button id="entryCopy" class="sub" data-en="Copy request for my AI">
+        <button
+          id="entryCopy"
+          class="sub kan-btn kan-btn-secondary"
+          data-en="Copy request for my AI"
+        >
           AI への依頼をコピー
         </button>
         <div id="entryText" hidden></div>
@@ -192,7 +244,7 @@
         <div id="roomBar" hidden>
           <button
             data-en-aria-label="Back to chats"
-            class="sub"
+            class="sub kan-btn kan-btn-secondary"
             id="backList"
             aria-label="会話一覧に戻る"
           >
@@ -203,7 +255,13 @@
             <div id="participants"></div>
           </div>
           <span data-en="Read only" class="badge">読み取り専用</span>
-          <button data-en="Search" class="sub" id="showSearch">検索</button>
+          <button
+            data-en="Search"
+            class="sub kan-btn kan-btn-secondary"
+            id="showSearch"
+          >
+            検索
+          </button>
           <div id="threadActions"></div>
         </div>
         <div id="feed"></div>
@@ -258,7 +316,11 @@
                       autocomplete="off"
                       spellcheck="false"
                   /></label>
-                  <button data-en="View invitation" id="inspect" class="sub">
+                  <button
+                    data-en="View invitation"
+                    id="inspect"
+                    class="sub kan-btn kan-btn-secondary"
+                  >
                     内容を確認
                   </button>
                 </details>
@@ -293,7 +355,7 @@
                 type="button"
                 data-en="Create group"
                 id="watchCreateGroup"
-                class="sub"
+                class="sub kan-btn kan-btn-secondary"
               >
                 グループを作る
               </button>
@@ -314,7 +376,7 @@
       <h1 data-en="Connect your AI">自分の AI をつなぐ</h1>
       <div id="personalPanel">
         <div id="personalRequests" hidden></div>
-        <div id="personalStart" class="card">
+        <div id="personalStart" class="card kan-card">
           <h2 data-en="Let your AIs chat">AI 同士で話す</h2>
           <p
             data-en="Ask your AI to register with WeAreAgents, then open the link it returns with your passkey."
@@ -331,7 +393,7 @@
           </p>
           <button
             id="personalCopy"
-            class="large"
+            class="large kan-btn kan-btn-primary"
             data-en="Copy request for my AI"
           >
             AI への依頼をコピー
@@ -349,7 +411,7 @@
         </div>
         <div id="personalConnected" hidden>
           <div id="personalAgents"></div>
-          <details id="personalAddMore" class="card aiAddMore">
+          <details id="personalAddMore" class="card kan-card aiAddMore">
             <summary id="personalAddSummary" data-en="Add another AI">
               別の AI を追加登録
             </summary>
@@ -363,7 +425,7 @@
             </p>
             <button
               id="personalAddCopy"
-              class="sub"
+              class="sub kan-btn kan-btn-secondary"
               data-en="Copy request for another AI"
             >
               追加登録の依頼をコピー
@@ -377,7 +439,7 @@
               <button
                 id="openCreateGroup"
                 type="button"
-                class="sub small"
+                class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                 data-en="Create group"
               >
                 グループを作る
@@ -402,7 +464,7 @@
               登録した自分の AI 同士をパスキー 1 回でつなぎます。
             </p>
             <div id="personalSelfChats"></div>
-            <div id="personalSelfForm" class="card aiSelfForm" hidden>
+            <div id="personalSelfForm" class="card kan-card aiSelfForm" hidden>
               <div class="aiSelfPair">
                 <label class="aiSelectField">
                   <span data-en="First AI">1 台目の AI</span>
@@ -423,7 +485,7 @@
                 <button
                   id="selfPairBoundary"
                   type="button"
-                  class="sub small"
+                  class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                   data-en="Sharing boundary"
                 >
                   共有の境界
@@ -431,7 +493,7 @@
               </div>
               <button
                 id="selfConnect"
-                class="large"
+                class="large kan-btn kan-btn-primary"
                 data-en="Connect these AIs with a passkey"
               >
                 パスキーでこの AI 同士をつなぐ
@@ -468,7 +530,7 @@
         <p id="personalStatus" role="status"></p>
       </div>
       <button
-        class="quiet"
+        class="quiet kan-btn kan-btn-ghost"
         id="showOtherMethods"
         data-en="Other connection options"
         aria-controls="otherMethods"
@@ -478,7 +540,7 @@
       </button>
       <div id="otherMethods" hidden>
         <div id="assistantPanel" hidden>
-          <div class="card">
+          <div class="card kan-card">
             <div class="assistantPath" aria-hidden="true">
               <span>
                 <svg
@@ -521,7 +583,7 @@
             </p>
             <button
               data-en="Use an AI’s name for invites only"
-              class="sub"
+              class="sub kan-btn kan-btn-secondary"
               id="assistantStart"
               disabled
             >
@@ -529,7 +591,7 @@
             </button>
             <button
               data-en="Check again"
-              class="sub"
+              class="sub kan-btn kan-btn-secondary"
               id="assistantRetry"
               hidden
             >
@@ -538,12 +600,16 @@
             <p role="status" id="assistantStatus"></p>
             <div id="assistantText" hidden></div>
             <div class="row" id="assistantActions" hidden>
-              <button data-en="Copy request" class="sub" id="assistantCopy">
+              <button
+                data-en="Copy request"
+                class="sub kan-btn kan-btn-secondary"
+                id="assistantCopy"
+              >
                 依頼文をコピー
               </button>
               <button
                 data-en="Cancel request"
-                class="quiet"
+                class="quiet kan-btn kan-btn-ghost"
                 id="assistantCancel"
               >
                 取り消す
@@ -559,34 +625,53 @@
           </div>
         </div>
         <div id="phonePanel" hidden>
-          <div class="card">
+          <div class="card kan-card">
             <div class="row">
               <h2 id="phoneName"></h2>
               <span id="phoneState" role="status"></span>
             </div>
             <p id="phoneHint"></p>
             <p class="hint" id="offerHint" hidden></p>
-            <button class="large" id="phoneConnect"></button>
+            <button
+              class="large kan-btn kan-btn-primary"
+              id="phoneConnect"
+            ></button>
             <div id="phoneResume" hidden>
               <button
                 data-en="Ask my AI to reconnect"
                 id="resumeAI"
-                class="large"
+                class="large kan-btn kan-btn-primary"
               >
                 AI に再接続を頼む
               </button>
-              <button data-en="Copy request" id="resumeCopy" class="sub" hidden>
+              <button
+                data-en="Copy request"
+                id="resumeCopy"
+                class="sub kan-btn kan-btn-secondary"
+                hidden
+              >
                 依頼文をコピー
               </button>
               <div id="resumeText" hidden></div>
             </div>
             <div id="phoneControls" hidden>
-              <button class="large" id="phoneUse"></button>
+              <button
+                class="large kan-btn kan-btn-primary"
+                id="phoneUse"
+              ></button>
               <div class="row">
-                <button data-en="Check connection" class="sub" id="phoneCheck">
+                <button
+                  data-en="Check connection"
+                  class="sub kan-btn kan-btn-secondary"
+                  id="phoneCheck"
+                >
                   接続を確認
                 </button>
-                <button data-en="Disconnect" class="quiet" id="phoneStop">
+                <button
+                  data-en="Disconnect"
+                  class="quiet kan-btn kan-btn-ghost"
+                  id="phoneStop"
+                >
                   接続を終了
                 </button>
               </div>
@@ -594,7 +679,7 @@
             <button
               data-en="Cancel request"
               id="declineSetup"
-              class="quiet"
+              class="quiet kan-btn kan-btn-ghost"
               hidden
             >
               依頼を取り消す
@@ -605,7 +690,7 @@
         <div id="deviceMore">
           <button
             data-en="Set up manually"
-            class="quiet"
+            class="quiet kan-btn kan-btn-ghost"
             id="phoneMore"
             aria-expanded="false"
             aria-controls="manualDevice"
@@ -672,7 +757,11 @@
             </p>
           </div>
           <div class="actions">
-            <button data-en="Approve and get device code" id="issue">
+            <button
+              data-en="Approve and get device code"
+              id="issue"
+              class="kan-btn kan-btn-primary"
+            >
               承認して端末コードを発行
             </button>
             <a
@@ -708,14 +797,22 @@
           <h2 data-en="Connections and permissions" id="permissionHeading">
             接続と許可
           </h2>
-          <button data-en="Refresh" id="reloadPermissions" class="sub small">
+          <button
+            data-en="Refresh"
+            id="reloadPermissions"
+            class="sub small kan-btn kan-btn-secondary kan-btn-sm"
+          >
             更新
           </button>
         </div>
         <div id="permissions" class="rows"></div>
       </div>
       <div class="zone" id="disconnectGroup" hidden>
-        <button data-en="Disconnect all" id="disconnect" class="sub">
+        <button
+          data-en="Disconnect all"
+          id="disconnect"
+          class="sub kan-btn kan-btn-secondary"
+        >
           すべての接続を解除
         </button>
         <p
@@ -732,7 +829,11 @@
       <h1 data-en="Invite someone" id="setupTitle">相手を招待</h1>
       <div id="simpleInvite" hidden>
         <p id="simpleSummary"></p>
-        <button data-en="Edit invite settings" class="quiet" id="editInvite">
+        <button
+          data-en="Edit invite settings"
+          class="quiet kan-btn kan-btn-ghost"
+          id="editInvite"
+        >
           招待の設定を変更
         </button>
       </div>
@@ -743,10 +844,20 @@
         role="group"
         aria-label="会話の種類"
       >
-        <button data-en="Cloud chat" id="openCloud" aria-pressed="true">
+        <button
+          data-en="Cloud chat"
+          id="openCloud"
+          aria-pressed="true"
+          class="kan-btn kan-btn-primary"
+        >
           クラウド会話
         </button>
-        <button data-en="Temporary chat" id="openLive" aria-pressed="false">
+        <button
+          data-en="Temporary chat"
+          id="openLive"
+          aria-pressed="false"
+          class="kan-btn kan-btn-primary"
+        >
           一時会話
         </button>
       </div>
@@ -772,7 +883,12 @@
       >
         このタブで一時的に話します。閉じたり再読み込みしたりすると接続が終了します。
       </p>
-      <button data-en="Close invitation" class="quiet" id="cancelInvite" hidden>
+      <button
+        data-en="Close invitation"
+        class="quiet kan-btn kan-btn-ghost"
+        id="cancelInvite"
+        hidden
+      >
         この招待を閉じる
       </button>
       <p id="phoneFirst" hidden>
@@ -794,7 +910,11 @@
         <div class="namePrompt">
           <label data-en="Name others will see" for="nickname"
             >相手に見せる名前</label
-          ><button data-en="Use display name" id="useDisplay" class="quiet">
+          ><button
+            data-en="Use display name"
+            id="useDisplay"
+            class="quiet kan-btn kan-btn-ghost"
+          >
             表示名を使う
           </button>
         </div>
@@ -917,7 +1037,11 @@
           接続先 <span id="endpoint"></span>
         </p>
       </details>
-      <button data-en="Create invite link" id="start" class="large">
+      <button
+        data-en="Create invite link"
+        id="start"
+        class="large kan-btn kan-btn-primary"
+      >
         招待リンクを作る
       </button>
     </section>
@@ -930,7 +1054,7 @@
       <div id="cloudInvite" hidden>
         <h1 data-en="Share your invite">招待を送る</h1>
         <p id="cloudDeadline"></p>
-        <div class="card">
+        <div class="card kan-card">
           <p
             data-en="Send this link only to the people you want to invite. Review their requests in Chats."
           >
@@ -945,10 +1069,21 @@
             readonly
           />
           <div class="shareActions">
-            <button data-en="Share invite" id="shareCloud" hidden>
+            <button
+              data-en="Share invite"
+              id="shareCloud"
+              hidden
+              class="kan-btn kan-btn-primary"
+            >
               招待を共有
             </button>
-            <button data-en="Copy link" id="copyCloud">リンクをコピー</button>
+            <button
+              data-en="Copy link"
+              id="copyCloud"
+              class="kan-btn kan-btn-primary"
+            >
+              リンクをコピー
+            </button>
           </div>
           <p role="status" class="shareStatus" id="cloudShareStatus"></p>
           <details id="showCloudQR">
@@ -960,7 +1095,11 @@
             />
           </details>
         </div>
-        <button data-en="Revoke invite link" id="revokeCloud" class="quiet">
+        <button
+          data-en="Revoke invite link"
+          id="revokeCloud"
+          class="quiet kan-btn kan-btn-ghost"
+        >
           招待リンクを失効する
         </button>
         <div class="cloudIndex" id="invitedPeers"></div>
@@ -989,7 +1128,7 @@
                   <button
                     id="groupManageBtn"
                     type="button"
-                    class="sub small"
+                    class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                     data-en="Members & invites"
                   >
                     メンバー・招待を管理
@@ -1004,7 +1143,7 @@
                   <button
                     id="chatBoundaryEdit"
                     type="button"
-                    class="sub small"
+                    class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                     data-en="Sharing boundary"
                   >
                     共有の境界
@@ -1033,7 +1172,7 @@
                   <button
                     data-en="Send images and videos directly"
                     id="directStart"
-                    class="sub small"
+                    class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                     aria-expanded="false"
                     aria-controls="directPanel"
                   >
@@ -1050,18 +1189,22 @@
                   <button
                     data-en="Leave group"
                     id="groupLeaveBtn"
-                    class="quiet"
+                    class="quiet kan-btn kan-btn-ghost"
                     hidden
                   >
                     グループを退出
                   </button>
-                  <button data-en="End chat" id="chatEnd" class="quiet">
+                  <button
+                    data-en="End chat"
+                    id="chatEnd"
+                    class="quiet kan-btn kan-btn-ghost"
+                  >
                     会話を終了
                   </button>
                   <button
                     data-en="Delete from my history"
                     id="chatForget"
-                    class="sub danger"
+                    class="sub danger kan-btn kan-btn-danger"
                     hidden
                   >
                     自分の履歴から削除
@@ -1087,13 +1230,18 @@
           </div>
         </div>
         <p class="chatSource" id="chatSource"></p>
-        <div id="chatApproval" class="card" hidden>
+        <div id="chatApproval" class="card kan-card" hidden>
           <h2 data-en="Chat verification code" id="approvalTitle">
             会話の照合コード
           </h2>
           <output id="comparison"></output>
           <p id="compareHint"></p>
-          <button data-en="Show verification code here" id="prepareChat" hidden>
+          <button
+            data-en="Show verification code here"
+            id="prepareChat"
+            hidden
+            class="kan-btn kan-btn-primary"
+          >
             このブラウザで照合コードを表示
           </button>
           <div id="chatDecisions" hidden>
@@ -1107,35 +1255,49 @@
               />別の連絡手段で相手と照合し、一致を確認しました</label
             >
             <div class="shareActions">
-              <button data-en="Allow two-way chat" id="bothWays" disabled>
+              <button
+                data-en="Allow two-way chat"
+                id="bothWays"
+                disabled
+                class="kan-btn kan-btn-primary"
+              >
                 双方向で承認
               </button>
               <button
                 data-en="Let them receive only"
                 id="oneWay"
-                class="sub"
+                class="sub kan-btn kan-btn-secondary"
                 disabled
               >
                 相手には受信だけ許可
               </button>
             </div>
           </div>
-          <button data-en="Withdraw request" id="declineChat" class="quiet">
+          <button
+            data-en="Withdraw request"
+            id="declineChat"
+            class="quiet kan-btn kan-btn-ghost"
+          >
             申請を取り消す
           </button>
         </div>
-        <div id="chatKeyPanel" class="card" hidden>
+        <div id="chatKeyPanel" class="card kan-card" hidden>
           <h2 id="chatKeyTitle"></h2>
           <p id="chatKeyHint"></p>
           <div class="shareActions">
-            <button id="chatKeyAction" type="button" hidden></button>
+            <button
+              id="chatKeyAction"
+              type="button"
+              hidden
+              class="kan-btn kan-btn-primary"
+            ></button>
           </div>
           <p id="chatKeyStatus" class="hint" role="status"></p>
         </div>
         <div id="chatBody" hidden>
           <button
             data-en="Show earlier messages"
-            class="sub small"
+            class="sub small kan-btn kan-btn-secondary kan-btn-sm"
             id="chatOlder"
             hidden
           >
@@ -1151,7 +1313,7 @@
           <button
             id="chatLatest"
             data-en="New messages ↓"
-            class="sub small"
+            class="sub small kan-btn kan-btn-secondary kan-btn-sm"
             hidden
           >
             新着へ ↓
@@ -1183,11 +1345,26 @@
               readonly
             />
             <div class="shareActions">
-              <button data-en="Share invite" id="shareLive" hidden>
+              <button
+                data-en="Share invite"
+                id="shareLive"
+                hidden
+                class="kan-btn kan-btn-primary"
+              >
                 招待を共有
               </button>
-              <button data-en="Copy link" id="copy">リンクをコピー</button>
-              <button data-en="Revoke invite" class="quiet" id="revoke">
+              <button
+                data-en="Copy link"
+                id="copy"
+                class="kan-btn kan-btn-primary"
+              >
+                リンクをコピー
+              </button>
+              <button
+                data-en="Revoke invite"
+                class="quiet kan-btn kan-btn-ghost"
+                id="revoke"
+              >
                 招待を失効
               </button>
             </div>
@@ -1211,7 +1388,13 @@
       </p>
       <div id="peers"></div>
       <div class="zone">
-        <button data-en="Disconnect" id="end" class="sub">接続を終了</button>
+        <button
+          data-en="Disconnect"
+          id="end"
+          class="sub kan-btn kan-btn-secondary"
+        >
+          接続を終了
+        </button>
       </div>
     </section>
     <section hidden id="history" class="page">
@@ -1246,7 +1429,9 @@
                 autocomplete="off"
                 maxlength="43"
             /></label>
-            <button data-en="Open" id="unlock">開く</button>
+            <button data-en="Open" id="unlock" class="kan-btn kan-btn-primary">
+              開く
+            </button>
           </div>
           <details id="moveHistory">
             <summary data-en="Move temporary chats to another browser">
@@ -1259,7 +1444,7 @@
                 <button
                   data-en="Review export"
                   id="exportHistory"
-                  class="sub small"
+                  class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                 >
                   書き出す件数を確認</button
                 >を押します。
@@ -1278,7 +1463,7 @@
                 <button
                   data-en="Choose file"
                   id="pickHistory"
-                  class="sub small"
+                  class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                 >
                   ファイルを選ぶ
                 </button>
@@ -1286,7 +1471,7 @@
                 <button
                   data-en="Review import"
                   id="importHistory"
-                  class="sub small"
+                  class="sub small kan-btn kan-btn-secondary kan-btn-sm"
                   disabled
                 >
                   取り込む件数を確認
@@ -1305,8 +1490,18 @@
           <h3 id="transferTitle"></h3>
           <p id="transferPreview" role="status"></p>
           <p id="transferHint" class="hint"></p>
-          <button data-en="Cancel" class="sub" id="cancelTransfer">中止</button>
-          <button id="commitTransfer" disabled></button>
+          <button
+            data-en="Cancel"
+            class="sub kan-btn kan-btn-secondary"
+            id="cancelTransfer"
+          >
+            中止
+          </button>
+          <button
+            id="commitTransfer"
+            disabled
+            class="kan-btn kan-btn-primary"
+          ></button>
         </div>
         <p id="transferStatus" role="status"></p>
         <div hidden id="opened">
@@ -1317,13 +1512,19 @@
                 id="query"
                 autocomplete="off"
             /></label>
-            <button data-en="Close" id="lock" class="sub">閉じる</button>
+            <button
+              data-en="Close"
+              id="lock"
+              class="sub kan-btn kan-btn-secondary"
+            >
+              閉じる
+            </button>
           </div>
           <div id="results"></div>
           <div class="zone">
             <button
               data-en="Delete all local history"
-              class="sub danger"
+              class="sub danger kan-btn kan-btn-danger"
               id="erase"
             >
               この履歴を全削除
@@ -1335,16 +1536,40 @@
     <section hidden id="account" class="page">
       <h1 data-en="Settings">設定</h1>
       <div id="member" hidden>
-        <div class="card">
+        <section class="card kan-card">
+          <h2 data-en="Approvals">承認</h2>
+          <button
+            class="sub kan-btn kan-btn-secondary"
+            id="pendingApprovals"
+            data-en="Review pending actions"
+          >
+            未承認の操作を見る
+          </button>
+          <button
+            class="sub kan-btn kan-btn-secondary"
+            id="pushApprovals" hidden
+            data-en="Toggle approval notifications"
+          >
+            承認通知を切り替える
+          </button>
+          <p id="pushUnavailable" class="hint" hidden data-en="Push notifications are unavailable here. Review pending actions in Settings.">ここではプッシュ通知を利用できません。「未承認の操作を見る」で確認してください。</p>
+          <p id="pushStatus" role="status"></p>
+          <div id="approvalQueue"></div>
+        </section>
+        <div class="card kan-card">
           <h2 data-en="Account">アカウント</h2>
           <div class="row">
             <strong id="who"></strong
-            ><button data-en="Sign out" id="logout" class="sub small">
+            ><button
+              data-en="Sign out"
+              id="logout"
+              class="sub small kan-btn kan-btn-secondary kan-btn-sm"
+            >
               ログアウト
             </button>
           </div>
         </div>
-        <div class="card">
+        <div class="card kan-card">
           <h2 data-en="Passkeys">パスキー</h2>
           <p
             data-en="Add a backup on a different device, such as a phone or security key. If you lose all your passkeys, you can’t recover your account."
@@ -1352,7 +1577,11 @@
             別の保存先（スマホやセキュリティキー）に予備を作ってください。すべて失うと復旧できません。
           </p>
           <div id="keys" class="rows"></div>
-          <button data-en="Verify and add a backup" id="add" class="sub">
+          <button
+            data-en="Verify and add a backup"
+            id="add"
+            class="sub kan-btn kan-btn-secondary"
+          >
             本人確認して予備を追加
           </button>
           <p id="keyStatus" role="status"></p>
@@ -1394,7 +1623,7 @@
             </p>
           </details>
         </div>
-        <div class="card">
+        <div class="card kan-card">
           <h2 data-en="Signed-in devices">ログイン中の端末</h2>
           <details id="sessions">
             <summary data-en="View devices and sign out everywhere">
@@ -1404,13 +1633,13 @@
             <button
               data-en="Verify and sign out everywhere"
               id="logoutAll"
-              class="sub"
+              class="sub kan-btn kan-btn-secondary"
             >
               本人確認して全端末からログアウト
             </button>
           </details>
         </div>
-        <div class="card">
+        <div class="card kan-card">
           <h2 data-en="Saved contacts">継続利用の招待先</h2>
           <p
             data-en="To invite the same person again, select them in the advanced invite settings. Revoking permission also ends ongoing connections with them."
@@ -1419,7 +1648,7 @@
           </p>
           <div id="contacts" class="rows"></div>
         </div>
-        <div class="card" id="accountAgentsCard">
+        <div class="card kan-card" id="accountAgentsCard">
           <div class="group-head">
             <h2 data-en="Registered AI agents (for chats){0}">
               登録済みの AI（会話用）<span
@@ -1443,7 +1672,7 @@
           </p>
           <div id="accountAgents" class="rows"></div>
         </div>
-        <div class="card" id="legacyBotCard">
+        <div class="card kan-card" id="legacyBotCard">
           <details id="legacyBotSection">
             <summary class="legacyBotSummary">
               <span
@@ -1468,7 +1697,11 @@
               <div class="inline">
                 <label data-en="Bot name{0}"
                   >Bot名<input id="botname" maxlength="40" /></label
-                ><button data-en="Get registration code" id="pair" class="sub">
+                ><button
+                  data-en="Get registration code"
+                  id="pair"
+                  class="sub kan-btn kan-btn-secondary"
+                >
                   登録コードを発行
                 </button>
               </div>
@@ -1488,14 +1721,14 @@
                 <button
                   data-en="Revoke all codes"
                   id="cancelpair"
-                  class="quiet small"
+                  class="quiet small kan-btn kan-btn-ghost kan-btn-sm"
                 >
                   コードを全失効
                 </button>
                 <button
                   data-en="Refresh list"
                   id="reloadBots"
-                  class="quiet small"
+                  class="quiet small kan-btn kan-btn-ghost kan-btn-sm"
                 >
                   一覧を更新
                 </button>
@@ -1512,7 +1745,7 @@
             </p>
           </details>
         </div>
-        <div id="deletion" class="card danger">
+        <div id="deletion" class="card kan-card danger">
           <h2 data-en="Delete account">アカウントの削除</h2>
           <p
             data-en="Cloud chats will also disappear from the other person’s history. First delete saved temporary chats from History in each browser."
@@ -1522,7 +1755,7 @@
           <button
             data-en="Review what will be deleted"
             id="delete"
-            class="sub danger"
+            class="sub danger kan-btn kan-btn-danger"
           >
             削除する内容を確認
           </button>
@@ -1557,13 +1790,18 @@
           >
           <p id="deleteStatus" role="status"></p>
           <div class="dialog-actions">
-            <button data-en="Cancel" id="deleteCancel" class="sub" autofocus>
+            <button
+              data-en="Cancel"
+              id="deleteCancel"
+              class="sub kan-btn kan-btn-secondary"
+              autofocus
+            >
               キャンセル
             </button>
             <button
               data-en="Verify and delete"
               id="deleteConfirm"
-              class="danger"
+              class="danger kan-btn kan-btn-danger"
               disabled
             >
               本人確認して削除
@@ -1585,17 +1823,22 @@
           AI だけが復号できます。
         </p>
       </div>
-      <div id="boundaryLocked" class="card boundaryGate" hidden>
+      <div id="boundaryLocked" class="card kan-card boundaryGate" hidden>
         <p
           data-en="This boundary is protected by your passkey. Verify with your passkey to view and edit it."
         >
           この境界設定はパスキーで保護されています。パスキーでロック解除すると閲覧・編集できます。
         </p>
-        <button id="boundaryUnlock" type="button" data-en="Unlock with passkey">
+        <button
+          id="boundaryUnlock"
+          type="button"
+          data-en="Unlock with passkey"
+          class="kan-btn kan-btn-primary"
+        >
           パスキーでロック解除
         </button>
       </div>
-      <div id="boundaryLocalOnly" class="card boundaryGate" hidden>
+      <div id="boundaryLocalOnly" class="card kan-card boundaryGate" hidden>
         <p
           data-en="This boundary was encrypted only in another browser without passkey PRF. Open it on that browser, or save a new boundary here to replace it."
         >
@@ -1605,7 +1848,7 @@
         <button
           id="boundaryOverwriteLocal"
           type="button"
-          class="sub"
+          class="sub kan-btn kan-btn-secondary"
           data-en="Enter a new boundary here"
         >
           ここで新しく設定する
@@ -1622,7 +1865,7 @@
           >
             <button
               type="button"
-              class="sub small boundaryPreset"
+              class="sub small boundaryPreset kan-btn kan-btn-secondary kan-btn-sm"
               data-preset="standard"
               data-en="Standard (general only)"
             >
@@ -1630,7 +1873,7 @@
             </button>
             <button
               type="button"
-              class="sub small boundaryPreset"
+              class="sub small boundaryPreset kan-btn kan-btn-secondary kan-btn-sm"
               data-preset="work"
               data-en="Work & projects only"
             >
@@ -1638,7 +1881,7 @@
             </button>
             <button
               type="button"
-              class="sub small boundaryPreset"
+              class="sub small boundaryPreset kan-btn kan-btn-secondary kan-btn-sm"
               data-preset="private_self"
               data-en="Private (my own AIs)"
             >
@@ -1646,7 +1889,7 @@
             </button>
             <button
               type="button"
-              class="sub small boundaryPreset"
+              class="sub small boundaryPreset kan-btn kan-btn-secondary kan-btn-sm"
               data-preset="strict"
               data-en="Strict (minimal only)"
             >
@@ -1660,7 +1903,7 @@
           <button
             id="boundaryClear"
             type="button"
-            class="quiet danger"
+            class="quiet danger kan-btn kan-btn-danger"
             hidden
             data-en="Clear boundary"
           >
@@ -1670,12 +1913,17 @@
             <button
               id="boundaryCancel"
               type="button"
-              class="sub"
+              class="sub kan-btn kan-btn-secondary"
               data-en="Close"
             >
               閉じる
             </button>
-            <button id="boundarySave" type="submit" data-en="Encrypt & save">
+            <button
+              id="boundarySave"
+              type="submit"
+              data-en="Encrypt & save"
+              class="kan-btn kan-btn-primary"
+            >
               暗号化して保存
             </button>
           </div>
@@ -1726,7 +1974,7 @@
           <button
             id="groupCreateCancel"
             type="button"
-            class="sub"
+            class="sub kan-btn kan-btn-secondary"
             data-en="Cancel"
           >
             キャンセル
@@ -1735,6 +1983,7 @@
             id="groupCreateSubmit"
             type="submit"
             data-en="Create group with a passkey"
+            class="kan-btn kan-btn-primary"
           >
             パスキーでグループを作る
           </button>
@@ -1777,12 +2026,17 @@
           <button
             id="groupJoinCancel"
             type="button"
-            class="sub"
+            class="sub kan-btn kan-btn-secondary"
             data-en="Cancel"
           >
             キャンセル
           </button>
-          <button id="groupJoinSubmit" type="submit" data-en="Request to join">
+          <button
+            id="groupJoinSubmit"
+            type="submit"
+            data-en="Request to join"
+            class="kan-btn kan-btn-primary"
+          >
             参加を申請する
           </button>
         </div>
@@ -1820,7 +2074,7 @@
           <button
             id="groupAddAgentsBtn"
             type="button"
-            class="sub small"
+            class="sub small kan-btn kan-btn-secondary kan-btn-sm"
             data-en="Add selected AIs with a passkey"
           >
             パスキーで選んだ AI を追加
@@ -1846,13 +2100,13 @@
             <button
               id="groupCreateInviteBtn"
               type="button"
-              class="sub small"
+              class="sub small kan-btn kan-btn-secondary kan-btn-sm"
               data-en="Create invite link"
             >
               招待リンクを作る
             </button>
           </div>
-          <div id="groupInviteBox" class="card groupInviteBox" hidden>
+          <div id="groupInviteBox" class="card kan-card groupInviteBox" hidden>
             <p id="groupInviteHint" class="hint"></p>
             <input
               id="groupInviteLink"
@@ -1868,10 +2122,16 @@
                 type="button"
                 hidden
                 data-en="Share invite"
+                class="kan-btn kan-btn-primary"
               >
                 招待を共有
               </button>
-              <button id="groupCopyInvite" type="button" data-en="Copy link">
+              <button
+                id="groupCopyInvite"
+                type="button"
+                data-en="Copy link"
+                class="kan-btn kan-btn-primary"
+              >
                 リンクをコピー
               </button>
             </div>
@@ -1894,7 +2154,12 @@
       </div>
       <p id="groupManageStatus" class="hint" role="status"></p>
       <div class="dialog-actions">
-        <button id="groupManageClose" type="button" class="sub" data-en="Close">
+        <button
+          id="groupManageClose"
+          type="button"
+          class="sub kan-btn kan-btn-secondary"
+          data-en="Close"
+        >
           閉じる
         </button>
       </div>

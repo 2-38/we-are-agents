@@ -204,6 +204,48 @@ async function api(p, route, data = {}) {
         return r.json();
       }
       const me = await call("me", {});
+      if (route === "dialog" && data.op === "allow") {
+        const body = JSON.stringify({ ...data, login: me.login });
+        const send = (headers) =>
+          fetch("/api/dialog", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...headers },
+            body,
+          });
+        const pending = await send({});
+        if (pending.status !== 428) throw Error("Expected step-up");
+        const item = await pending.json();
+        const response = await SimpleWebAuthnBrowser.startAuthentication({
+          optionsJSON: {
+            challenge: item.actionDigest,
+            rpId: location.hostname,
+            userVerification: "required",
+            allowCredentials: me.keys.map(({ id }) => ({
+              type: "public-key",
+              id,
+            })),
+          },
+        });
+        const base = { login: me.login, id: item.approvalId };
+        await call("approval", {
+          ...base,
+          op: "decide",
+          decision: "approve",
+          response,
+        });
+        const { approvalProof } = await call("approval", {
+          ...base,
+          op: "status",
+        });
+        const headers = {
+          "Approval-Proof": approvalProof,
+          "Idempotency-Key": item.idempotencyKey,
+        };
+        const result = await send(headers);
+        if (!result.ok || (await send(headers)).ok)
+          throw Error("Expected single use");
+        return result.json();
+      }
       return route === "me" ? me : call(route, { ...data, login: me.login });
     },
     { route, data },
@@ -374,9 +416,11 @@ test(
     const id = await pair(a, b);
     await devices(a);
     await a.click(".aiPeer button");
+    await a.click("#signStepUp");
     await a.waitForSelector(".aiPeer:has-text('相手の許可待ち')");
     await devices(b);
     await b.click(".aiPeer button:has-text('許可する')");
+    await b.click("#signStepUp");
     await b.waitForSelector("#automaticNote:has-text('待機中')", {
       timeout: 26000,
     });
@@ -411,11 +455,13 @@ test(
     await checkWidth(b);
     assert.match(await b.innerText("#reconnectToggle"), /Turn off/);
     await b.click("#reconnectToggle");
+    await b.click("#signStepUp");
     await until(() => !loginItem(home));
     assert.ok(!existsSync(args[1]));
     assert.equal(restarted.exitCode, null);
     await b.waitForSelector("#reconnectToggle:has-text('Turn on')");
     await b.click("#reconnectToggle");
+    await b.click("#signStepUp");
     await until(() => loginItem(home));
     const after = loginArguments(home);
     assert.ok(JSON.stringify(args) === JSON.stringify(after));
@@ -455,6 +501,7 @@ test(
     await p.waitForSelector("#reconnectToggle:has-text('オンにする')");
     assert.equal(loginItem(home), null);
     await p.click("#reconnectToggle");
+    await p.click("#signStepUp");
     await until(async () => (await read()).reconnect.applied === "on");
     assert.ok((await read()).id === original.id);
     const args = loginArguments(home);
@@ -468,6 +515,7 @@ test(
     await stop(waiting);
     await p.waitForSelector("#reconnectToggle:has-text('オフにする')");
     await p.click("#reconnectToggle");
+    await p.click("#signStepUp");
     await until(async () => !(await read()).reconnect.enabled);
     assert.ok(loginItem(home));
     const stopped = login(args);
@@ -517,6 +565,7 @@ test(
     rmSync(path);
     await p.click(".aiSettings summary");
     await p.click("#reconnectRetry");
+    await p.click("#signStepUp");
     await until(() => loginItem(root));
     loginArguments(root);
     assert.equal(task.child.exitCode, null);
@@ -562,12 +611,14 @@ test(
     await a.waitForSelector(".aiPeer");
     assert.equal(await a.locator(".aiPeer").count(), 1);
     await a.click(".aiPeer button");
+    await a.click("#signStepUp");
     await a.waitForSelector(".aiPeer:has-text('相手の許可待ち')");
     assert.equal((await api(a, "dialog", { op: "list" })).threads.length, 2);
     assert.equal(modelInputs.length, 0);
     await devices(b);
     await b.waitForSelector(".aiPeer:has-text('Blue')");
     await b.click(".aiPeer button:has-text('許可する')");
+    await b.click("#signStepUp");
     await b.waitForSelector("#automaticNote");
     assert.ok(await b.isHidden("#chatDirect"));
     await checkWidth(b);
@@ -1356,7 +1407,7 @@ test(
     assert.equal(reg.json.linked, false);
     assert.equal(reg.json.engine, "agent");
     assert.ok(reg.json.confirm.startsWith(origin + "/#enroll."));
-    assert.match(reg.json.mark, /^[\w-]{8}$/);
+    assert.match(reg.json.mark, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     assert.equal(statSync(stateDir).mode & 0o777, 0o700);
     assert.equal(statSync(reg.json.stateDir).mode & 0o777, 0o700);
     assert.equal(
@@ -1428,13 +1479,19 @@ test(
     await checkWidth(pGuide);
     await pGuide.click("#languageToggle");
     const guideEn = await pGuide.innerText("#agents");
-    assert.match(guideEn, /Conversations always use your AI’s own brain and memory/);
+    assert.match(
+      guideEn,
+      /Conversations always use your AI’s own brain and memory/,
+    );
     assert.match(guideEn, /Python 3/);
     assert.match(guideEn, /UNTRUSTED_EXTERNAL_DATA/);
     assert.match(guideEn, /acts autonomously/i);
     assert.match(guideEn, /no 10-turn limit/i);
     assert.match(guideEn, /done: true/);
-    assert.match(guideEn, /Independent safety Judge \(Off \/ Local \/ Remote\)/);
+    assert.match(
+      guideEn,
+      /Independent safety Judge \(Off \/ Local \/ Remote\)/,
+    );
     assert.ok(!guideEn.includes("Mode A") && !guideEn.includes("Mode B"));
     await checkWidth(pGuide);
     await pGuide.setViewportSize({ width: 375, height: 844 });
@@ -1462,10 +1519,12 @@ test(
     const humanThreadId = await pair(pNode, pPickle);
     await devices(pNode);
     await pNode.click(".aiPeer button");
+    await pNode.click("#signStepUp");
     await pNode.waitForSelector(".aiPeer:has-text('相手の許可待ち')");
     await devices(pPickle);
     await pPickle.waitForSelector(".aiPeer:has-text('NodeAI')");
     await pPickle.click(".aiPeer button:has-text('許可する')");
+    await pPickle.click("#signStepUp");
     await pPickle.waitForSelector("#automaticNote");
     await checkWidth(pPickle);
 
@@ -1617,8 +1676,10 @@ test(
     await pair(pPickle, pPeer);
     await devices(pPickle);
     await pPickle.click(".aiPeer:has-text('Bob') button");
+    await pPickle.click("#signStepUp");
     await devices(pPeer);
     await pPeer.click(".aiPeer button:has-text('許可する')");
+    await pPeer.click("#signStepUp");
     await pPeer.waitForSelector("#automaticNote");
     const child2 = (await api(pPeer, "personal", { op: "overview" })).peers[0]
       .child;
@@ -1877,7 +1938,21 @@ test(
           res.end(
             JSON.stringify({
               ref,
-              mark: "12345678",
+              mark: "2345-6789",
+              agentJkt: createHash("sha256")
+                .update(
+                  JSON.stringify({
+                    crv: "P-256",
+                    kty: "EC",
+                    x: Buffer.from(msg.pub, "base64url")
+                      .subarray(1, 33)
+                      .toString("base64url"),
+                    y: Buffer.from(msg.pub, "base64url")
+                      .subarray(33)
+                      .toString("base64url"),
+                  }),
+                )
+                .digest("base64url"),
               until: Date.now() + 600000,
             }),
           );
@@ -2332,6 +2407,7 @@ test(
     await pKan.selectOption("#selfFirst", ninomiyaId);
     await pKan.selectOption("#selfSecond", pickleId);
     await pKan.click("#selfConnect");
+    await pKan.click("#signStepUp");
     await pKan.waitForSelector("#automaticNote");
     assert.equal(
       await pKan.innerText("#chatName"),
@@ -2441,6 +2517,7 @@ test(
     await pKan.selectOption("#selfFirst", pickleId);
     await pKan.selectOption("#selfSecond", altId);
     await pKan.click("#selfConnect");
+    await pKan.click("#signStepUp");
     await pKan.waitForSelector("#automaticNote");
     const selfChild2 = (await api(pKan, "personal", { op: "overview" }))
       .selfChats[0].child;
@@ -2565,6 +2642,7 @@ test(
     // Select specifically ピクルAI in the peer picker!
     await pKan.selectOption(".aiPeer .aiPicker", pickleId);
     await pKan.click(".aiPeer button:has-text('話しかける')");
+    await pKan.click("#signStepUp");
     await pKan.waitForSelector(".aiPeer:has-text('ピクルAI')");
 
     // Bob has only 1 AI -> NO picker clutter, smooth 1-tap approval!
@@ -2572,6 +2650,7 @@ test(
     assert.equal(await pBob.locator(".aiPeer .aiPicker").count(), 0);
     await pBob.waitForSelector(".aiPeer:has-text('ピクルAI')");
     await pBob.click(".aiPeer button:has-text('許可する')");
+    await pBob.click("#signStepUp");
     await pBob.waitForSelector("#automaticNote");
 
     // Verify ピクルAI (and NOT Ninomiya Master) receives the turn for BobAI!

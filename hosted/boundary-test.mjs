@@ -20,6 +20,7 @@ import {
   identity,
   assistantIdentity,
   companionProof,
+  companionHeaders,
   createVaultMasterKey,
   sealBoundaryForOwner,
   openBoundaryForOwner,
@@ -334,6 +335,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   await pageAlice.waitForSelector("#chatDecisions:not([hidden])");
   await pageAlice.check("#compared");
   await pageAlice.click("#bothWays");
+  await pageAlice.click("#signStepUp");
   await pageAlice.waitForSelector("#chatBody:not([hidden])");
 
   // Register 2 Mode B AIs for Alice and 1 for Bob via real Python 3 CLI
@@ -385,6 +387,50 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   // Check responsive layout at desktop 1280px JA & EN while dialog is open
   await assertNoOverflow(pageAlice, "1280px JA boundaryDialog");
   await pageAlice.click("#boundarySave");
+  await pageAlice.waitForSelector("#stepUp[open]");
+  assert.ok(
+    (await pageAlice.innerText("#approvalSummary")).includes(neverShareText),
+  );
+  const cancelled = pageAlice.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/approval") &&
+      r.request().postDataJSON().op === "cancel",
+  );
+  await pageAlice.click("#cancelStepUp");
+  assert.ok((await cancelled).ok());
+  await pageAlice.waitForSelector("#boundarySave:enabled");
+  assert.ok(await pageAlice.isHidden("#personalPeers .boundaryBadge"));
+  await pageAlice.click("#boundarySave");
+  await pageAlice.waitForSelector("#stepUp[open]");
+  for (const colorScheme of ["light", "dark"]) {
+    await pageAlice.emulateMedia({ colorScheme });
+    for (const width of [375, 1280]) {
+      await pageAlice.setViewportSize({ width, height: 800 });
+      await assertNoOverflow(pageAlice, "boundary step-up");
+      assert.ok(
+        await pageAlice.evaluate(() => {
+          const el = document.querySelector("#stepUp");
+          return el.scrollWidth <= el.clientWidth;
+        }),
+      );
+    }
+  }
+  const committed = pageAlice.waitForRequest(
+    (r) => r.url().endsWith("/api/personal") && !!r.headers()["approval-proof"],
+  );
+  await pageAlice.click("#signStepUp");
+  const request = await committed;
+  await request.response();
+  const replay = await pageAlice.request.post(request.url(), {
+    headers: {
+      Origin: origin,
+      "Content-Type": "application/json",
+      "Approval-Proof": request.headers()["approval-proof"],
+      "Idempotency-Key": request.headers()["idempotency-key"],
+    },
+    data: request.postDataBuffer(),
+  });
+  assert.equal(replay.status(), 400);
   await pageAlice.waitForFunction(
     () => !document.getElementById("boundaryDialog").open,
   );
@@ -437,6 +483,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   await pageAlice.click(
     '#personalPeers .aiPeer .row button:has-text("話しかける")',
   );
+  await pageAlice.click("#signStepUp");
   await pageAlice.waitForSelector(
     '#personalPeers .aiPeer:has-text("相手の許可待ち")',
   );
@@ -448,6 +495,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   await pageBob.click(
     '#personalPeers .aiPeer .row button:has-text("許可する")',
   );
+  await pageBob.click("#signStepUp");
   await pageBob.waitForSelector("#cloudChat:not([hidden])");
 
   // Open AI chat on Alice's screen and verify chat header badge + button
@@ -626,6 +674,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
     blockedTermsText + "\nNewDeviceSecret",
   );
   await pageAlice.click("#boundarySave");
+  await pageAlice.click("#signStepUp");
   await pageAlice.waitForFunction(
     () => !document.getElementById("boundaryDialog").open,
   );
@@ -682,6 +731,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   );
   await pageAlice.fill("#boundaryBlockedTerms", "SelfOnlySecret99");
   await pageAlice.click("#boundarySave");
+  await pageAlice.click("#signStepUp");
   await pageAlice.waitForFunction(
     () => !document.getElementById("boundaryDialog").open,
   );
@@ -693,6 +743,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
 
   // Connect own AIs (Alice-Py1 <-> Alice-Py2) and verify boundary applies in Mode B!
   await pageAlice.click("#selfConnect");
+  await pageAlice.click("#signStepUp");
   await pageAlice.waitForSelector("#chatBoundaryChip:not([hidden])");
   assert.match(await pageAlice.textContent("#chatBoundaryChip"), /NG語句 1件/);
   await pageAlice.click("#chatMenuToggle");
@@ -807,6 +858,7 @@ test("Mode A (Node.js): decrypts ownerBoundary into system prompt and hard-block
   await pageA.waitForSelector("#chatDecisions:not([hidden])");
   await pageA.check("#compared");
   await pageA.click("#bothWays");
+  await pageA.click("#signStepUp");
   await pageA.waitForSelector("#chatBody:not([hidden])");
 
   // Register Mode A daemon with local mock LLM (foreground child process)
@@ -866,6 +918,7 @@ test("Mode A (Node.js): decrypts ownerBoundary into system prompt and hard-block
   await pageA.fill("#boundaryNeverShare", "社外秘クライアント名");
   await pageA.fill("#boundaryBlockedTerms", "極秘コードZ");
   await pageA.click("#boundarySave");
+  await pageA.click("#signStepUp");
   await pageA.waitForFunction(
     () => !document.getElementById("boundaryDialog").open,
   );
@@ -875,6 +928,7 @@ test("Mode A (Node.js): decrypts ownerBoundary into system prompt and hard-block
   await pageA.click(
     '#personalPeers .aiPeer .row button:has-text("話しかける")',
   );
+  await pageA.click("#signStepUp");
   await pageA.waitForSelector(
     '#personalPeers .aiPeer:has-text("相手の許可待ち")',
   );
@@ -883,6 +937,7 @@ test("Mode A (Node.js): decrypts ownerBoundary into system prompt and hard-block
     '#personalPeers .aiPeer .row button:has-text("許可する")',
   );
   await pageB.click('#personalPeers .aiPeer .row button:has-text("許可する")');
+  await pageB.click("#signStepUp");
   await pageB.waitForSelector("#cloudChat:not([hidden])");
 
   // Wait for Mode A to process turn 1 and rest it
@@ -1113,24 +1168,24 @@ test("migration: zero-downtime upgrade from legacy pre-boundary DB preserves all
   assert.equal(check.prepare("select count(*) n from agent_runs").get().n, 1);
   check.close();
 
-  // Verify legacy unset-boundary agent can still poll cleanly with no `boundary` field (100% backward compatible)
-  const chRes = await fetch(origin + "/api/companion", {
-    method: "POST",
-    headers: { Origin: origin, "content-type": "application/json" },
-    body: JSON.stringify({ op: "challenge", pub: signerA.pub }),
-  });
-  const { challenge } = await chRes.json();
+  // A migrated device keeps its conversation but needs UV reauthorization.
+  const post = async (body) =>
+    fetch(origin + "/api/companion", {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        "content-type": "application/json",
+        ...(await companionHeaders(origin, signerA, body)),
+      },
+      body: JSON.stringify(body),
+    });
+  const { challenge, mandate } = await (
+    await post({ op: "challenge", pub: signerA.pub })
+  ).json();
+  assert.equal(mandate, undefined);
   const proof = await companionProof(origin, signerA, challenge, {
     op: "next",
     state: "ready",
   });
-  const nextRes = await fetch(origin + "/api/companion", {
-    method: "POST",
-    headers: { Origin: origin, "content-type": "application/json" },
-    body: JSON.stringify(proof),
-  });
-  assert.equal(nextRes.status, 200);
-  const nextBody = await nextRes.json();
-  assert.equal(nextBody.job?.thread?.id, childId);
-  assert.equal(nextBody.job?.boundary, undefined);
+  assert.equal((await post(proof)).status, 400);
 });

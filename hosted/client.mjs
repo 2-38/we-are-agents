@@ -37,7 +37,7 @@ import {
   openAgent,
   openAgentBoundary,
   boundaryTermBlocked,
-  companionProof,
+  companionProof,companionHeaders,
 } from "./channel.js";
 
 process.umask(0o077);
@@ -665,7 +665,7 @@ const traffic = requestGate(() => {
     "通信が混み合っています。送信や承認は自動でやり直しません。\n",
   );
 });
-async function api(action, body, stop) {
+async function api(action, body, stop, resume) {
   const readOnly =
     !stop && action === "dialog" && ["read", "requests"].includes(body.op);
   const response = await traffic(
@@ -674,6 +674,7 @@ async function api(action, body, stop) {
         method: "POST",
         headers: {
           origin,
+          ...(resume?{"Idempotency-Key":resume.idempotencyKey,"Approval-Proof":resume.proof}:{}),
           "Content-Type": "application/json",
           Accept: "application/json",
           "User-Agent": userAgent,
@@ -686,6 +687,20 @@ async function api(action, body, stop) {
       }),
     readOnly,
   );
+  if(response.status===428 && !resume && action==="dialog" && body.op==="allow"){
+    const item=await response.json();
+    check(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(item.verificationCode));
+    tty().print("Watch の設定で承認待ちを確認してください。確認コード "+item.verificationCode);
+    const until=Math.min(item.expiresAt*1000,Date.now()+90000);
+    while(Date.now()<until){
+      await delay(1000);
+      const result=await api("approval",{op:"status",id:item.approvalId},stop);
+      if(result.status==="pending")continue;
+      check(result.status==="approved" && typeof result.approvalProof==="string");
+      return api(action,body,stop,{proof:result.approvalProof,idempotencyKey:item.idempotencyKey});
+    }
+    throw Error();
+  }
   if (response.status === 507) {
     process.stderr.write(
       "クラウドの保存容量が足りません。送信内容は保存されていません。\n",
@@ -3012,9 +3027,10 @@ async function companionMain(mode) {
     { signal } = controller;
   for (const sig of ["SIGTERM", "SIGINT"])
     process.once(sig, () => controller.abort());
-  const invoke = (body) =>
+  const invoke = async (body,mandate) =>
     boundedJSON(origin + "/api/companion", {
       headers: {
+        ...await companionHeaders(origin,signer,body,mandate),
         origin,
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -3025,8 +3041,8 @@ async function companionMain(mode) {
       signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
     });
   const post = async (body) => {
-    const { challenge } = await invoke({ op: "challenge", pub: signer.pub });
-    return invoke(await companionProof(origin, signer, challenge, body));
+    const { challenge,mandate } = await invoke({ op: "challenge", pub: signer.pub });
+    return invoke(await companionProof(origin, signer, challenge, body),mandate);
   };
   if (mode === "topic") {
     check(!foreground && !process.stdin.isTTY);
@@ -3107,7 +3123,12 @@ async function companionMain(mode) {
       ...(platform ? { reconnect: platform } : {}),
     });
     if (!result.linked) {
-      check(/^[\w-]{43}$/.test(result.ref) && /^[\w-]{8}$/.test(result.mark));
+      check(/^[\w-]{43}$/.test(result.ref) && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(result.mark));
+      const raw = Buffer.from(signer.pub, "base64url");
+      const jwk = { crv: "P-256", kty: "EC",
+        x: raw.subarray(1, 33).toString("base64url"),
+        y: raw.subarray(33).toString("base64url") };
+      check(result.agentJkt === createHash("sha256").update(JSON.stringify(jwk)).digest("base64url"));
       enrollment = result.ref;
     }
     if (!foreground) {
@@ -3141,6 +3162,7 @@ async function companionMain(mode) {
           ? {
               confirm: origin + "/#enroll." + result.ref,
               mark: result.mark,
+              agentJkt: result.agentJkt,
               expires: result.until,
               engine: config.engine,
               ...(persist
@@ -4715,29 +4737,30 @@ async function _performSelfUpdateJsLocked(
   checkNotDowngradeJs(updState, verified);
 
   if (buildInfo === null) {
-    try {
-      const rawBuild = await fetchBoundedBytesJs(
-        targetOrigin + "/.well-known/waa-build.json",
-        65536,
-        15000,
-        "application/json",
-      );
-      buildInfo = JSON.parse(rawBuild.toString("utf8"));
-    } catch {
-      buildInfo = null;
-    }
-  }
-  if (buildInfo && buildInfo.signed === true) {
-    updCheck(
-      buildInfo.sha256 === verified.archiveSha256 &&
-        buildInfo.commit === verified.commit &&
-        String(buildInfo.run) === verified.run &&
-        String(buildInfo.attempt) === verified.attempt,
-      "build metadata mismatch",
+    const rawBuild = await fetchBoundedBytesJs(
+      targetOrigin + "/.well-known/waa-build.json",
+      65536,
+      15000,
+      "application/json",
     );
+    buildInfo = JSON.parse(rawBuild.toString("utf8"));
   }
+  const expectedFileSha = buildInfo?.files?.["/waa-session.mjs"];
+  updCheck(
+    buildInfo?.schema === 1 &&
+      buildInfo.repository === trust.repository &&
+      buildInfo.signed === true &&
+      buildInfo.sha256 === verified.archiveSha256 &&
+      buildInfo.commit === verified.commit &&
+      buildInfo.run === verified.run &&
+      buildInfo.attempt === verified.attempt &&
+      typeof expectedFileSha === "string" &&
+      /^[0-9a-f]{64}$/.test(expectedFileSha),
+    "build metadata mismatch",
+  );
 
   if (
+    currentSha === expectedFileSha &&
     updState.lastVerifiedArchiveSha256 === verified.archiveSha256 &&
     updState.lastVerifiedClientSha256 === currentSha
   ) {
@@ -4770,10 +4793,7 @@ async function _performSelfUpdateJsLocked(
     verified.archiveSha256,
   );
   const candidateSha = fingerprintOf(candidate);
-  const expectedFileSha = buildInfo?.files?.["/waa-session.mjs"];
-  if (typeof expectedFileSha === "string") {
-    updCheck(candidateSha === expectedFileSha, "build file sha mismatch");
-  }
+  updCheck(candidateSha === expectedFileSha, "build file sha mismatch");
   const updated = candidateSha !== currentSha;
   if (updated) {
     validateAndAtomicReplaceJs(scriptPath, candidate, targetOrigin);
@@ -5382,6 +5402,20 @@ def _waa_reveal(key, info, packet):
     return _aes256_gcm_decrypt(key, raw[:12], _json_bytes(info), raw[12:])
 
 
+def _open_delegation(recipient, envelope, ctx):
+    ephemeral = envelope[:87]
+    vault = ctx[-1] == "passgrant-v1"
+    bits = _p256_ecdh(recipient["d"], ephemeral)
+    if vault:
+        salt = _b64u_decode(envelope[91:134], 32)
+        info = b"passgrant:ecdh-pair:v1:" + _json_bytes(ctx)
+    else:
+        salt = _sha256(_json_bytes(["waa-registered-ai-v1", ctx]))
+        info = _json_bytes(ctx)
+    wrapper = _hkdf_sha256(bits, salt, info, 32)
+    return _waa_reveal(wrapper, ctx, envelope[134 if vault else 87:])
+
+
 def _waa_open_agent(origin, recipient, job):
     thread = job["thread"]
     parent = job["parent"]
@@ -5391,6 +5425,7 @@ def _waa_open_agent(origin, recipient, job):
     _b64u_decode(agent_id, 32)
     _check(isinstance(envelope, str) and len(envelope) >= 170, "envelope")
     ephemeral = envelope[:87]
+    vault = len(envelope) == 356 and envelope[87:91] == "PG01"
     ctx = [
         "waa-agent-key-v1",
         origin,
@@ -5398,12 +5433,9 @@ def _waa_open_agent(origin, recipient, job):
         recipient["pub"],
         parent,
         thread["pub"],
-        ephemeral,
+        "passgrant-v1" if vault else ephemeral,
     ]
-    bits = _p256_ecdh(recipient["d"], ephemeral)
-    salt = _sha256(_json_bytes(["waa-registered-ai-v1", ctx]))
-    wrapper = _hkdf_sha256(bits, salt, _json_bytes(ctx), 32)
-    raw_pkcs8 = _waa_reveal(wrapper, ctx, envelope[87:])
+    raw_pkcs8 = _open_delegation(recipient, envelope, ctx)
     d = _p256_parse_pkcs8(raw_pkcs8, thread["pub"])
     return _WaaDialogChannel(d, thread)
 
@@ -5491,12 +5523,9 @@ def _waa_open_agent_boundary(origin, recipient, agent_id, boundary):
         target_kind,
         target_id,
         revision,
-        ephemeral,
+        "passgrant-v1" if envelope[87:91] == "PG01" else ephemeral,
     ]
-    bits = _p256_ecdh(recipient["d"], ephemeral)
-    salt = _sha256(_json_bytes(["waa-registered-ai-v1", ctx]))
-    wrapper = _hkdf_sha256(bits, salt, _json_bytes(ctx), 32)
-    clear = _waa_reveal(wrapper, ctx, envelope[87:])
+    clear = _open_delegation(recipient, envelope, ctx)
     _check(len(clear) <= 4096, "boundary too large")
     parsed = json.loads(clear.decode("utf-8"))
     return _boundary_normalize_policy(parsed, revision)
@@ -5597,7 +5626,7 @@ def _waa_open_group_agent_key(origin, recipient, group_id, epoch, agent_id, enve
         and type(epoch) is int
         and epoch >= 1
         and isinstance(envelope, str)
-        and len(envelope) == 167,
+        and len(envelope) in (167, 214),
         "group key envelope",
     )
     _b64u_decode(group_id, 32)
@@ -5611,12 +5640,9 @@ def _waa_open_group_agent_key(origin, recipient, group_id, epoch, agent_id, enve
         epoch,
         agent_id,
         recipient["pub"],
-        ephemeral,
+        "passgrant-v1" if envelope[87:91] == "PG01" else ephemeral,
     ]
-    bits = _p256_ecdh(recipient["d"], ephemeral)
-    salt = _sha256(_json_bytes(["waa-registered-ai-v1", ctx]))
-    wrapper = _hkdf_sha256(bits, salt, _json_bytes(ctx), 32)
-    raw = _waa_reveal(wrapper, ctx, envelope[87:])
+    raw = _open_delegation(recipient, envelope, ctx)
     _check(len(raw) == 32, "group key len")
     return raw
 
@@ -5780,14 +5806,14 @@ def _http_open(origin, path, method="GET", body=None, headers=None):
     return opener.open(req, timeout=15)
 
 
-def _http_post_json(origin, path, body):
+def _http_post_json(origin, path, body, proof_headers=None):
     try:
         with _http_open(
             origin,
             path,
             method="POST",
             body=_json_bytes(body),
-            headers={"Origin": origin, "Content-Type": "application/json"},
+            headers={"Origin": origin, "Content-Type": "application/json", **(proof_headers or {})},
         ) as resp:
             _check(resp.status == 200, "http status")
             data = resp.read(131073)
@@ -5800,21 +5826,31 @@ def _http_post_json(origin, path, body):
 
 
 def _companion_post(origin, signer, body):
-    ch = _http_post_json(origin, "/api/companion", {"op": "challenge", "pub": signer["pub"]})
+    def invoke(data, mandate=None):
+        # Fixed ASCII keys in JCS order. Sign the exact bytes sent by _http_post_json.
+        claims = _json_bytes({
+            "bodyHash": _b64u_encode(_sha256(_json_bytes(data))),
+            "htm": "POST", "htu": origin + "/api/companion",
+            "iat": int(time.time()), "jti": _b64u_encode(os.urandom(24)),
+        })
+        signature = _p256_ecdsa_sign(signer["d"], b"passgrant:dpop:v1:" + claims)
+        headers = {"DPoP": _b64u_encode(claims) + "." + _b64u_encode(signature)}
+        if mandate:
+            headers["X-Passgrant-Mandate"] = mandate
+        return _http_post_json(origin, "/api/companion", data, headers)
+    ch = invoke({"op": "challenge", "pub": signer["pub"]})
     challenge = ch.get("challenge")
     _b64u_decode(challenge, 32)
     signed = _json_bytes(["waa-companion-v1", origin, signer["pub"], challenge, body])
     sig = _b64u_encode(_p256_ecdsa_sign(signer["d"], signed))
-    return _http_post_json(
-        origin,
-        "/api/companion",
+    return invoke(
         {
             "op": "proof",
             "pub": signer["pub"],
             "challenge": challenge,
             "body": body,
             "signature": sig,
-        },
+        }, ch.get("mandate"),
     )
 
 
@@ -6996,31 +7032,37 @@ def _perform_self_update(origin, state_root, manual=False, channel="hosted", ser
         verified = _verify_sigstore_bundle(bundle, trust, expected_subject_name="waa-hosted.tar.gz")
         _check_not_downgrade(upd_state, verified)
 
-        # Cross-check /.well-known/waa-build.json if available.
+        # Require signed deployment metadata even when reusing a previously verified archive.
         if build_info is None:
-            try:
-                raw_build = _http_get_bytes(
-                    origin + "/.well-known/waa-build.json",
-                    65536,
-                    timeout=15,
-                    accept="application/json",
-                )
-                build_info = json.loads(raw_build.decode("utf-8"))
-            except Exception:
-                build_info = None
-        if isinstance(build_info, dict):
-            if build_info.get("signed") is True:
-                _check(
-                    build_info.get("sha256") == verified["archiveSha256"]
-                    and build_info.get("commit") == verified["commit"]
-                    and str(build_info.get("run")) == verified["run"]
-                    and str(build_info.get("attempt")) == verified["attempt"],
-                    "build metadata mismatch",
-                )
+            raw_build = _http_get_bytes(
+                origin + "/.well-known/waa-build.json",
+                65536,
+                timeout=15,
+                accept="application/json",
+            )
+            build_info = json.loads(raw_build.decode("utf-8"))
+        _check(
+            isinstance(build_info, dict)
+            and type(build_info.get("schema")) is int
+            and build_info["schema"] == 1
+            and build_info.get("repository") == trust["repository"]
+            and build_info.get("signed") is True
+            and build_info.get("sha256") == verified["archiveSha256"]
+            and build_info.get("commit") == verified["commit"]
+            and build_info.get("run") == verified["run"]
+            and build_info.get("attempt") == verified["attempt"]
+            and isinstance(build_info.get("files"), dict),
+            "build metadata mismatch",
+        )
+        expected_file_sha = build_info["files"].get("/waa-session.mjs")
+        _check(
+            isinstance(expected_file_sha, str) and re.fullmatch(r"[0-9a-f]{64}", expected_file_sha),
+            "build file sha missing",
+        )
 
-        # Skip 45 MiB artifact download only when this exact verified archive & client hash are already cached.
         if (
-            upd_state.get("lastVerifiedArchiveSha256") == verified["archiveSha256"]
+            current_sha == expected_file_sha
+            and upd_state.get("lastVerifiedArchiveSha256") == verified["archiveSha256"]
             and upd_state.get("lastVerifiedClientSha256") == current_sha
         ):
             upd_state["currentSha256"] = current_sha
@@ -7047,13 +7089,7 @@ def _perform_self_update(origin, state_root, manual=False, channel="hosted", ser
         # Stream /_deploy/artifact, verify compressed SHA-256 against signed DSSE subject, reconstruct client.
         candidate = _build_client_from_verified_archive(origin, verified["archiveSha256"])
         candidate_sha = hashlib.sha256(candidate).hexdigest()
-        if isinstance(build_info, dict) and isinstance(build_info.get("files"), dict):
-            expected_file_sha = build_info["files"].get("/waa-session.mjs")
-            if isinstance(expected_file_sha, str):
-                _check(
-                    hmac.compare_digest(candidate_sha, expected_file_sha),
-                    "build file sha mismatch",
-                )
+        _check(hmac.compare_digest(candidate_sha, expected_file_sha), "build file sha mismatch")
         _validate_candidate_client(candidate, origin)
 
         updated = candidate_sha != current_sha
@@ -8203,14 +8239,19 @@ def _waa_py_main():
                     isinstance(ref, str)
                     and bool(re.fullmatch(r"[\w-]{43}", ref))
                     and isinstance(mark, str)
-                    and bool(re.fullmatch(r"[\w-]{8}", mark)),
+                    and bool(re.fullmatch(r"[A-Z2-9]{4}-[A-Z2-9]{4}", mark)),
                     "register response",
                 )
+                raw = _b64u_decode(signer["pub"], 65)
+                jwk = {"crv": "P-256", "kty": "EC",
+                       "x": _b64u_encode(raw[1:33]), "y": _b64u_encode(raw[33:])}
+                _check(result.get("agentJkt") == _b64u_encode(_sha256(_json_bytes(jwk))), "agent key")
                 confirm_url = origin + "/#enroll." + ref
                 state["linked"] = False
                 state["enrollment"] = {
                     "ref": ref,
                     "mark": mark,
+                    "agentJkt": result.get("agentJkt"),
                     "confirm": confirm_url,
                     "expires": until,
                 }
@@ -8223,6 +8264,7 @@ def _waa_py_main():
                         "engine": "agent",
                         "confirm": confirm_url,
                         "mark": mark,
+                        "agentJkt": result.get("agentJkt"),
                         "expires": until,
                         "stateDir": device_dir,
                     }
@@ -8247,6 +8289,7 @@ def _waa_py_main():
                                 "engine": "agent",
                                 "confirm": enr["confirm"],
                                 "mark": enr["mark"],
+                                "agentJkt": enr.get("agentJkt"),
                                 "expires": enr["expires"],
                                 "stateDir": device_dir,
                             }
@@ -8327,6 +8370,7 @@ def _waa_py_main():
                                 "newMessages": [],
                                 "confirm": enr["confirm"],
                                 "mark": enr["mark"],
+                                "agentJkt": enr.get("agentJkt"),
                                 "expires": enr["expires"],
                             }
                         )

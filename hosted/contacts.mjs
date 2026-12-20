@@ -1,3 +1,22 @@
+import {
+  PassgrantServer,
+  buildRootMandateEnvelope,
+  canonicalizeJson,
+  computeBodyHash,
+  computeJwkThumbprint,
+  computeMandateDigest,
+  createRootMandatePayload,
+  createStepUpApproval,
+  decideStepUpApproval,
+  decodeCborExact,
+  deriveVerificationCode,
+  encodeMandateChainHeader,
+  generateVapidKeyPair,
+  randomId,
+  sendWebPushNotification,
+  verifyAndConsumeApprovalProof,
+  verifyDpopProof,
+} from "./vault.js";
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 // A saved permission limits one named recipient. It never admits anyone.
@@ -1419,7 +1438,7 @@ function continuousChats({
     );
     return b.body;
   }
-  function request(b, ip) {
+  function request(b, ip, mandate, renew = false) {
     if (b.op === "challenge") {
       only(b, "op", "pub");
       limit("companion-challenge:" + ip, 300);
@@ -1428,7 +1447,7 @@ function continuousChats({
       challenges.set(challenge, { pub: key(b.pub), until: now() + minute });
       return { challenge };
     }
-    const body = verified(b);
+    const body = mandate?.depth ? b.body : verified(b);
     const d = bySigner(b.pub);
     if (body.op === "register") {
       const platform = body.reconnect;
@@ -1453,11 +1472,12 @@ function continuousChats({
         );
         // Upgrade an existing registration without touching its key or contacts.
         // Until the owner approves, a new capability stays off.
-        if (platform) offerReconnect(d, platform, false);
-        return {
-          linked: true,
-          ...(platform ? { reconnect: reconnect(d) } : {}),
-        };
+        if (!renew && platform) offerReconnect(d, platform, false);
+        if (!renew)
+          return {
+            linked: true,
+            ...(platform ? { reconnect: reconnect(d) } : {}),
+          };
       }
       limit("companion-register:" + ip, 12);
       const recipient = key(body.recipient);
@@ -1490,6 +1510,7 @@ function continuousChats({
       requests.set(ref, {
         ref,
         signer: b.pub,
+        existing: d?.id,
         recipient,
         label,
         engine: body.engine,
@@ -1502,7 +1523,7 @@ function continuousChats({
       only(body, "op", "ref");
       check(word(body.ref));
       const p = requests.get(body.ref);
-      if (d) return { linked: true };
+      if (d && !renew) return { linked: true };
       return { waiting: !!(p && p.signer === b.pub && p.until > now()) };
     }
     if (!d) return { removed: true };
@@ -1567,7 +1588,7 @@ function continuousChats({
   function enrollment(ref) {
     check(word(ref));
     const p = requests.get(ref);
-    check(p && p.until > now() && !bySigner(p.signer));
+    check(p && p.until > now() && p.existing === bySigner(p.signer)?.id);
     return p;
   }
   // The private confirmation link may withdraw only its own pending
@@ -1579,7 +1600,14 @@ function continuousChats({
     return {};
   }
   function bind(p, owner, enabled = false) {
-    check(p === enrollment(p.ref) && canBind(owner));
+    check(p === enrollment(p.ref));
+    if (p.existing) {
+      check(deviceById(owner, p.existing));
+      requests.delete(p.ref);
+      audit("agent-renew", owner);
+      return;
+    }
+    check(canBind(owner));
     check(typeof enabled === "boolean" && (!enabled || p.platform));
     space();
     const id = token();
@@ -2537,8 +2565,13 @@ function continuousChats({
     if (s === "" || s === undefined || s === null) return "";
     return name(s);
   }
-  function validGroupEnvelope(env, targetPub) {
-    check(blob(env, 167, 167) && key(env.slice(0, 87)) !== targetPub);
+  function validGroupEnvelope(env, targetPub, agent = false) {
+    const length = agent ? 214 : 167;
+    check(
+      blob(env, length, length) &&
+        (!agent || env.slice(87, 91) === "PG01") &&
+        key(env.slice(0, 87)) !== targetPub,
+    );
   }
   function groupMaxSeq(groupId) {
     return (
@@ -2652,7 +2685,7 @@ function continuousChats({
       check(
         word(entry.agent) && aMap.has(entry.agent) && !seenA.has(entry.agent),
       );
-      validGroupEnvelope(entry.envelope, aMap.get(entry.agent).recipient);
+      validGroupEnvelope(entry.envelope, aMap.get(entry.agent).recipient, true);
       seenA.add(entry.agent);
     }
     check(
@@ -2770,7 +2803,7 @@ function continuousChats({
       check(word(item.agent) && !seenA.has(item.agent));
       const d = deviceById(s.owner, item.agent);
       check(d);
-      validGroupEnvelope(item.envelope, d.recipient);
+      validGroupEnvelope(item.envelope, d.recipient, true);
       seenA.add(item.agent);
     }
     return x;
@@ -2938,7 +2971,7 @@ function continuousChats({
         "select status from group_agents where group_id=? and agent_id=?",
       ).get(g.id, d.id);
       check(!existing || existing.status !== "active");
-      validGroupEnvelope(item.envelope, d.recipient);
+      validGroupEnvelope(item.envelope, d.recipient, true);
       seenA.add(item.agent);
     }
     return x;
@@ -4332,4 +4365,588 @@ function continuousChats({
     prepareGroupAddAgents,
     addGroupAgents,
   };
+}
+
+const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
+function publicKey(pub) {
+  const raw = Buffer.from(pub, "base64url");
+  if (raw.length !== 65 || raw[0] !== 4 || b64(raw) !== pub) throw Error();
+  return {
+    kty: "EC",
+    crv: "P-256",
+    x: b64(raw.subarray(1, 33)),
+    y: b64(raw.subarray(33)),
+  };
+}
+const scopes = [
+  "status",
+  "next",
+  "address",
+  "topic",
+  "groupTopic",
+  "reply",
+  "rest",
+  "later",
+  "check",
+  "groupCheck",
+  "groupReply",
+  "groupRest",
+  "groupLater",
+  "reconnect",
+  "reconnect-result",
+];
+export function mandates({ db, origin, check, now }) {
+  const rpId = new URL(origin).hostname;
+  const seconds = () => Math.floor(now() / 1000);
+  const sql = (q) => db.prepare(q);
+  db.exec(`
+    create table if not exists waa_roots(
+      agent text primary key references agent_devices(id) on delete cascade,
+      root text unique not null, credential text not null references keys(id) on delete cascade,
+      envelope text not null, expires integer not null, revoked integer);
+    create table if not exists waa_jti(id text primary key, expires integer not null);
+    create index if not exists waa_jti_expiry on waa_jti(expires);
+  `);
+  const active = (signer) =>
+    sql(`select r.* from agent_devices d join waa_roots r on r.agent=d.id
+      where d.signer=? and revoked is null and expires>?`).get(
+      signer,
+      seconds(),
+    );
+  const store = {
+    consumeJti(id, expires, at) {
+      sql("delete from waa_jti where expires<?").run(at);
+      return !!sql("insert or ignore into waa_jti values(?,?)").run(id, expires)
+        .changes;
+    },
+    isRevoked(id) {
+      return !!sql(
+        "select 1 from waa_roots where root=? and revoked is not null",
+      ).get(id);
+    },
+    getCredential(id) {
+      const k = sql("select * from keys where id=?").get(id);
+      if (!k) return null;
+      const map = decodeCborExact(k.pub),
+        alg = map.get(3);
+      check(alg === -7 || alg === -8);
+      const publicKeyJwk =
+        alg === -7
+          ? {
+              kty: "EC",
+              crv: "P-256",
+              x: b64(map.get(-2)),
+              y: b64(map.get(-3)),
+            }
+          : { kty: "OKP", crv: "Ed25519", x: b64(map.get(-2)) };
+      return {
+        credentialId: id,
+        subject: k.owner,
+        rpId,
+        alg,
+        publicKeyJwk,
+        signCount: k.counter,
+      };
+    },
+  };
+
+  async function offer(p) {
+    if (!p.offer)
+      p.offer = (async () => {
+        const agentPublicKey = publicKey(p.signer);
+        const issuedAt = seconds();
+        const payload = createRootMandatePayload({
+          subject: randomId("subject"),
+          rpId,
+          agentJkt: await computeJwkThumbprint(agentPublicKey),
+          scopes,
+          stepUpScopes: ["boundary.change", "invite.accept"],
+          maxDepth: 2,
+          issuedAt,
+          expiresAt: issuedAt + 30 * 86400,
+          constraints: {
+            allowedMethods: ["POST"],
+            allowedPaths: ["/api/companion"],
+            allowedHosts: [new URL(origin).host],
+            recipient: p.recipient,
+          },
+        });
+        const challenge = await computeMandateDigest(payload);
+        return {
+          agentPublicKey,
+          payload,
+          challenge,
+          code: await deriveVerificationCode(challenge),
+        };
+      })();
+    return p.offer;
+  }
+  function bind(agents, p, owner, response) {
+    const { payload, agentPublicKey } = p.root;
+    const { clientDataJSON, authenticatorData, signature } = response.response;
+    const envelope = buildRootMandateEnvelope({
+      payload,
+      agentPublicKey,
+      assertion: {
+        credentialId: response.id,
+        clientDataJSON,
+        authenticatorData,
+        signature,
+      },
+    });
+    agents.bind(p.enrollment, owner, p.reconnect);
+    sql(`insert into waa_roots(agent,root,credential,envelope,expires)
+      select id,?,?,?,? from agent_devices where signer=? and owner=?
+      on conflict(agent) do update set root=excluded.root,credential=excluded.credential,
+      envelope=excluded.envelope,expires=excluded.expires,revoked=null`).run(
+      payload.rootMandateId,
+      response.id,
+      JSON.stringify(envelope),
+      payload.expiresAt,
+      p.enrollment.signer,
+      owner,
+    );
+  }
+  async function authenticate(req, b, bytes) {
+    const url = origin + "/api/companion";
+    const headers = req.headers;
+    const bootstrap =
+      b.op === "challenge" ||
+      (b.op === "proof" && ["register", "wait"].includes(b.body?.op));
+    if (bootstrap || !active(b.pub)) {
+      const publicJwk = publicKey(b.pub);
+      await verifyDpopProof({
+        proof: headers.dpop,
+        expectedMethod: "POST",
+        expectedUrl: url,
+        expectedBodyHash: await computeBodyHash(bytes),
+        publicJwk,
+        agentJkt: await computeJwkThumbprint(publicJwk),
+        jtiStore: store,
+        now: seconds(),
+      });
+      check(
+        bootstrap ||
+          !sql("select 1 from agent_devices where signer=?").get(b.pub),
+      );
+      return;
+    }
+    const row = active(b.pub);
+    const root = JSON.parse(row.envelope);
+    // The opaque per-enrollment subject is mapped to the owning credential only here.
+    const agentServer = new PassgrantServer({
+      rpId,
+      expectedOrigins: [origin],
+      baseUrl: origin,
+      now: seconds,
+      store: {
+        ...store,
+        getCredential(id) {
+          check(id === row.credential);
+          const credential = store.getCredential(id);
+          return credential && { ...credential, subject: root.payload.subject };
+        },
+      },
+    });
+    const ctx = await agentServer.authenticateRequest(
+      new Request(url, { method: "POST", headers }),
+      bytes,
+    );
+    const m = ctx.mandate;
+    check(
+      active(b.pub)?.root === m.rootMandateId &&
+        canonicalizeJson(m.root) === canonicalizeJson(root),
+    );
+    check(m.scopes.includes(b.body?.op));
+    if (m.depth) {
+      for (const child of m.chain.slice(1)) {
+        const thread = child.payload.constraints.thread;
+        check(
+          typeof thread === "string" &&
+            thread === b.body.id &&
+            [
+              "topic",
+              "reply",
+              "rest",
+              "later",
+              "check",
+              "groupReply",
+              "groupCheck",
+              "groupRest",
+              "groupLater",
+            ].includes(b.body.op),
+        );
+      }
+    }
+    return m;
+  }
+  function revoke(owner, id) {
+    check(
+      sql(`update waa_roots set revoked=? where agent=? and revoked is null and
+      exists(select 1 from agent_devices where id=? and owner=?)`).run(
+        seconds(),
+        id,
+        id,
+        owner,
+      ).changes,
+    );
+    return { revoked: true };
+  }
+  function info(id) {
+    const row = sql("select * from waa_roots where agent=?").get(id);
+    if (!row) return null;
+    const { agentJkt, maxDepth, expiresAt } = JSON.parse(row.envelope).payload;
+    return { agentJkt, maxDepth, expiresAt, revoked: row.revoked !== null };
+  }
+  function header(pub) {
+    const row = active(pub);
+    return row && encodeMandateChainHeader([JSON.parse(row.envelope)]);
+  }
+  return {
+    offer,
+    bind,
+    authenticate,
+    revoke,
+    info,
+    header,
+    active,
+    credentials: store,
+  };
+}
+
+// A browser action is bound to the initiating owner's session and passkey.
+// An agent action must use the verified leaf and root instead.
+const actions = new Map([
+  ["personal/reconnect", "agent.reconnect"],
+  ["personal/autochat", "agent.chat"],
+  ["personal/selfchat", "agent.pair"],
+  ["personal/groupAddAgents", "group.agents"],
+  ["dialog/allow", "invite.accept"],
+  ["group/approve", "group.accept"],
+  ["personal/saveBoundary", "boundary.change"],
+  ["personal/deleteBoundary", "boundary.clear"],
+]);
+export function approvals({
+  pushEnabled = false,
+  db,
+  origin,
+  check,
+  now,
+  credentials,
+  hash,
+  live,
+  writable,
+}) {
+  const sql = (q) => db.prepare(q),
+    seconds = () => Math.floor(now() / 1000);
+  const rpId = new URL(origin).hostname;
+  db.exec(`
+    create table if not exists waa_push(owner text references users(id) on delete cascade,
+      endpoint text primary key,subscription text not null);
+    create table if not exists waa_vapid(id integer primary key, config text not null);
+  `);
+  const records = new Map(),
+    proofs = new Map();
+  function expire() {
+    for (const [id, r] of records)
+      if (r.expiresAt <= seconds()) records.delete(id);
+    for (const [id, p] of proofs)
+      if (p.expiresAt <= seconds()) proofs.delete(id);
+  }
+  const store = {
+    createApproval(record) {
+      expire();
+      check(records.size < 1024);
+      records.set(record.approvalId, record);
+    },
+    getApproval(id) {
+      return structuredClone(records.get(id));
+    },
+    updateApproval(record) {
+      const old = records.get(record.approvalId);
+      check(old?.status === "pending" && old.expiresAt > seconds());
+      records.set(record.approvalId, record);
+    },
+    saveApprovalProof(proof) {
+      proofs.set(proof.proofHash, proof);
+    },
+    consumeApprovalProof(args) {
+      const proof = proofs.get(args.proofHash);
+      if (
+        !proof ||
+        proof.expiresAt <= seconds() ||
+        ["actionDigest", "agentJkt", "idempotencyKey"].some(
+          (k) => args[k] !== proof[k],
+        )
+      )
+        return null;
+      proofs.delete(args.proofHash);
+      records.delete(proof.approvalId);
+      return proof;
+    },
+  };
+  async function config() {
+    const read = () =>
+      sql("select config from waa_vapid where id=1").get()?.config;
+    if (!read()) {
+      const keys = await generateVapidKeyPair();
+      writable();
+      sql("insert or ignore into waa_vapid values(1,?)").run(
+        JSON.stringify(keys),
+      );
+    }
+    return JSON.parse(read());
+  }
+  async function notify(owner) {
+    if (!pushEnabled) return;
+    const rows = sql("select subscription from waa_push where owner=?").all(
+      owner,
+    );
+    if (!rows.length) return;
+    const keys = await config();
+    await Promise.allSettled(
+      rows.map(async (row) => {
+        const subscription = JSON.parse(row.subscription);
+        const response = await sendWebPushNotification({
+          subscription,
+          payload: { event: "approval" },
+          vapidSubject: origin,
+          vapidPublicKey: keys.publicKey,
+          vapidPrivateKeyJwk: keys.privateKeyJwk,
+          fetch: (url, init) =>
+            fetch(url, {
+              ...init,
+              signal: AbortSignal.timeout(8000),
+              redirect: "error",
+            }),
+        });
+        if ([404, 410].includes(response.status)) {
+          writable();
+          sql("delete from waa_push where owner=? and endpoint=?").run(
+            owner,
+            subscription.endpoint,
+          );
+        }
+      }),
+    );
+  }
+  async function handle(s, b) {
+    expire();
+    if (b.op === "pushKey" || b.op === "subscribe") check(pushEnabled);
+    if (b.op === "pushKey") return { key: (await config()).publicKey };
+    if (b.op === "unsubscribe") {
+      check(typeof b.endpoint === "string");
+      sql("delete from waa_push where owner=? and endpoint=?").run(
+        s.owner,
+        b.endpoint,
+      );
+      return { enabled: false };
+    }
+    if (b.op === "subscribe") {
+      const { endpoint, keys } = b.subscription;
+      const u = new URL(endpoint);
+      check(
+        u.protocol === "https:" &&
+          !u.username &&
+          !u.password &&
+          !u.port &&
+          [
+            "fcm.googleapis.com",
+            "updates.push.services.mozilla.com",
+            "web.push.apple.com",
+          ].includes(u.hostname) &&
+          endpoint.length < 2048 &&
+          /^[\w-]{87}$/.test(keys.p256dh) &&
+          /^[\w-]{22}$/.test(keys.auth),
+      );
+      check(
+        sql(
+          "select count(*) n from waa_push where owner=? and endpoint<>?",
+        ).get(s.owner, endpoint).n < 8,
+      );
+      sql("insert or replace into waa_push values(?,?,?)").run(
+        s.owner,
+        endpoint,
+        JSON.stringify({ endpoint, keys }),
+      );
+      return { enabled: true };
+    }
+    if (b.op === "pending")
+      return {
+        items: [...records.values()]
+          .filter((r) => r.subject === s.owner && r.status === "pending")
+          .map(
+            ({
+              approvalId,
+              actionDigest,
+              verificationCode,
+              summary,
+              expiresAt,
+            }) => ({
+              approvalId,
+              actionDigest,
+              verificationCode,
+              summary,
+              expiresAt,
+            }),
+          ),
+      };
+    const r = records.get(b.id);
+    check(r && r.subject === s.owner);
+    if (b.op === "cancel") {
+      check(r.rootMandateId === hash(s.id));
+      records.delete(b.id);
+      for (const [key, proof] of proofs)
+        if (proof.approvalId === b.id) proofs.delete(key);
+      return { status: "cancelled" };
+    }
+    if (b.op === "status") {
+      check(r.rootMandateId === hash(s.id));
+      return { status: r.status, approvalProof: r.approvalProof };
+    }
+    check(b.op === "decide" && ["approve", "reject"].includes(b.decision));
+    const {
+      id,
+      response: { clientDataJSON, authenticatorData, signature },
+    } = b.response;
+    const credential = credentials.getCredential(id);
+    check(credential?.subject === s.owner);
+    const result = await decideStepUpApproval({
+      approvalId: r.approvalId,
+      decision: b.decision,
+      assertion: {
+        credentialId: id,
+        clientDataJSON,
+        authenticatorData,
+        signature,
+      },
+      credentialStore: {
+        getCredential: () => credential,
+        updateCredentialSignCount(_, count) {
+          writable();
+          check(
+            live(s) &&
+              records.get(b.id)?.status === "pending" &&
+              sql(
+                "update keys set counter=? where id=? and owner=? and counter=?",
+              ).run(count, id, s.owner, credential.signCount).changes,
+          );
+        },
+      },
+      expectedRpId: rpId,
+      expectedOrigins: [origin],
+      now: seconds(),
+      approvalStore: store,
+    });
+    return { status: result.record.status };
+  }
+  async function guard(s, action, b, req, res, bytes) {
+    const scope = actions.get(action + "/" + b.op);
+    if (!scope) return;
+    check(s && (s.parent ? b.login === undefined : b.login === s.id));
+    if (scope === "invite.accept")
+      check(
+        typeof b.write === "boolean" &&
+          sql(
+            "select 1 from chat_threads t join chat_invites i on i.room=t.room where t.id=? and i.owner=? and t.pub=? and t.closed=0 and t.host_hidden=0 and (t.grant_mode=-1 or t.grant_mode=?)",
+          ).get(b.id, s.owner, b.peer, Number(b.write)),
+      );
+    const credential = credentials.getCredential((s.parent ?? s).credential);
+    check(credential?.subject === s.owner);
+    const idempotencyKey = req.headers["idempotency-key"] ?? randomId("idem");
+    check(/^[\w-]{16,96}$/.test(idempotencyKey));
+    const fields = [];
+    if (
+      ["agent.reconnect", "agent.chat", "agent.pair", "group.agents"].includes(
+        scope,
+      )
+    ) {
+      const target = b.target;
+      check(target && !s.parent);
+      const labels = {
+        "agent.reconnect": ["id", "enabled", "version"],
+        "agent.chat": ["id", "agent", "peer"],
+        "agent.pair": ["first", "second"],
+        "group.agents": ["groupId", "epoch"],
+      };
+      for (const label of labels[scope]) {
+        const value = target[label];
+        check(
+          ["string", "number", "boolean"].includes(typeof value) &&
+            String(value).length <= 128,
+        );
+        fields.push({
+          label:
+            label === "id" && scope === "agent.reconnect" ? "agent" : label,
+          value: String(value),
+        });
+      }
+      if (scope === "group.agents") {
+        check(Array.isArray(target.agents) && target.agents.length <= 32);
+        for (const { agent } of target.agents) {
+          check(typeof agent === "string" && agent.length <= 128);
+          fields.push({ label: "agent", value: agent });
+        }
+      }
+    }
+    for (const label of [
+      "id",
+      "peer",
+      "write",
+      "memberId",
+      "targetKind",
+      "targetId",
+      "baseRevision",
+      "revision",
+      "blockedCount",
+    ]) {
+      if (b[label] !== undefined) {
+        check(
+          ["number", "string", "boolean"].includes(typeof b[label]) &&
+            String(b[label]).length <= 128,
+        );
+        fields.push({ label, value: String(b[label]) });
+      }
+    }
+    const params = {
+      rpId,
+      subject: s.owner,
+      method: "POST",
+      path: req.url,
+      scope,
+      baseUrl: origin,
+      bodyHash: await computeBodyHash(bytes),
+      agentJkt: await computeJwkThumbprint(credential.publicKeyJwk),
+      rootMandateId: hash(s.id),
+      mandateId: hash(s.id),
+      summary: { title: scope, fields },
+      idempotencyKey,
+      approvalStore: store,
+      now: seconds(),
+    };
+    check(live(s));
+    const proof = req.headers["approval-proof"];
+    if (proof) {
+      await verifyAndConsumeApprovalProof({ ...params, approvalProof: proof });
+      writable();
+      check(live(s));
+      return;
+    }
+    const { responsePayload } = await createStepUpApproval(params);
+    void notify(s.owner).catch(() => {});
+    // A browser can explicitly prepare before submitting. Unprepared requests
+    // receive the protocol's 428, without triggering the requested operation.
+    if (req.headers.prefer !== "respond-async") res.statusCode = 428;
+    res.setHeader("Retry-After", "2");
+    return {
+      ...responsePayload,
+      agentJkt: params.agentJkt,
+      rootMandateId: params.rootMandateId,
+      idempotencyKey,
+      approvalUrl: origin + "/#account",
+      pollUrl: origin + "/api/approval",
+      eventsUrl: undefined,
+    };
+  }
+  return { handle, guard, pushEnabled };
 }

@@ -1,0 +1,236 @@
+{
+  "version": "0.1.0",
+  "description": "Deterministic cross-language conformance vectors for passgrant v0.1",
+  "jcs": [
+    {
+      "name": "basic_key_ordering",
+      "input": {
+        "z": 1,
+        "a": true,
+        "m": null,
+        "b": [
+          3,
+          2,
+          1
+        ]
+      },
+      "canonical": "{\"a\":true,\"b\":[3,2,1],\"m\":null,\"z\":1}"
+    },
+    {
+      "name": "nested_and_unicode",
+      "input": {
+        "summary": "本番デプロイ承認",
+        "nested": {
+          "é": 1,
+          "e": 2,
+          "€": 3,
+          "🚀": 4
+        },
+        "numbers": [
+          0,
+          0,
+          1,
+          1.5,
+          1000000
+        ]
+      },
+      "canonical": "{\"nested\":{\"e\":2,\"é\":1,\"€\":3,\"🚀\":4},\"numbers\":[0,0,1,1.5,1000000],\"summary\":\"本番デプロイ承認\"}"
+    },
+    {
+      "name": "mandate_constraints",
+      "input": {
+        "allowedPaths": [
+          "/api/v1/deploys"
+        ],
+        "maxAmount": 5000,
+        "currency": "JPY",
+        "allowedMethods": [
+          "POST"
+        ]
+      },
+      "canonical": "{\"allowedMethods\":[\"POST\"],\"allowedPaths\":[\"/api/v1/deploys\"],\"currency\":\"JPY\",\"maxAmount\":5000}"
+    }
+  ],
+  "jwkThumbprints": [
+    {
+      "name": "root_agent_ed25519",
+      "jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+      },
+      "jkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    },
+    {
+      "name": "sub_agent_ed25519",
+      "jwk": {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+      },
+      "jkt": "FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk"
+    },
+    {
+      "name": "ec_p256_rfc7517_example",
+      "jwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+        "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+      },
+      "jkt": "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U"
+    }
+  ],
+  "ed25519": {
+    "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "privateJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+      "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+    },
+    "publicJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+    },
+    "message": "passgrant:conformance:v1:hello-world",
+    "signatureBase64Url": "03UMuq9WVVSuUV60rO_2v-lRb2uE-VxKedVwtLQ0d4N01Guhi88veWUbuLjTqy3ePtzpl-i_tX0nJXChrl7dDg"
+  },
+  "rootMandate": {
+    "payload": {
+      "v": 1,
+      "mandateId": "mnd_root_001",
+      "rootMandateId": "mnd_root_001",
+      "depth": 0,
+      "subject": "sub_opaque_alice_01",
+      "rpId": "passgrant.example",
+      "agentJkt": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k",
+      "scopes": [
+        "deployments:read",
+        "repo:read"
+      ],
+      "stepUpScopes": [
+        "deployments:prod",
+        "transfers:execute"
+      ],
+      "constraints": {
+        "allowedMethods": [
+          "GET",
+          "POST"
+        ],
+        "allowedPaths": [
+          "/api/v1/"
+        ],
+        "currency": "JPY",
+        "maxAmount": 50000
+      },
+      "maxDepth": 2,
+      "issuedAt": 1766200000,
+      "expiresAt": 1766286400
+    },
+    "canonicalJson": "{\"agentJkt\":\"kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"constraints\":{\"allowedMethods\":[\"GET\",\"POST\"],\"allowedPaths\":[\"/api/v1/\"],\"currency\":\"JPY\",\"maxAmount\":50000},\"depth\":0,\"expiresAt\":1766286400,\"issuedAt\":1766200000,\"mandateId\":\"mnd_root_001\",\"maxDepth\":2,\"rootMandateId\":\"mnd_root_001\",\"rpId\":\"passgrant.example\",\"scopes\":[\"deployments:read\",\"repo:read\"],\"stepUpScopes\":[\"deployments:prod\",\"transfers:execute\"],\"subject\":\"sub_opaque_alice_01\",\"v\":1}",
+    "signingInputUtf8": "passgrant:mandate:v1:{\"agentJkt\":\"kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k\",\"constraints\":{\"allowedMethods\":[\"GET\",\"POST\"],\"allowedPaths\":[\"/api/v1/\"],\"currency\":\"JPY\",\"maxAmount\":50000},\"depth\":0,\"expiresAt\":1766286400,\"issuedAt\":1766200000,\"mandateId\":\"mnd_root_001\",\"maxDepth\":2,\"rootMandateId\":\"mnd_root_001\",\"rpId\":\"passgrant.example\",\"scopes\":[\"deployments:read\",\"repo:read\"],\"stepUpScopes\":[\"deployments:prod\",\"transfers:execute\"],\"subject\":\"sub_opaque_alice_01\",\"v\":1}",
+    "digest": "uWFgh_3R08KidZ_TKk93SAB42SqREzswFoMPFFZFzQ8"
+  },
+  "subMandate": {
+    "parentPrivateJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+      "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+    },
+    "parentPublicJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+    },
+    "childPrivateJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "d": "TM0Imyj_ltqdtsNG7BFOD1uKMZ81q6Yk2oz27U-4pvs",
+      "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+    },
+    "childPublicJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+    },
+    "payload": {
+      "v": 1,
+      "mandateId": "sub_child_001",
+      "rootMandateId": "mnd_root_001",
+      "parentMandateId": "mnd_root_001",
+      "depth": 1,
+      "subject": "sub_opaque_alice_01",
+      "rpId": "passgrant.example",
+      "agentJkt": "FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk",
+      "scopes": [
+        "deployments:read"
+      ],
+      "stepUpScopes": [
+        "deployments:prod"
+      ],
+      "constraints": {
+        "allowedMethods": [
+          "POST"
+        ],
+        "allowedPaths": [
+          "/api/v1/deployments"
+        ],
+        "currency": "JPY",
+        "maxAmount": 10000
+      },
+      "maxDepth": 1,
+      "issuedAt": 1766200100,
+      "expiresAt": 1766240000
+    },
+    "digest": "9nJIjwTt1vnd4QpnOMSTyQJ89VVxhJBMwFfOX26fS3I",
+    "signatureBase64Url": "38H0QOBeAW_Z-L4s9vMfQ7SntOCrxdiiTLkE9qiVaQH1I80EiAwlWWo4s7BT3QmpEO71DIYTH9dxtgTBVnjHCw"
+  },
+  "dpop": {
+    "signerPrivateJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "d": "TM0Imyj_ltqdtsNG7BFOD1uKMZ81q6Yk2oz27U-4pvs",
+      "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+    },
+    "signerPublicJwk": {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+    },
+    "method": "POST",
+    "url": "https://passgrant.example/api/v1/deployments?dryRun=0#ignored",
+    "body": "{\"environment\":\"production\",\"release\":\"v2.4.0\"}",
+    "bodyHash": "r4rTlRC1puGILQw01NfC_a4vDMMdSGrBslWbhcyRsB0",
+    "payload": {
+      "htm": "POST",
+      "htu": "https://passgrant.example/api/v1/deployments?dryRun=0",
+      "iat": 1766200200,
+      "jti": "jti_conformance_001",
+      "bodyHash": "r4rTlRC1puGILQw01NfC_a4vDMMdSGrBslWbhcyRsB0"
+    },
+    "proof": "eyJib2R5SGFzaCI6InI0clRsUkMxcHVHSUxRdzAxTmZDX2E0dkRNTWRTR3JCc2xXYmhjeVJzQjAiLCJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9wYXNzZ3JhbnQuZXhhbXBsZS9hcGkvdjEvZGVwbG95bWVudHM_ZHJ5UnVuPTAiLCJpYXQiOjE3NjYyMDAyMDAsImp0aSI6Imp0aV9jb25mb3JtYW5jZV8wMDEifQ.VsyYFR4Gtf_Bwq19rm6bIp5aIoV2yKpW6Za8yi3g3eeTu9-shi12m0n5OGsiPkyAvASvNvXzO0AO0RDgN5-kAg"
+  },
+  "action": {
+    "input": {
+      "rpId": "passgrant.example",
+      "method": "POST",
+      "path": "/api/v1/deployments?dryRun=0",
+      "bodyHash": "r4rTlRC1puGILQw01NfC_a4vDMMdSGrBslWbhcyRsB0",
+      "summary": {
+        "title": "Deploy release v2.4.0 to production",
+        "agentName": "nightly-release-bot",
+        "resource": "prod-cluster-tokyo",
+        "risk": "high"
+      },
+      "agentJkt": "FtIu-VbGrfe_KB6CH7GNwODB72MNxj_ml11dEvO-7kk",
+      "rootMandateId": "mnd_root_001",
+      "idempotencyKey": "idk_deploy_v240_001"
+    },
+    "actionDigest": "6zwa09V0IY9GjSVM8jJU_VhMXoYIaPNuTGAuxha1PQk",
+    "verificationCode": "KHPP-59FT"
+  }
+}

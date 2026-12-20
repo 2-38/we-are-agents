@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/passgrant"]
 members = [
     "crates/waa-core",
     "crates/waa-network",
@@ -12,6 +13,7 @@ members = [
     "crates/waa-viewer",
     "crates/waa-storage",
     "crates/waa-cli",
+    "crates/waa-passgrant",
 ]
 
 [workspace.package]

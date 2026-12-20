@@ -12,6 +12,7 @@ import {
   identity,
   assistantIdentity,
   companionProof,
+  companionHeaders,
   openAgent,
 } from "./channel.js";
 
@@ -65,27 +66,30 @@ async function addVirtualAuth(cdp) {
   return authenticatorId;
 }
 
-async function postCompanion(body) {
+async function postCompanion(body, signer, mandate) {
   const res = await fetch(origin + "/api/companion", {
     method: "POST",
-    headers: { Origin: origin, "content-type": "application/json" },
+    headers: {
+      Origin: origin,
+      "content-type": "application/json",
+      ...(await companionHeaders(origin, signer, body, mandate)),
+    },
     body: JSON.stringify(body),
   });
-  assert.equal(
-    res.status,
-    200,
-    "companion request failed: " + JSON.stringify(body),
-  );
+  assert.equal(res.status, 200, "companion request failed");
   return res.json();
 }
 
 async function companionCall(signer, body) {
-  const { challenge } = await postCompanion({
-    op: "challenge",
-    pub: signer.pub,
-  });
+  const { challenge, mandate } = await postCompanion(
+    {
+      op: "challenge",
+      pub: signer.pub,
+    },
+    signer,
+  );
   const proof = await companionProof(origin, signer, challenge, body);
-  return postCompanion(proof);
+  return postCompanion(proof, signer, mandate);
 }
 
 async function registerAgent(page, name) {
@@ -286,6 +290,7 @@ test(
     await page.click('nav a[href="#devices"]');
     await page.waitForSelector("#selfConnect");
     await page.click("#selfConnect");
+    await page.click("#signStepUp");
     await page.waitForSelector("#cloudChat:not([hidden])");
     await page.waitForSelector("#chatComposer textarea");
 
@@ -383,6 +388,7 @@ test(
     await page.waitForSelector("#boundaryForm:not([hidden])");
     await page.fill("#boundaryBlockedTerms", "機密ワードX");
     await page.click("#boundarySave");
+    await page.click("#signStepUp");
     await page.waitForFunction(
       () => !document.getElementById("boundaryDialog").open,
     );
@@ -425,6 +431,7 @@ test(
     await page.waitForSelector("#chatDecisions:not([hidden])");
     await page.check("#compared");
     await page.click("#bothWays");
+    await page.click("#signStepUp");
     await page.waitForSelector("#chatComposer textarea");
 
     // Verify human-to-human composer placeholder in JA & EN
@@ -681,6 +688,7 @@ async function chatPair(t) {
   const second = await registerAgent(page, "Beta");
   await page.click('nav a[href="#devices"]');
   await page.click("#selfConnect");
+  await page.click("#signStepUp");
   const input = page.locator("#chatComposer textarea");
   await input.waitFor();
   const back = async () => {
