@@ -3775,3 +3775,7 @@ body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
 #groupActiveInvites button {
   min-height: 44px;
 }
+
+#chatLog .tag.via {
+  white-space: nowrap;
+}

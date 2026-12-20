@@ -5269,7 +5269,9 @@ function createChatView() {
         : t.mode === 0
           ? t.host
             ? tr("相手は受信のみ", "They can only receive")
-            : tr("受信のみ", "Receive only")
+            : t.unread
+              ? tr("未読 · 受信のみ", "Unread · Receive only")
+              : tr("受信のみ", "Receive only")
           : t.unread
             ? tr("未読", "Unread")
             : tr("会話中", "Active");
