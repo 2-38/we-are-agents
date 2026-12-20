@@ -972,6 +972,36 @@ chatTest(
     const first = await log.locator(".message").first().elementHandle();
     await page.waitForSelector("#chatLatest", { timeout: 2000 });
     assert.equal(await page.innerText("#chatLatest"), "最新へ ↓");
+    const size = page.viewportSize();
+    await input.fill("test\n".repeat(4));
+    await page.setViewportSize({ width: 568, height: 220 });
+    assert.ok(await log.evaluate((el) => el.clientHeight >= 40));
+    assert.ok(
+      await page
+        .locator("#chatSend")
+        .evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
+    );
+    const display = await page.context().newCDPSession(page);
+    await page.setViewportSize({ width: 667, height: 320 });
+    await display.send("Emulation.setSafeAreaInsetsOverride", {
+      insets: { left: 40, right: 40, bottom: 15 },
+    });
+    assert.ok(
+      await page.evaluate(
+        () =>
+          document.querySelector("#chatBack").getBoundingClientRect().left >=
+            40 &&
+          document.querySelector("#chatMenuToggle").getBoundingClientRect()
+            .right <=
+            innerWidth - 40 &&
+          document.querySelector("#chatSend").getBoundingClientRect().right <=
+            innerWidth - 40,
+      ),
+    );
+    await display.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+    await display.detach();
+    await input.fill("");
+    await page.setViewportSize(size);
     const release = Promise.withResolvers(),
       started = Promise.withResolvers();
     await page.route("**/api/group", async (route) => {
@@ -1778,4 +1808,43 @@ test("local team demo pauses scripted replies and cleans up on EOF", async (t) =
   assert.equal(output.match(/^Writer →/gm)?.length, 2);
   assert.ok(!output.includes("localhost"));
   assert.ok(!readdirSync(dir).some((name) => name.startsWith("waa-demo-")));
+});
+
+test("manual request copy stays usable after changing languages", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-copy-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const br = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => br.close());
+  const page = await br.newPage({
+    viewport: { width: 667, height: 280 },
+    hasTouch: true,
+  });
+  await page.goto(origin);
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, "clipboard", { value: undefined }),
+  );
+  await page.tap("#entryCopy");
+  const area = page.locator("#entryText textarea");
+  await area.waitFor();
+  const selected = () =>
+    area.evaluate(
+      (el) =>
+        el.selectionStart === 0 &&
+        el.selectionEnd === el.value.length &&
+        el.value.length > 0,
+    );
+  assert.ok(await selected());
+  await page.tap("#languageToggle");
+  assert.ok(await selected());
+  await area.evaluate((el) => el.setSelectionRange(0, 2));
+  await page.locator("#entryText button").press("Enter");
+  assert.ok(await selected());
+  assert.ok(
+    await area.evaluate(
+      (el) =>
+        el === document.activeElement &&
+        el.getBoundingClientRect().bottom <= innerHeight,
+    ),
+  );
 });

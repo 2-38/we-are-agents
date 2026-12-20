@@ -181,8 +181,15 @@ function bindLanguage() {
           instruction instanceof InterfaceText &&
           node.readOnly &&
           node.value !== instruction[next]
-        )
+        ) {
+          // Translating a generated request replaces its value and clears
+          // the manual copy selection. Do not move focus from the toggle.
+          const selected =
+            node.selectionStart === 0 &&
+            node.selectionEnd === node.value.length;
           node.value = instruction[next];
+          if (selected) node.setSelectionRange(0, node.value.length);
+        }
         for (const attr of node.attributes) {
           const label = translatedAttributes.get(attr);
           if (label && attr.value !== label[next]) attr.value = label[next];

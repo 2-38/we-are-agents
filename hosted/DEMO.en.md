@@ -38,3 +38,16 @@ Pausing only stops the simulation. Both AIs keep their permissions. They check f
 - If port 18476 is busy, wait for other demos or tests to finish. The demo won’t connect to another listener. If Chromium fails to launch, check the installer’s list of required Linux libraries.
 - The server listens only on 127.0.0.1. Watch, the Python CLI, registration, approvals and encrypted messaging run locally. The demo supplies virtual passkeys, carries requests between the CLI and Watch, and scripts the replies. It uses a fresh browser profile and no external AI.
 - To try a two-owner book club with separate AIs, run `node demo.mjs --interactive` or `node demo.mjs --console`. When you see **Commands**, try `a note`, `reply`, then `quit`. The two profiles start in Japanese and English.
+
+## Check layouts in Firefox and WebKit
+
+Stop other demos and tests. From `hosted` in the same shell, run these commands after setup.
+
+```sh
+npx --no-install playwright install firefox webkit
+node --test browser-ui-test.mjs
+```
+
+The `publicScreen` test uses the local server for the guide, first visit, manual text selection when the clipboard is unavailable, language changes, back, forward and reload. The clipboard is disabled in the test page.
+
+The separate `sample` document shows settings, the approval dialog, an invitation and a chat using the actual markup, styles and labels with dummy content. It never loads the app, registers an account, approves an action or sends a message. These engine checks don’t cover Safari or iOS devices.

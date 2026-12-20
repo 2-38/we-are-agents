@@ -2716,14 +2716,26 @@ function deliveryStatus(failed, share, text, parent, notice) {
     showInstruction(field, text);
     parent.replaceChildren(field);
     parent.hidden = false;
-    field.select();
+    function selectRequest() {
+      field.focus({ preventScroll: true });
+      field.select();
+      parent.scrollIntoView({ block: "center" });
+    }
+    const select = button(
+      parent,
+      tr("全文を選択", "Select all"),
+      selectRequest,
+    );
+    select.type = "button";
+    select.className = "sub small kan-btn kan-btn-secondary kan-btn-sm";
     ui(
       notice,
       tr(
-        "依頼文を選択しました。コピーして AI に貼り付けてください。",
-        "Request selected. Copy it and paste it into your AI chat.",
+        "自動でコピーできません。依頼文を手動でコピーして AI に送ってください。",
+        "Couldn’t copy automatically. Copy the request manually and send it to your AI.",
       ),
     );
+    selectRequest();
   } else if (!share) {
     ui(
       notice,
