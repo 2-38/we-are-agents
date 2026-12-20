@@ -94,7 +94,10 @@ async function api(action, body = {}, resume, localPolicy, signal) {
               action === "finish" ||
               action === "create" ||
               action === "join" ||
-              (action === "dialog" && !signal)
+              (!signal &&
+                (action === "dialog" ||
+                  (action === "group" &&
+                    ["read", "mark", "send"].includes(body.op))))
             ? AbortSignal.timeout(16000)
             : action === "remote"
               ? AbortSignal.timeout(8000)
@@ -951,7 +954,8 @@ addEventListener("pagehide", () => {
   lockHistory();
   resetSaving();
 });
-let viewRevision = 0,
+let offlineEvent,
+  viewRevision = 0,
   awaitingLogin = false;
 document.addEventListener("visibilitychange", () => {
   viewRevision++;
@@ -971,7 +975,8 @@ document.addEventListener("visibilitychange", () => {
 });
 async function resumeView() {
   const current = login,
-    revision = viewRevision;
+    revision = viewRevision,
+    offline = offlineEvent;
   const me = await api("me").catch(() => null);
   if (login !== current || document.hidden || revision !== viewRevision) return;
   if (!me) {
@@ -984,6 +989,7 @@ async function resumeView() {
     return location.replace("/");
   }
   awaitingLogin = false;
+  if (offlineEvent === offline) offlineEvent = undefined;
   updateAvailability(me);
   cloud.resume();
   if (panel === "devices" || (panel === "account" && $("sessions").open))
@@ -4533,9 +4539,16 @@ addEventListener("pageshow", (e) => {
 setInterval(async () => {
   const current = login;
   if (!current) return;
-  const seq = phoneSequence;
+  const seq = phoneSequence,
+    offline = offlineEvent;
   const me = await api("me").catch(() => null);
   if (!me || current !== login) return;
+  // A successful authenticated probe can outlive a missing online event.
+  // A probe started before the latest disconnect cannot clear that pause.
+  if (offline && offlineEvent === offline && me.login === current) {
+    offlineEvent = undefined;
+    if (!awaitingLogin) cloud.resume();
+  }
   if (me.login === current && awaitingLogin && !document.hidden) {
     void resumeView();
     return;
@@ -6772,10 +6785,24 @@ function createChatView() {
       status();
     }
   }
+  function offlineNotice(v) {
+    const refresh = v.isGroup
+      ? tr(
+          "通信が戻るとグループ会話を更新します。",
+          "We’ll refresh the group chat when you’re back online.",
+        )
+      : tr(
+          "通信が戻ると会話を更新します。",
+          "We’ll refresh the chat when you’re back online.",
+        );
+    return [v.draft?.pending?.warning, refresh].filter(Boolean).join(" ");
+  }
   function readSucceeded(v) {
     const warning = v.draft.pending?.warning;
     if (!warning || v.readFailed) status(warning);
+    const recovered = v.readFailed;
     v.readFailed = false;
+    if (recovered && retries >= retryLimit) syncChanges();
   }
   function sendWarning(error) {
     return error.name === "QuotaExceededError"
@@ -6861,7 +6888,8 @@ function createChatView() {
       }
       if (view?.draft === d) {
         view.renderDraft?.();
-        status(attempt.warning);
+        if (offlineEvent) v.readFailed = true;
+        status(offlineEvent ? offlineNotice(v) : attempt.warning);
       }
     }
   }
@@ -7572,10 +7600,7 @@ function createChatView() {
       );
       status(
         offline
-          ? tr(
-              "通信が戻ると会話を更新します。",
-              "We’ll refresh the chat when you’re back online.",
-            )
+          ? offlineNotice(v)
           : tr(
               "会話を確認できません。申請や接続の状態を会話一覧で確認してください。",
               "We couldn’t check the chat. Open Chats to review the request and your connection.",
@@ -7959,10 +7984,7 @@ function createChatView() {
       );
       status(
         offline
-          ? tr(
-              "通信が戻るとグループ会話を更新します。",
-              "We’ll refresh the group chat when you’re back online.",
-            )
+          ? offlineNotice(v)
           : v.t?.memberStatus === "pending"
             ? tr(
                 "参加申請を確認できません。申請を取り消したか、作成者が断った可能性があります。会話一覧にない場合は、有効な招待を開いて再申請してください。使えない場合は作成者に新しい招待を頼んでください。",
@@ -8081,6 +8103,7 @@ function createChatView() {
     lastSync = 0,
     retryAt = 0;
   function changedList() {
+    if (offlineEvent) return;
     // Show the first badge promptly. While unread activity is already
     // visible, coalesce full-list reads, including a final trailing update.
     const remaining = lastList + 3000 - performance.now();
@@ -8096,12 +8119,13 @@ function createChatView() {
     lastList = performance.now();
     void refreshIndex();
   }
+  const retryLimit = 5;
   let recoveryTimer,
     retries = 0;
   function recoverNetwork() {
     // A failed long poll may be the only signal during a network handoff.
     // Probe just the wait channel; the normal interval remains the fallback.
-    if (retries >= 5) return;
+    if (retries >= retryLimit) return;
     recoveryTimer ??= setTimeout(
       () => {
         recoveryTimer = undefined;
@@ -8124,12 +8148,20 @@ function createChatView() {
   }
   function syncChanges() {
     if (
+      offlineEvent ||
       !hasChats ||
       !canPaint() ||
       !["chat", "watch", "history"].includes(panel)
     )
       return stopChanges();
-    if (subscription || Date.now() < retryAt) return;
+    // When both the wait and the ordinary read fail, let the regular
+    // read detect recovery after the short handoff probes are exhausted.
+    if (
+      subscription ||
+      Date.now() < retryAt ||
+      (retries >= retryLimit && view?.readFailed)
+    )
+      return;
     subscription = new AbortController();
     void followChanges(subscription);
   }
@@ -8180,9 +8212,9 @@ function createChatView() {
         if (revision) retries = 0;
         const switched = v !== view;
         const incoming = revision !== hint.revision;
-        // Once a wait expires without activity, use lightweight hints until
-        // the next change. Idle tabs need not send page validators.
-        quiet = !incoming;
+        // Use lightweight hints after an idle timeout. A receipt is activity:
+        // keep the next message on a combined read after a receipt wake.
+        quiet = !incoming && (!track || track === hint.receipt);
         const marked = track && track !== hint.receipt && !$("newChat").hidden;
         receipt = hint.receipt;
         revision = hint.revision;
@@ -8239,14 +8271,33 @@ function createChatView() {
       ]);
     }
   }
-  addEventListener("offline", stopChanges);
-  addEventListener("online", () => {
+  addEventListener("offline", (event) => {
+    offlineEvent = event;
+    stopChanges();
+    if (
+      canPaint() &&
+      view?.link &&
+      !view.t?.closed &&
+      !view.draft?.pending &&
+      !$("chatStatus").textContent
+    ) {
+      view.readFailed = true;
+      status(offlineNotice(view));
+    }
+  });
+  function reconnect() {
+    offlineEvent = undefined;
     stopChanges();
     if (awaitingLogin && !document.hidden && login) void resumeView();
     else resume();
-  });
+  }
+  addEventListener("online", reconnect);
   setInterval(() => {
-    if (!canPaint()) return;
+    // Some browsers update onLine without dispatching the matching event.
+    // Do not pause based on onLine alone: a local server can still work.
+    if (offlineEvent && navigator.onLine && !document.hidden)
+      return reconnect();
+    if (offlineEvent || !canPaint()) return;
     // Keep the old cadence for pending approvals, failed reads and servers
     // without a wait slot. Independently resync quiet views and metadata
     // even if other conversations continuously wake the subscription.

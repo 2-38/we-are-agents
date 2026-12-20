@@ -1447,3 +1447,123 @@ chatTest(
     assert.ok(await input.evaluate((el) => document.activeElement === el));
   },
 );
+
+chatTest(
+  "offline chat pauses automatic reads, preserves the draft and catches up on reconnect",
+  async ({ page, input, back, open, first }) => {
+    await back();
+    await open(false);
+    await input.fill("keep typing");
+    const context = page.context();
+    let reads = 0;
+    await context.setOffline(true);
+    try {
+      // Loopback-only Chromium can report offline even before the outage.
+      // Explicitly exercise the event in addition to cutting the network.
+      await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+      const count = (request) => {
+        if (
+          request.url().endsWith("/api/changes") ||
+          (/\/api\/(dialog|group)$/.test(request.url()) &&
+            ["list", "read"].includes(request.postDataJSON()?.op))
+        )
+          reads++;
+      };
+      page.on("request", count);
+      await runOneAgentTurn(first, "while away");
+      // Span a full fallback interval without invoking a manual operation.
+      await page.waitForTimeout(3500);
+      page.off("request", count);
+      assert.equal(reads, 0);
+      assert.match(await page.textContent("#chatStatus"), /通信が戻ると/);
+    } finally {
+      await context.setOffline(false);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    }
+    await page.getByText("while away", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "keep typing");
+    assert.equal(await page.textContent("#chatStatus"), "");
+  },
+);
+
+chatTest(
+  "losing the response after a group send does not require a second submission",
+  async ({ page, input }) => {
+    let sends = 0;
+    await page.route("**/api/group", async (route) => {
+      if (route.request().postDataJSON()?.op !== "send")
+        return route.continue();
+      sends++;
+      await route.fetch();
+      await route.abort("failed");
+    });
+    await input.fill("once only");
+    await page.click("#chatSend");
+    await page.getByText("once only", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.locator("#chatLog .message").count(), 1);
+    assert.equal(sends, 1);
+  },
+);
+
+chatTest(
+  "a receipt in another tab keeps the active group on a combined wait",
+  async ({ page, first }) => {
+    const tab = await page.context().newPage();
+    try {
+      await tab.goto(origin);
+      const row = tab.locator("#cloudIndex button.cloudRow:not(.groupRow)");
+      await row.waitFor();
+      const watching = page.waitForRequest(
+        (r) =>
+          r.url().endsWith("/api/group") &&
+          r.postDataJSON().follow &&
+          !!r.postDataJSON().receipt,
+      );
+      await runOneAgentTurn(first, "read in tab two");
+      await watching;
+      const next = page.waitForRequest(
+        (r) =>
+          r.url().endsWith("/api/changes") ||
+          (r.url().endsWith("/api/group") && r.postDataJSON().follow),
+      );
+      await row.click();
+      await tab.getByText("read in tab two", { exact: true }).waitFor();
+      assert.equal((await next).postDataJSON().follow, true);
+      await page.locator("#newChat").waitFor({ state: "hidden" });
+    } finally {
+      await tab.close();
+    }
+  },
+);
+
+chatTest(
+  "a stalled group send returns the original draft for an explicit retry",
+  async ({ page, input }) => {
+    let sends = 0;
+    const blocked = Promise.withResolvers();
+    await page.route("**/api/group", async (route) => {
+      if (route.request().postDataJSON()?.op === "send" && ++sends === 1) {
+        await blocked.promise;
+        return route.abort().catch(() => {});
+      }
+      await route.continue();
+    });
+    try {
+      await input.fill("return my draft");
+      await page.click("#chatSend");
+      await page
+        .locator("#chatStatus")
+        .filter({ hasText: /送信結果を確認/ })
+        .waitFor({ timeout: 22000 });
+      assert.equal(sends, 1);
+      assert.equal(await input.inputValue(), "return my draft");
+    } finally {
+      blocked.resolve();
+    }
+    await page.click("#chatSend");
+    await page.getByText("return my draft", { exact: true }).waitFor();
+    assert.equal(sends, 2);
+    assert.equal(await page.locator("#chatLog .message").count(), 1);
+  },
+);

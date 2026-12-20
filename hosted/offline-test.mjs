@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-// Lose connectivity before the first send, through at least one failed poll.
+// Lose connectivity before the first send, and check both reconnection and delivery guidance.
 export async function retryOfflineDraft(page, draft) {
   const input = page.locator("#chatComposer textarea");
   const status = page.locator("#chatStatus");
@@ -10,6 +10,9 @@ export async function retryOfflineDraft(page, draft) {
     await page.click("#chatSend");
     await page.waitForSelector("#chatSend:enabled");
     await status.filter({ hasText: /通信が戻ると|back online/ }).waitFor();
+    await status
+      .filter({ hasText: /送信結果を確認|confirm delivery/ })
+      .waitFor();
   } finally {
     await page.context().setOffline(false);
   }
