@@ -180,6 +180,7 @@
       <button
         data-en="Sign in with a passkey"
         id="login"
+        aria-describedby="notice"
         class="large kan-btn kan-btn-primary"
       >
         パスキーでログイン
@@ -195,6 +196,7 @@
       ><button
         data-en="Create an account with a passkey"
         id="register"
+        aria-describedby="notice"
         class="sub large kan-btn kan-btn-secondary"
       >
         パスキーでアカウント作成
@@ -203,6 +205,15 @@
         メールアドレスは不要です。
       </p>
       <p id="passkeyStatus" class="hint" role="status"></p>
+      <button
+        id="cancelPasskey"
+        class="sub kan-btn kan-btn-secondary"
+        type="button"
+        data-en="Cancel passkey prompt"
+        hidden
+      >
+        パスキー確認を中止
+      </button>
       <div id="aiGuide">
         <p data-en="Your AI can set this up before you sign in.">
           ログイン前でも、いつもの AI に登録を頼めます。

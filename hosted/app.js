@@ -1508,12 +1508,13 @@ function extractPrf(response) {
 function sanitizePasskeyResponse(response) {
   return { ...response, clientExtensionResults: {} };
 }
-async function runPasskeyGet(optionsJSON) {
+async function runPasskeyGet(optionsJSON, signal) {
   const first = await prfInput(location.origin);
   const raw = await SimpleWebAuthnBrowser.startAuthentication({
     optionsJSON,
     overrideGetOptions: (opts) => ({
       ...opts,
+      ...(signal ? { signal: AbortSignal.any([opts.signal, signal]) } : {}),
       publicKey: {
         ...opts.publicKey,
         extensions: {
@@ -1525,12 +1526,13 @@ async function runPasskeyGet(optionsJSON) {
   });
   return { response: sanitizePasskeyResponse(raw), prf: extractPrf(raw) };
 }
-async function runPasskeyCreate(optionsJSON) {
+async function runPasskeyCreate(optionsJSON, signal) {
   const first = await prfInput(location.origin);
   const raw = await SimpleWebAuthnBrowser.startRegistration({
     optionsJSON,
     overrideCreateOptions: (opts) => ({
       ...opts,
+      ...(signal ? { signal: AbortSignal.any([opts.signal, signal]) } : {}),
       publicKey: {
         ...opts.publicKey,
         extensions: {
@@ -2364,6 +2366,10 @@ for (const mode of ["register", "login"])
     const ref = enrollment;
     if (ref && !personal.ready(ref)) return;
     if (mode === "register" && !validName($("display"))) return;
+    const cancel = $("cancelPasskey");
+    const prompt =
+      typeof AbortSignal.any === "function" ? new AbortController() : null;
+    let waiting = false;
     $("register").disabled = $("login").disabled = true;
     if (ref) $("reconnectChoice").disabled = $("enrollCancel").disabled = true;
     try {
@@ -2380,18 +2386,30 @@ for (const mode of ["register", "login"])
       )
         throw Error();
       const progress = $("passkeyStatus");
-      $(mode).after(progress);
+      $(mode).after(progress, cancel);
+      waiting = true;
+      if (prompt) {
+        cancel.hidden = false;
+        cancel.onclick = () => prompt.abort();
+      }
       ui(
         progress,
         tr(
-          "パスキーの確認待ちです。ブラウザーの案内に従ってください。やり直すには確認画面でキャンセルしてください。",
-          "Waiting for your passkey. Follow the browser prompt or cancel it to try again.",
+          "パスキーの確認待ちです。ブラウザーの案内に従ってください。",
+          "Waiting for your passkey. Follow the browser prompt.",
         ),
       );
       const { response, prf } =
         mode === "login"
-          ? await runPasskeyGet(options)
-          : await runPasskeyCreate(options);
+          ? await runPasskeyGet(options, prompt?.signal)
+          : await runPasskeyCreate(options, prompt?.signal);
+      waiting = false;
+      cancel.hidden = true;
+      progress.textContent = "";
+      if (prompt?.signal.aborted) {
+        prf.bytes?.fill(0);
+        throw new DOMException("", "AbortError");
+      }
       if (ref !== enrollment) {
         prf.bytes?.fill(0);
         return;
@@ -2416,7 +2434,19 @@ for (const mode of ["register", "login"])
         }
       }
     } catch (e) {
-      if (e.name !== "NotAllowedError" && e.name !== "AbortError") {
+      if (
+        !prompt?.signal.aborted &&
+        e.name !== "NotAllowedError" &&
+        e.name !== "AbortError"
+      ) {
+        if (waiting)
+          return ui(
+            $("notice"),
+            tr(
+              "パスキーを確認できませんでした。端末の画面ロックを確認し、パスキー対応のブラウザーでもう一度お試しください。",
+              "Couldn’t verify your passkey. Check your device’s screen lock and try again in a browser that supports passkeys.",
+            ),
+          );
         if (ref) return personal.trouble(ref);
         throw e;
       }
@@ -2428,14 +2458,14 @@ for (const mode of ["register", "login"])
         ),
       );
     } finally {
+      const retry =
+        document.activeElement === cancel ||
+        document.activeElement === document.body;
+      cancel.hidden = true;
+      cancel.onclick = null;
       $("passkeyStatus").textContent = "";
       $("register").disabled = $("login").disabled = false;
-      if (
-        !login &&
-        ref === enrollment &&
-        document.activeElement === document.body &&
-        !$("entry").hidden
-      )
+      if (!login && ref === enrollment && retry && !$("entry").hidden)
         $(mode).focus();
       if (ref)
         $("reconnectChoice").disabled = $("enrollCancel").disabled = false;
@@ -8870,8 +8900,10 @@ function createGroupManager() {
     joinState = null;
     clearManagement();
   }
+  // A queued close can arrive during the next open's network reads.
+  let openingManagement = 0;
   manageDlg.onclose = () => {
-    if (!manageDlg.open) clearManagement();
+    if (!manageDlg.open && !openingManagement) clearManagement();
   };
   function clearManagement() {
     manageGroupId = null;
@@ -8882,9 +8914,15 @@ function createGroupManager() {
   async function openManage(groupId) {
     if (!login || manageBusy) return;
     clearSharedInvite();
-    await renderManage(groupId);
-    if (manageGroupId !== groupId) return;
-    if (!manageDlg.open) manageDlg.showModal();
+    openingManagement++;
+    try {
+      await renderManage(groupId);
+      if (manageGroupId !== groupId) return;
+      if (!manageDlg.open) manageDlg.showModal();
+    } finally {
+      openingManagement--;
+      if (!manageDlg.open && !openingManagement) clearManagement();
+    }
   }
 
   $("groupManageClose").onclick = () => {

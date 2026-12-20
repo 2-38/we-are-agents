@@ -1303,6 +1303,20 @@ test("Step-Up identifies a pending namesake, supports cancel and expires safely"
 
 test("Group keyboard focus returns to the menu and the live log keeps prior messages", async (t) => {
   const { owner } = await ownerWithInvites(t);
+  // Deliver the queued close while the next open is awaiting its reads.
+  await owner.evaluate(() => {
+    const dialog = document.getElementById("groupManageDialog");
+    const close = dialog.onclose;
+    dialog.onclose = null;
+    document.getElementById("groupManageBtn").addEventListener(
+      "click",
+      () => {
+        dialog.onclose = close;
+        dialog.dispatchEvent(new Event("close"));
+      },
+      { once: true },
+    );
+  });
   await owner.keyboard.press("Escape");
   await owner.waitForSelector("#groupManageDialog", { state: "hidden" });
   const focus = () => owner.evaluate(() => document.activeElement.id);
@@ -1315,7 +1329,7 @@ test("Group keyboard focus returns to the menu and the live log keeps prior mess
   await owner.keyboard.press("Enter");
   await owner.keyboard.press("Tab");
   await owner.keyboard.press("Enter");
-  await owner.waitForSelector("#groupManageDialog[open]");
+  await owner.waitForSelector("#groupManageDialog[open]", { timeout: 5000 });
   await owner.setViewportSize({ width: 667, height: 270 });
   assert.ok(
     await owner.evaluate(
@@ -1357,8 +1371,9 @@ test("Interrupted keyboard registration keeps the name, announces the prompt and
   await page.goto(origin);
   await page.waitForSelector("#display");
   await page.evaluate(() => {
-    navigator.credentials.create = () =>
+    navigator.credentials.create = ({ signal }) =>
       new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
         window.interruptRegistration = () =>
           reject(new DOMException("", "NotAllowedError"));
       });
@@ -1376,10 +1391,22 @@ test("Interrupted keyboard registration keeps the name, announces the prompt and
     () => typeof window.interruptRegistration === "function",
   );
   assert.ok(await page.isVisible("#passkeyStatus:not(:empty)"));
-  await page.evaluate(() => window.interruptRegistration());
+  assert.ok(await page.isVisible("#cancelPasskey"));
+  await page.keyboard.press("Tab");
+  assert.ok(await page.locator("#cancelPasskey:focus").count());
+  await page.keyboard.press("Enter");
   await page.waitForSelector("#register:enabled");
   assert.equal(await page.inputValue("#display"), "Kai");
   assert.ok(await page.locator("#register:focus").count());
   assert.ok(await page.isHidden("#passkeyStatus"));
   assert.ok(await page.isVisible("#notice:not(:empty)"));
+  await page.evaluate(() => {
+    navigator.credentials.create = async () => {
+      throw new DOMException("", "NotSupportedError");
+    };
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#notice:has-text('パスキー対応')");
+  assert.ok(await page.locator("#register:focus").count());
+  assert.equal(await page.inputValue("#display"), "Kai");
 });
