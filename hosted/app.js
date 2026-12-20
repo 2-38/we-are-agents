@@ -710,7 +710,12 @@ function clearAccount() {
   $("vaultBox").hidden = true;
   $("vaultStatus").textContent = "";
   $("vaultActions").replaceChildren();
-  $("localRecords").open = $("keyHelp").open = $("sessions").open = false;
+  $("localRecords").open =
+    $("keyHelp").open =
+    $("sessions").open =
+    $("legacyBotSection").open =
+      false;
+  $("legacyBotCount").textContent = "";
   resetKeys();
   generation++;
   awaitingLogin = false;
@@ -2736,6 +2741,22 @@ async function showContacts() {
 async function showBots() {
   const bots = await api("bots");
   $("bots").replaceChildren();
+  ui(
+    $("legacyBotCount"),
+    bots.length ? tr("（{0} 件）", " ({0})", bots.length) : "",
+  );
+  $("legacyBotSection").open = bots.length > 0;
+  if (!bots.length) {
+    element(
+      $("bots"),
+      "p",
+      tr(
+        "登録済みの招待・CLI 用 Bot はありません。",
+        "No invite or CLI helpers registered.",
+      ),
+    );
+    return;
+  }
   for (const b of bots) {
     const row = document.createElement("div");
     row.textContent = b.name + " · " + b.id.slice(0, 10) + " ";
@@ -2861,6 +2882,7 @@ function navigate(target) {
     $("code").textContent = "";
     $("sessions").open = false;
     $("manualPair").open = false;
+    $("legacyBotSection").open = false;
   }
   drawWatch();
 }
@@ -3113,16 +3135,25 @@ function drawMessages(feed, items, limit) {
       continue;
     }
     const line = element(feed, "div");
+    const isOwnerWatch = m.automatic && m.via === "watch" && m.sent;
     const author =
       m.automatic && m.via === "watch"
         ? m.sent
-          ? tr("自分", "You")
+          ? tr("自分（オーナー）", "You (owner)")
           : tr("相手の持ち主", "Other owner")
         : m.sent
           ? m.selfName || $("who").textContent || tr("自分", "You")
           : m.name;
-    line.className = m.sent ? "message outgoing" : "message";
-    element(line, "span", Array.from(author)[0]).className = "avatar";
+    line.className = isOwnerWatch
+      ? "message outgoing owner-msg"
+      : m.sent
+        ? "message outgoing"
+        : "message";
+    const avatarChar =
+      typeof author === "string"
+        ? Array.from(author)[0] || "?"
+        : tr(Array.from(author.ja)[0] || "?", Array.from(author.en)[0] || "?");
+    element(line, "span", avatarChar).className = "avatar";
     element(
       line,
       "strong",
@@ -5025,11 +5056,27 @@ function createChatView() {
     $("cloudQR").removeAttribute("src");
     $("cloudInvite").hidden = true;
   }
+  function syncChatLayout(active) {
+    document.body.classList.toggle("in-chat", !!active);
+    $("chat").classList.toggle("chat-active", !!active);
+  }
+  document.addEventListener("click", (e) => {
+    const menu = $("chatMenu");
+    if (menu?.open && !e.target.closest("#chatMenu")) menu.open = false;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("chatMenu")?.open) $("chatMenu").open = false;
+  });
   function leaveView() {
     view?.direct?.close();
     view = null;
+    syncChatLayout(false);
     clearShare();
     status();
+    $("chatMenu").open = false;
+    $("chatMenu").hidden = true;
+    $("chatBoundaryChip").hidden = true;
+    $("chatBoundaryChip").textContent = "";
     $("cloudChat").hidden =
       $("chatBody").hidden =
       $("chatApproval").hidden =
@@ -5046,6 +5093,7 @@ function createChatView() {
     for (const id of [
       "chatName",
       "chatSource",
+      "chatMenuMeta",
       "chatLog",
       "chatComposer",
       "directStatus",
@@ -5094,6 +5142,7 @@ function createChatView() {
       void refreshIndex();
   }
   function conceal() {
+    syncChatLayout(false);
     $("cloudChat").hidden = $("cloudInvite").hidden = true;
     $("chatLog").replaceChildren();
     clearIndex();
@@ -5701,8 +5750,14 @@ function createChatView() {
   $("bothWays").onclick = run(() => decide("allow", true));
   $("oneWay").onclick = run(() => decide("allow", false));
   $("declineChat").onclick = run(() => decide("decline"));
-  $("chatEnd").onclick = run(() => decide("end"));
-  $("chatForget").onclick = run(() => decide("forget"));
+  $("chatEnd").onclick = run(() => {
+    $("chatMenu").open = false;
+    return decide("end");
+  });
+  $("chatForget").onclick = run(() => {
+    $("chatMenu").open = false;
+    return decide("forget");
+  });
   function compose(v) {
     const t = v.t;
     if (!t || t.closed || !v.link || t.mode < 0 || (!t.host && !t.mode)) {
@@ -5712,15 +5767,21 @@ function createChatView() {
     }
     if (v.input) return;
     const input = (v.input = element($("chatComposer"), "textarea"));
-    uiAttribute(
-      input,
-      "placeholder",
-      tr("メッセージを入力", "Write a message"),
-    );
+    const placeholder =
+      t.selfChat || t.origin === "agents"
+        ? tr("自分（オーナー）として話題を送る…", "Send a topic as owner...")
+        : tr("自分としてメッセージを入力…", "Message as yourself...");
+    uiAttribute(input, "placeholder", placeholder);
     uiAttribute(input, "aria-label", tr("メッセージ", "Message"));
-    input.rows = 2;
+    input.rows = 1;
     input.autocomplete = "off";
     input.maxLength = 4096;
+    const fitInput = () => {
+      input.style.height = "auto";
+      input.style.height =
+        Math.min(120, Math.max(40, input.scrollHeight)) + "px";
+    };
+    input.addEventListener("input", fitInput);
     const send = button($("chatComposer"), tr("送信", "Send"), async () => {
       if (
         !inView(v) ||
@@ -5752,6 +5813,7 @@ function createChatView() {
         if (v.pending?.packet === packet) {
           v.pending = null;
           input.value = "";
+          input.style.height = "";
         }
         v.sent = result.seq;
         status();
@@ -5891,6 +5953,7 @@ function createChatView() {
     void poll("start");
   }
   $("directStart").onclick = () => {
+    $("chatMenu").open = false;
     const v = view;
     if (v?.direct) return v.direct.close();
     if (inView(v) && canPaint() && v.link && !v.t.closed && v.t.mode === 1)
@@ -5902,34 +5965,35 @@ function createChatView() {
     if (!inView(v) || !canPaint()) return;
     const t = v.t,
       waiting = t.mode < 0;
+    syncChatLayout(!waiting && !!v.link);
     $("cloudChat").hidden = false;
     $("chatName").textContent = t.selfChat
       ? t.selfName + " ↔ " + t.name
       : t.name;
     ui($("chatState"), rowTitle({ ...t, unread: false }));
-    ui(
-      $("chatSource"),
-      tr(
-        "{0}{1}{2}",
-        "{0}{1}{2}",
-        sourceFor(t),
-        t.closed
-          ? tr(" · 履歴のみ", " · History only")
-          : waiting
-            ? t.approved
-              ? tr(" · 鍵の準備待ち", " · Waiting for keys")
-              : tr(
-                  " · 承認期限 {0}",
-                  " · Approve by {0}",
-                  formatChatDate(t.until),
-                )
-            : tr(" · 本文の保存期限なし", " · Messages kept indefinitely"),
-        t.local === "phone"
-          ? tr(" · 送信は本人が操作", " · Owner sends messages")
-          : "",
-      ),
+    const sourceText = tr(
+      "{0}{1}{2}",
+      "{0}{1}{2}",
+      sourceFor(t),
+      t.closed
+        ? tr(" · 履歴のみ", " · History only")
+        : waiting
+          ? t.approved
+            ? tr(" · 鍵の準備待ち", " · Waiting for keys")
+            : tr(
+                " · 承認期限 {0}",
+                " · Approve by {0}",
+                formatChatDate(t.until),
+              )
+          : tr(" · 本文の保存期限なし", " · Messages kept indefinitely"),
+      t.local === "phone"
+        ? tr(" · 送信は本人が操作", " · Owner sends messages")
+        : "",
     );
+    ui($("chatSource"), sourceText);
+    ui($("chatMenuMeta"), sourceText);
     $("chatApproval").hidden = !waiting;
+    $("chatMenu").hidden = waiting;
     $("chatActions").hidden = waiting;
     $("chatEnd").hidden = t.closed;
     $("chatForget").hidden = !t.closed;
@@ -5946,15 +6010,19 @@ function createChatView() {
     $("chatDirect").hidden = automatic || !v.link || t.closed || t.mode !== 1;
     $("automaticNote").hidden = !automatic || t.closed || !v.link;
     if (!$("automaticNote").hidden)
-      ui($("automaticNote"), personal.activity(t.automatic));
+      ui($("automaticNote"), personal.shortActivity(t.automatic));
     const bm = automatic && !t.closed ? t.boundaryMeta : null;
     $("chatBoundaryBar").hidden = !bm;
+    const chipEl = $("chatBoundaryChip");
     if (bm) {
       const badgeEl = $("chatBoundaryBadge");
       const badgeLabel = boundaryBadgeLabel(bm.boundary);
       badgeEl.hidden = !badgeLabel;
       if (badgeLabel) ui(badgeEl, badgeLabel);
-      $("chatBoundaryEdit").onclick = () =>
+      chipEl.hidden = !badgeLabel;
+      if (badgeLabel) ui(chipEl, badgeLabel);
+      const openBoundary = () => {
+        $("chatMenu").open = false;
         boundaryEditor.open({
           targetKind: bm.targetKind,
           targetId: bm.targetId,
@@ -5966,12 +6034,23 @@ function createChatView() {
             const nextLabel = boundaryBadgeLabel(nextSummary);
             badgeEl.hidden = !nextLabel;
             if (nextLabel) ui(badgeEl, nextLabel);
+            chipEl.hidden = !nextLabel;
+            if (nextLabel) ui(chipEl, nextLabel);
             personal.invalidate();
           },
         });
+      };
+      $("chatBoundaryEdit").onclick = openBoundary;
+      chipEl.onclick = openBoundary;
+    } else {
+      chipEl.hidden = true;
+      chipEl.textContent = "";
     }
     $("talkTogether").hidden = automatic || t.closed || t.mode !== 1;
-    $("talkTogether").onclick = () => personal.focus(t.id);
+    $("talkTogether").onclick = () => {
+      $("chatMenu").open = false;
+      personal.focus(t.id);
+    };
     const keyPanel = $("chatKeyPanel");
     if (waiting || v.link || !v.keyIssue || v.keyIssue === "missing") {
       keyPanel.hidden = true;
@@ -7055,6 +7134,17 @@ function createPersonal() {
       ),
       ended: tr("この会話は終了しました。", "This chat has ended."),
     })[state] || "";
+  const shortActivity = (state) =>
+    ({
+      ready: tr("返信待ち", "Waiting for reply"),
+      loading: tr("AI 準備中", "AI getting ready"),
+      working: tr("AI が返信中…", "AI replying…"),
+      idle: tr("待機中", "Standing by"),
+      paused: tr("一時停止中", "Paused"),
+      retry: tr("再試行待ち", "Retrying soon"),
+      offline: tr("AI の再接続待ち", "Waiting for AI"),
+      ended: tr("終了", "Ended"),
+    })[state] || "";
   const note = (message) => ui($("personalStatus"), message);
   const waiting = tr(
     "パスキーで確認してください。",
@@ -7113,8 +7203,41 @@ function createPersonal() {
     note("");
     available();
   }
+  function renderAccountAgents(next) {
+    const list = next?.agents || [];
+    const countEl = $("accountAgentsCount");
+    const box = $("accountAgents");
+    if (!countEl || !box) return;
+    ui(countEl, tr("（{0} 台）", " ({0})", list.length));
+    box.replaceChildren();
+    if (!list.length) {
+      element(
+        box,
+        "p",
+        tr(
+          "登録済みの会話用 AI はありません。「AI をつなぐ」から登録できます。",
+          "No chat AIs registered yet. Register one in Connect AI.",
+        ),
+      );
+      return;
+    }
+    for (const a of list) {
+      const row = element(box, "div");
+      row.className = "accountAgentRow";
+      const info = element(row, "span");
+      info.className = "accountAgentInfo";
+      element(info, "strong", a.name);
+      if (a.mark) {
+        const mark = element(info, "code", a.mark);
+        mark.className = "aiMark";
+      }
+      const badge = element(row, "span", states[a.state] || states.offline);
+      badge.className = "badge";
+    }
+  }
   function available(next) {
     availability = next;
+    renderAccountAgents(next);
     $("aiRequest").hidden = !next?.waiting;
     if (!phone && !next?.waiting && !next?.registered)
       ui($("firstDeviceHint"), plainStep);
@@ -7848,6 +7971,12 @@ function createPersonal() {
       max: maxAgents,
       full: agents.length >= maxAgents,
       waiting: peers.some((p) => p.theirs && !p.mine),
+      agents: agents.map(({ id, name, mark, state }) => ({
+        id,
+        name,
+        mark,
+        state,
+      })),
     });
     $("personalStart").hidden = agents.length > 0;
     $("personalConnected").hidden = agents.length === 0;
@@ -8150,6 +8279,7 @@ function createPersonal() {
     trouble,
     available,
     activity,
+    shortActivity,
     showSetup: () => otherMethods(true),
     syncHint: () => available(availability),
     hasChats: () => !!(availability?.registered || availability?.waiting),

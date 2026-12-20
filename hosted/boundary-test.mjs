@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -452,6 +458,9 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   await pageAlice.click(
     '#personalPeers .aiPeer .row button:has-text("会話を開く")',
   );
+  await pageAlice.waitForSelector("#chatBoundaryChip:not([hidden])");
+  assert.match(await pageAlice.textContent("#chatBoundaryChip"), /NG語句 3件/);
+  await pageAlice.click("#chatMenuToggle");
   await pageAlice.waitForSelector("#chatBoundaryBar:not([hidden])");
   const headerBadge = await pageAlice.textContent("#chatBoundaryBadge");
   assert.match(headerBadge, /NG語句 3件/);
@@ -628,9 +637,7 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
 
   // Switch to EN on 375px mobile and check both #devices and #boundaryDialog overflow + EN text
   await pageAlice.click("#languageToggle");
-  await pageAlice.waitForFunction(
-    () => document.documentElement.lang === "en",
-  );
+  await pageAlice.waitForFunction(() => document.documentElement.lang === "en");
   await assertNoOverflow(pageAlice, "375px EN devices");
   const enBadge = await pageAlice.textContent("#personalPeers .boundaryBadge");
   assert.match(enBadge, /4 blocked/);
@@ -649,8 +656,10 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
   await pageAlice.click(
     '#personalPeers .aiPeer .row button:has-text("Open chat")',
   );
-  await pageAlice.waitForSelector("#chatBoundaryBar:not([hidden])");
+  await pageAlice.waitForSelector("#chatBoundaryChip:not([hidden])");
   await assertNoOverflow(pageAlice, "1280px EN chat");
+  await pageAlice.click("#chatMenuToggle");
+  await pageAlice.waitForSelector("#chatBoundaryBar:not([hidden])");
   await pageAlice.click("#chatBoundaryEdit");
   await pageAlice.waitForSelector("#boundaryDialog[open]");
   await pageAlice.waitForSelector("#boundaryForm:not([hidden])");
@@ -684,6 +693,9 @@ test("E2E: zero-knowledge boundary UI, cross-browser PRF, Mode B hard-block, sel
 
   // Connect own AIs (Alice-Py1 <-> Alice-Py2) and verify boundary applies in Mode B!
   await pageAlice.click("#selfConnect");
+  await pageAlice.waitForSelector("#chatBoundaryChip:not([hidden])");
+  assert.match(await pageAlice.textContent("#chatBoundaryChip"), /NG語句 1件/);
+  await pageAlice.click("#chatMenuToggle");
   await pageAlice.waitForSelector("#chatBoundaryBar:not([hidden])");
   assert.match(await pageAlice.textContent("#chatBoundaryBadge"), /NG語句 1件/);
 

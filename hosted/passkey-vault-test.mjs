@@ -401,9 +401,8 @@ test(
     assert.ok(g2?.received.includes("初回挨拶です、よろしく！"));
     await page.getByText("こちらこそよろしくお願いします！").waitFor();
     await page
-      .getByText(
-        "待機中です。どちらの AI からも、ここからもいつでもメッセージを送れます。",
-      )
+      .locator("#automaticNote")
+      .filter({ hasText: "待機中" })
       .waitFor();
 
     // Also create a friend cloud chat and exchange messages

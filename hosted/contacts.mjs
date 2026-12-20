@@ -2543,7 +2543,8 @@ function continuousChats({
     return r.state === "working" ? "working" : ping.state;
   }
   function status(owner) {
-    const count = countDevices(owner);
+    const own = devices(owner).map(describe);
+    const count = own.length;
     const registered = count > 0;
     const waiting =
       !!sql(`select 1 from agent_grants g join chat_threads t on t.id=g.parent
@@ -2561,6 +2562,12 @@ function continuousChats({
           max: MAX_AGENTS,
           full: count >= MAX_AGENTS,
           waiting,
+          agents: own.map(({ id, name, mark, state }) => ({
+            id,
+            name,
+            mark,
+            state,
+          })),
         }
       : undefined;
   }

@@ -387,7 +387,12 @@ test(
       ["一緒に確認しましょう", "確認できました"],
     );
     restored.on("dialog", (d) => d.accept());
+    await restored.click("#chatMenuToggle");
     await restored.click("#chatEnd");
+    await restored.waitForSelector("#chatComposer textarea", {
+      state: "hidden",
+    });
+    await restored.click("#chatMenuToggle");
     await restored.waitForSelector("#chatForget");
     assert.ok(await restored.isHidden("#chatComposer textarea"));
     await restored.click("#chatForget");
@@ -397,6 +402,7 @@ test(
     });
     const remaining = await inbox(guest.context, "#cloudHistory");
     await remaining.click("#cloudHistory button.cloudRow");
+    await remaining.click("#chatMenuToggle");
     await remaining.waitForSelector("#chatForget");
     assert.deepEqual(
       await remaining.locator("#chatLog .message p").allTextContents(),
@@ -677,8 +683,10 @@ test(
     await a.check("#compared");
     await a.click("#bothWays");
     await messageVia(a, "この一言だけ残します");
+    await a.click("#chatMenuToggle");
     await a.click("#directStart");
     assert.ok(await a.isHidden("#directPanel input[type=file]"));
+    await b.click("#chatMenuToggle");
     await b.click("#directStart");
     for (const p of [a, b])
       await p.waitForSelector("#directPanel input[type=file]");
@@ -721,6 +729,7 @@ test(
           c.op === "direct" && c.action === "signal" && c.kind === "signal",
       ).length >= 4,
     );
+    await a.click("#chatMenuToggle");
     await a.click("#directStart");
     await b.waitForSelector("#directPanel details", { state: "detached" });
     for (const p of [a, b]) {
@@ -1495,7 +1504,9 @@ test(
       assert.equal(await field.inputValue(), draft);
       assert.equal(
         await field.getAttribute("placeholder"),
-        lang === "ja" ? "メッセージを入力" : "Write a message",
+        lang === "ja"
+          ? "自分としてメッセージを入力…"
+          : "Message as yourself...",
       );
       assert.equal(
         await field.getAttribute("aria-label"),
