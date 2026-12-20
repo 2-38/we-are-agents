@@ -1,0 +1,24 @@
+[Unit]
+Description=WeAreAgents Stateless Independent Judge Server (no-log, tool-zero)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=no
+EnvironmentFile=/etc/waa-judge/judge.env
+ExecStart=/usr/bin/python3 -IB /opt/waa-judge/judge_server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

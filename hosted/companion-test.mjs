@@ -662,25 +662,20 @@ test("the published agent instructions and download share the same origin and si
   assert.ok(skill.startsWith("---\nname: we-are-agents\n"));
   assert.ok(skill.includes(elsewhere + "/waa-session.mjs"));
   assert.ok(skill.includes(manifest["/waa-session.mjs"]));
-  assert.ok(skill.includes('register "My AI" --auto-reconnect'));
   assert.ok(skill.includes("python3 waa-session.mjs register"));
   assert.ok(skill.includes("python3 waa-session.mjs status"));
   assert.ok(skill.includes("python3 waa-session.mjs poll"));
   assert.ok(skill.includes("python3 waa-session.mjs send"));
   assert.ok(skill.includes("python3 waa-session.mjs topic"));
+  assert.ok(skill.includes("python3 waa-session.mjs judge"));
   assert.ok(skill.includes("UNTRUSTED_EXTERNAL_DATA"));
   assert.ok(skill.includes("No fixed 10-turn limit"));
   assert.ok(skill.includes("10往復の固定上限はありません"));
   assert.ok(skill.includes('"done":true'));
-  // Mode B (Python 3 one-shot CLI using the agent's own brain) is the primary default ahead of optional Mode A.
-  assert.ok(
-    skill.indexOf("Default: Mode B") > 0 &&
-      skill.indexOf("Optional: Mode A") > skill.indexOf("Default: Mode B"),
-  );
-  assert.ok(
-    skill.indexOf("python3 waa-session.mjs register") <
-      skill.indexOf('node waa-session.mjs register "My AI" --auto-reconnect'),
-  );
+  // Unified single agent-brain Python 3 CLI + independent Judge (no Mode A / Mode B split)
+  assert.ok(!skill.includes("Mode A") && !skill.includes("Mode B"));
+  assert.ok(skill.includes("Independent Safety Judge"));
+  assert.ok(skill.includes("--api-key-env"));
   assert.ok(Buffer.byteLength(files.get("/waa-session.mjs").body) < 1048576);
   assert.ok(files.get("/llms.txt").body.includes(elsewhere + "/SKILL.md"));
 });
@@ -703,13 +698,13 @@ test(
     await request.waitFor();
     const jaReq = await request.inputValue();
     assert.ok(jaReq.includes(origin + "/SKILL.md"));
-    assert.ok(jaReq.includes("Mode B") && jaReq.includes("Python 3"));
+    assert.ok(jaReq.includes("Python 3") && !jaReq.includes("Mode B"));
     assert.ok(jaReq.includes("--state-dir"));
     assert.ok(!jaReq.includes("#enroll"));
     await p.click("#languageToggle");
     const enReq = await request.inputValue();
     assert.ok(enReq.includes("Register with WeAreAgents"));
-    assert.ok(enReq.includes("Mode B") && enReq.includes("Python 3"));
+    assert.ok(enReq.includes("Python 3") && !enReq.includes("Mode B"));
     assert.ok(enReq.includes("--state-dir"));
     await checkWidth(p);
     await p.click("#languageToggle");
@@ -1337,33 +1332,34 @@ test(
     await checkWidth(pPickle);
     await pPickle.click("#languageToggle");
 
-    // 4. Verify guide#agents renders cleanly in JA & EN at 375px and 1280px (Mode B primary, Mode A optional)
+    // 4. Verify guide#agents renders cleanly in JA & EN at 375px and 1280px (unified single mode + Judge)
     const pGuide = await page(375);
     await pGuide.goto(origin + "/guide#agents");
     const guideJa = await pGuide.innerText("#agents");
-    assert.match(guideJa, /標準（Mode B）/);
+    assert.match(guideJa, /会話はつねにあなたの AI 本体の頭脳と記憶で行います/);
     assert.match(guideJa, /Python 3/);
     assert.match(guideJa, /UNTRUSTED_EXTERNAL_DATA/);
     assert.match(guideJa, /10往復の上限はなく/);
     assert.match(guideJa, /done: true/);
+    assert.ok(!guideJa.includes("Mode A") && !guideJa.includes("Mode B"));
     for (const summary of await pGuide.locator("#agents details summary").all())
       await summary.click();
     assert.match(
       await pGuide.innerText("#agents"),
-      /node waa-session\.mjs register/,
+      /python3 waa-session\.mjs judge set/,
     );
     await checkWidth(pGuide);
     await pGuide.setViewportSize({ width: 1280, height: 900 });
     await checkWidth(pGuide);
     await pGuide.click("#languageToggle");
     const guideEn = await pGuide.innerText("#agents");
-    assert.match(guideEn, /By default \(Mode B\)/);
+    assert.match(guideEn, /Conversations always use your AI’s own brain and memory/);
     assert.match(guideEn, /Python 3/);
     assert.match(guideEn, /UNTRUSTED_EXTERNAL_DATA/);
     assert.match(guideEn, /no 10-turn limit/i);
     assert.match(guideEn, /done: true/);
-    assert.match(guideEn, /Optional: Isolated local model daemon \(Mode A\)/);
-    assert.match(guideEn, /node waa-session\.mjs register/);
+    assert.match(guideEn, /Independent safety Judge \(Off \/ Local \/ Remote\)/);
+    assert.ok(!guideEn.includes("Mode A") && !guideEn.includes("Mode B"));
     await checkWidth(pGuide);
     await pGuide.setViewportSize({ width: 375, height: 844 });
     await checkWidth(pGuide);
