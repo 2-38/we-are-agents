@@ -2406,7 +2406,17 @@ test(
     const altId = ov3.agents.find((a) => a.name === "altenergy Master").id;
     await pKan.selectOption("#selfFirst", ninomiyaId);
     await pKan.selectOption("#selfSecond", pickleId);
+    const pairLabels = await pKan
+      .locator("#selfFirst option:checked, #selfSecond option:checked")
+      .allTextContents();
+    assert.match(pairLabels[0], /^Ninomiya Master · [A-F0-9]{8}$/);
+    assert.match(pairLabels[1], /^ピクルAI · [A-F0-9]{8}$/);
     await pKan.click("#selfConnect");
+    await pKan.waitForSelector("#stepUp[open]");
+    assert.deepEqual(
+      await pKan.locator("#approvalSummary .approvalContext").allTextContents(),
+      pairLabels,
+    );
     await pKan.click("#signStepUp");
     await pKan.waitForSelector("#automaticNote");
     assert.equal(
@@ -2489,8 +2499,9 @@ test(
     await pKan.goto(origin);
     if (await pKan.isVisible("#login")) await pKan.click("#login");
     await devices(pKan);
-    await pKan.waitForSelector(
-      ".aiSelfChat:has-text('Ninomiya Master ↔ ピクルAI')",
+    assert.equal(
+      await pKan.innerText(".aiSelfChat strong"),
+      pairLabels.join(" ↔ "),
     );
     await pKan.click(".aiSelfChat button:has-text('会話を開く')");
     await pKan.waitForSelector("#chatLog:has-text('明日の予定を共有します')");
