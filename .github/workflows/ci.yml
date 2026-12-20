@@ -49,6 +49,11 @@ jobs:
         run: ./target/release/waa smoke
       - name: Run Pi extension Node unit tests
         run: node --test tests/pi_adapter.test.mjs
+      - name: Exercise isolated stable release gates and all manifest entries
+        if: runner.os == 'Linux'
+        run: |
+          python3 tests/test_release.py
+          bash tests/draft_release.sh
       - name: Dry-run single-binary release archive and schema-2 manifest
         run: |
           VERSION="$(./target/release/waa --version | awk '{print $2}')"

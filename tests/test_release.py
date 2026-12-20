@@ -1,0 +1,98 @@
+"""Offline isolated release tests. All refs live in a temporary repository."""
+from contextlib import chdir, redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import release
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_versions(self):
+        for invalid in ("1.2.3", "v01.2.3", "v0.4.0-rc1", "v0.4", "v1.2.3+4", "v1.2.3\n"):
+            with self.assertRaises(ValueError):
+                release.semver(invalid)
+        self.assertGreater(release.semver("v0.10.0"), release.semver("v0.9.9"))
+
+    def test_candidate(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            git = release.git
+            git("init", "-q", "-b", "main")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "test")
+            git("config", "commit.gpgsign", "false")
+
+            def save(version):
+                Path("Cargo.toml").write_text(f'[workspace.package]\nversion="{version}"\n')
+                Path("Cargo.lock").write_text(f'[[package]]\nname="waa"\nversion="{version}"\n')
+                Path("CHANGELOG.md").write_text(f'# Releases\n## v{version}\n- Test\n')
+                git("add", ".")
+                git("commit", "-qm", "fixture")
+                git("update-ref", "refs/remotes/origin/main", "HEAD")
+                return git("rev-parse", "HEAD")
+
+            def evaluate(tag, commit, draft=False):
+                with redirect_stdout(io.StringIO()) as log:
+                    release.candidate(tag, commit, draft)
+                return log.getvalue().strip()
+
+            first = save("0.4.0")
+            self.assertEqual(evaluate("v0.4.0", first), "changed=true")
+            with self.assertRaises(ValueError):
+                evaluate("v0.4.0", first, True)
+            git("tag", "-a", "v0.4.0", "-m", "test")
+            self.assertEqual(evaluate("v0.4.0", first, True), "changed=true")
+            second = save("0.4.1")
+            self.assertEqual(evaluate("v0.4.1", second), "changed=false")
+            with self.assertRaises(ValueError):
+                evaluate("v0.4.0", second)
+            Path("upstream.lock.json").write_text("{}")
+            third = save("0.4.2")
+            self.assertEqual(evaluate("v0.4.2", third), "changed=true")
+            for tag in ("v0.3.9", "v0.4.3"):
+                with self.assertRaises(ValueError):
+                    evaluate(tag, third)
+
+    def test_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "a.tar.gz"
+            root = "waa-v0.4.0"
+            desc = {"version": "0.4.0"}
+            data = json.dumps(desc).encode()
+            path.write_bytes(release.archive(root, b"fixture", data))
+            self.assertEqual(path.read_bytes(), release.archive(root, b"fixture", data))
+            release.check_archive(path, root, desc)
+            with self.assertRaises(ValueError):
+                release.check_archive(path, root, {})
+            with self.assertRaises(ValueError):
+                release.assemble(path.parent, "v0.4.0", "0" * 40)
+
+    def test_manifest_dry_run(self):
+        # Synthetic payloads exercise the real descriptor and manifest commands.
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            commit = release.git("rev-parse", "HEAD")
+            version = subprocess.check_output([release.WAA, "--version"], text=True).split()[1]
+            tag = "v" + version
+            desc = release.descriptor(version, commit)
+            for target in release.TARGETS:
+                (out / f"waa-{tag}-{target}.tar.gz").write_bytes(
+                    release.archive("waa-" + tag, target.encode(), desc))
+            release.assemble(out, tag, commit)
+            index = json.loads((out / "session-manifest.json").read_bytes())
+            self.assertEqual(index["source_commit"], commit)
+            self.assertEqual(index["sha256"], release.digest((out / release.CLIENT).read_bytes()))
+            lines = (out / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual(len(lines), 7)
+            for line in lines:
+                sha, name = line.split("  ")
+                self.assertEqual(sha, release.digest((out / name).read_bytes()))
+
+
+if __name__ == "__main__":
+    unittest.main()
