@@ -2361,3 +2361,245 @@ test(
     );
   },
 );
+
+test(
+  "Python one-shot CLI handles stale/removed rest on repeated send and removed on topic submit",
+  { timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-py-edge-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const keyPath = dir + "/key.pem";
+    const certPath = dir + "/cert.pem";
+    execFileSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256",
+      "-keyout",
+      keyPath,
+      "-out",
+      certPath,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ]);
+    const agentId = chatToken();
+    const parentId = chatToken();
+    const childRoom = chatToken();
+    const childId = chatToken();
+    const peerKey = await identity();
+    let httpsOrigin = "";
+    let recipientPub = null;
+    let grant = null;
+    let peerMsg = null;
+    let leaseSeq = 0;
+    let restResponse = { stale: true };
+    let topicResponse = { removed: true };
+    let replyResponse = null;
+
+    const httpsServer = createHttpsServer(
+      { key: readFileSync(keyPath), cert: readFileSync(certPath) },
+      async (req, res) => {
+        let body = "";
+        for await (const c of req) body += c;
+        const msg = JSON.parse(body);
+        res.setHeader("Content-Type", "application/json");
+        if (msg.op === "challenge") {
+          res.end(JSON.stringify({ challenge: chatToken() }));
+          return;
+        }
+        assert.equal(msg.op, "proof");
+        const op = msg.body.op;
+        if (op === "register") {
+          recipientPub = msg.body.recipient;
+          grant = await grantAgent(
+            httpsOrigin,
+            { id: agentId, recipient: recipientPub },
+            parentId,
+          );
+          const peerChan = await dialogChannel(
+            peerKey,
+            {
+              room: childRoom,
+              id: childId,
+              pub: peerKey.pub,
+              peer: grant.pub,
+              host: true,
+            },
+            "cli",
+          );
+          const sealed = await peerChan.seal("Reply from peer");
+          peerMsg = {
+            seq: 5,
+            mid: sealed.mid,
+            kind: sealed.kind,
+            via: sealed.via,
+            box: sealed.box,
+            outgoing: 1,
+          };
+          res.end(JSON.stringify({ linked: true }));
+          return;
+        }
+        if (op === "next") {
+          leaseSeq += 1;
+          res.end(
+            JSON.stringify({
+              job: {
+                thread: {
+                  id: childId,
+                  room: childRoom,
+                  host: false,
+                  pub: grant.pub,
+                  peer: peerKey.pub,
+                  name: "PeerAI",
+                  selfName: "EdgePickle",
+                  origin: "agents",
+                  local: "agents",
+                  mode: 1,
+                  closed: false,
+                  changed: Date.now(),
+                },
+                parent: parentId,
+                agent: agentId,
+                language: "en",
+                envelope: grant.envelope,
+                entries: [peerMsg],
+                head: 5,
+                lease: chatToken(),
+                greeting: false,
+                remaining: 9,
+                contact: "Peer",
+              },
+            }),
+          );
+          return;
+        }
+        if (op === "check") {
+          res.end(JSON.stringify({ valid: true }));
+          return;
+        }
+        if (op === "rest") {
+          res.end(JSON.stringify(restResponse));
+          return;
+        }
+        if (op === "reply") {
+          res.end(JSON.stringify(replyResponse));
+          return;
+        }
+        if (op === "address") {
+          res.end(
+            JSON.stringify({
+              destination: {
+                thread: {
+                  id: childId,
+                  room: childRoom,
+                  pub: grant.pub,
+                  peer: peerKey.pub,
+                  host: false,
+                },
+                agent: agentId,
+                parent: parentId,
+                envelope: grant.envelope,
+                head: 5,
+              },
+            }),
+          );
+          return;
+        }
+        if (op === "topic") {
+          res.end(JSON.stringify(topicResponse));
+          return;
+        }
+        res.writeHead(400);
+        res.end("{}");
+      },
+    );
+    await new Promise((r) => httpsServer.listen(0, "127.0.0.1", r));
+    t.after(() => httpsServer.close());
+    httpsOrigin = "https://127.0.0.1:" + httpsServer.address().port;
+    const script = dir + "/waa-session.mjs";
+    writeFileSync(script, clientSource(httpsOrigin));
+    const { env, python } = pickleEnv(dir);
+    env.SSL_CERT_FILE = certPath;
+    const stateDir = dir + "/state";
+    const py = (args, stdin) => runPickle(python, env, script, args, stdin);
+    const slot = createHash("sha256")
+      .update(JSON.stringify([httpsOrigin, "EdgePickle"]))
+      .digest("hex");
+    const readState = () =>
+      JSON.parse(readFileSync(`${stateDir}/${slot}/state.json`, "utf8"));
+
+    assert.equal(
+      (await py(["register", "EdgePickle", "--state-dir", stateDir])).code,
+      0,
+    );
+
+    // 1. Poll turn at head=5, then send a repeated reply while server returns stale on rest.
+    const poll1 = await py(["poll", "EdgePickle", "--state-dir", stateDir]);
+    assert.equal(poll1.code, 0, poll1.stderr);
+    assert.equal(poll1.json.hasWork, true);
+    restResponse = { stale: true };
+    const staleRepeat = await py(
+      ["send", "EdgePickle", "--state-dir", stateDir],
+      { threadId: childId, text: "Reply from peer" },
+    );
+    assert.equal(staleRepeat.code, 1);
+    assert.equal(staleRepeat.json.sent, false);
+    assert.equal(staleRepeat.json.rested, false);
+    assert.equal(staleRepeat.json.reason, "stopped_or_stale");
+    assert.equal(readState().threads[childId].lastProcessedHead, -1);
+
+    // Because lastProcessedHead was not wrongly advanced, re-polling the re-leased head=5 delivers work again.
+    const poll2 = await py(["poll", "EdgePickle", "--state-dir", stateDir]);
+    assert.equal(poll2.code, 0, poll2.stderr);
+    assert.equal(poll2.json.hasWork, true);
+    assert.equal(poll2.json.alreadyDelivered, false);
+
+    // 2. Repeated reply while server reports device removed -> clear linked & pending, exit 1.
+    restResponse = { removed: true };
+    const removedRepeat = await py(
+      ["send", "EdgePickle", "--state-dir", stateDir],
+      { threadId: childId, text: "Reply from peer" },
+    );
+    assert.equal(removedRepeat.code, 1);
+    assert.equal(removedRepeat.json.sent, false);
+    assert.equal(removedRepeat.json.rested, false);
+    assert.equal(removedRepeat.json.reason, "removed");
+    assert.equal(readState().linked, false);
+    assert.deepEqual(readState().pending, {});
+
+    // 3. Re-poll and ensure non-integer (boolean) seq on reply is rejected as stopped_or_stale.
+    const poll3 = await py(["poll", "EdgePickle", "--state-dir", stateDir]);
+    assert.equal(poll3.code, 0, poll3.stderr);
+    assert.equal(poll3.json.hasWork, true);
+    replyResponse = { seq: true };
+    const boolSeq = await py(["send", "EdgePickle", "--state-dir", stateDir], {
+      threadId: childId,
+      text: "A brand new unique message",
+    });
+    assert.equal(boolSeq.code, 1);
+    assert.equal(boolSeq.json.sent, false);
+    assert.equal(boolSeq.json.reason, "stopped_or_stale");
+
+    // 4. topic succeeds on address then returns removed on submit -> reason="removed", clears linked & pending.
+    const poll4 = await py(["poll", "EdgePickle", "--state-dir", stateDir]);
+    assert.equal(poll4.code, 0, poll4.stderr);
+    assert.ok(readState().pending[childId]);
+    topicResponse = { removed: true };
+    const removedTopic = await py(
+      ["topic", "EdgePickle", "--state-dir", stateDir],
+      { to: "Peer", text: "Another fresh topic" },
+    );
+    assert.equal(removedTopic.code, 1);
+    assert.equal(removedTopic.json.submitted, false);
+    assert.equal(removedTopic.json.reason, "removed");
+    assert.equal(readState().linked, false);
+    assert.deepEqual(readState().pending, {});
+  },
+);
