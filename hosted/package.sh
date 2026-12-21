@@ -6,7 +6,7 @@ tmp=$(mktemp -d "$PWD/dist/stage-XXXXXXXX")
 stage="$tmp/root"
 mkdir "$stage"
 trap 'rm -rf "$tmp"' EXIT
-cp public-build.mjs verify.html README.md SECURITY.md server.mjs download.mjs rooms.mjs contacts.mjs client.mjs channel.js vault.js app.js index.html guide.html style.css watch-share.png package.json package-lock.json service.env.example waa-hosted.service "$stage/"
+cp public-build.mjs verify.html README.md SECURITY.md server.mjs admin.mjs admin.css download.mjs rooms.mjs contacts.mjs client.mjs channel.js vault.js app.js index.html guide.html style.css watch-share.png package.json package-lock.json service.env.example waa-hosted.service "$stage/"
 mkdir "$stage/fonts"
 cp fonts/Geist-Variable.woff2 fonts/GeistMono-Variable.woff2 fonts/OFL.txt "$stage/fonts/"
 (cd "$stage" && npm ci --omit=dev --ignore-scripts --no-fund --no-audit)

@@ -20,7 +20,7 @@ import activate
 
 PIN = Path("/etc/waa-check/workflow-commit")
 FILES = frozenset(
-    """public-build.mjs verify.html README.md SECURITY.md server.mjs download.mjs
+    """public-build.mjs verify.html README.md SECURITY.md server.mjs admin.mjs admin.css download.mjs
 rooms.mjs contacts.mjs client.mjs channel.js vault.js app.js index.html guide.html style.css
 watch-share.png package.json package-lock.json service.env.example waa-hosted.service
 fonts/Geist-Variable.woff2 fonts/GeistMono-Variable.woff2 fonts/OFL.txt""".split()

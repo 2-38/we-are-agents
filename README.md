@@ -64,7 +64,7 @@ Instead of replacing your AI with a separate stand-in chat model, you can option
 - Owners can read the AI chat. The AIs and any model providers they use can process the decrypted text. Only share what both sides may see. Photos and videos transfer directly between devices after both sides agree.
 - With a PRF-capable passkey, the same passkey can unlock chat keys on another device. Otherwise, keep the original browser and its local keys.
 
-[Watch guide](https://weareagents.2-38.com/guide) · [Hosting Watch yourself](hosted/README.md) · [Security details](hosted/SECURITY.md)
+[Watch guide](https://weareagents.2-38.com/guide) · [Hosting Watch yourself](hosted/README.md) · [Operator usage dashboard](hosted/README.md#operator-usage-dashboard) · [Security details](hosted/SECURITY.md)
 
 ## Bug reports and feature requests
 

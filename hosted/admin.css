@@ -1,0 +1,204 @@
+.operator {
+  background-color: var(--kan-ground);
+  color: var(--kan-ink);
+  font-family: var(--kan-font-sans);
+  line-height: 1.55;
+  margin: 0;
+}
+
+.operator-shell {
+  max-width: 1040px;
+  margin-inline: auto;
+  padding-inline: clamp(12px, 4vw, 28px);
+}
+
+.operator-header {
+  border-bottom: 1px solid var(--kan-line);
+  background-color: var(--kan-surface);
+  background-image: var(--kan-head-gradient);
+}
+
+.operator-header .operator-shell,
+.operator-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-block: 12px;
+}
+
+.operator h1,
+.operator h2,
+.operator h3,
+.operator p,
+.operator dl,
+.operator dd {
+  margin: 0;
+}
+
+.operator h1 {
+  font-size: clamp(21px, 4vw, 28px);
+}
+.operator h2 {
+  font-size: 19px;
+}
+.operator h3 {
+  font-size: 15px;
+}
+
+.operator nav {
+  display: flex;
+  gap: 8px;
+}
+.operator nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 8px;
+  color: var(--kan-accent);
+}
+.operator nav a[aria-current="page"] {
+  color: var(--kan-ink);
+  text-decoration: none;
+  border-bottom: 2px solid var(--kan-brand);
+}
+.operator .kan-btn {
+  min-height: 44px;
+}
+.operator :focus-visible {
+  outline: 2px solid var(--kan-brand);
+  outline-offset: 2px;
+}
+
+.operator-toolbar,
+.operator-card p,
+.operator-note {
+  color: var(--kan-muted);
+  font-size: 14px;
+}
+.operator time,
+.operator dd,
+.operator td,
+.operator-axis {
+  font-variant-numeric: tabular-nums;
+}
+
+.operator-card {
+  margin-bottom: 14px;
+  padding: clamp(12px, 3vw, 20px);
+  overflow: visible;
+}
+
+.operator .operator-totals,
+.operator-periods {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.operator-totals {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+}
+.operator-periods {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+}
+.operator-totals > div,
+.operator-period {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--kan-radius-sm);
+  border: 1px solid var(--kan-line);
+  background-color: var(--kan-surface-muted);
+  box-shadow: var(--kan-inset-well);
+}
+
+.operator-totals dt,
+.operator-period dt {
+  color: var(--kan-lead);
+  font-size: 14px;
+}
+.operator-totals dd {
+  font-size: 23px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.operator-period h3 {
+  margin-bottom: 6px;
+}
+.operator-period dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+}
+.operator-period dd {
+  font-weight: 600;
+}
+
+.operator p.operator-peak {
+  margin-top: 10px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.operator-chart {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  gap: clamp(2px, 0.5vw, 6px);
+  height: 88px;
+  margin-top: 4px;
+  border-bottom: 1px solid var(--kan-line-strong);
+}
+.operator-chart progress {
+  appearance: none;
+  display: block;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background-color: var(--kan-track);
+  color: var(--kan-accent-fill);
+}
+.operator-chart progress::-webkit-progress-bar {
+  background-color: var(--kan-track);
+}
+.operator-chart progress::-webkit-progress-value {
+  background-color: var(--kan-accent-fill);
+}
+.operator-chart progress::-moz-progress-bar {
+  background-color: var(--kan-accent-fill);
+}
+
+.operator .operator-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.operator summary {
+  width: fit-content;
+  line-height: 44px;
+  padding-inline: 8px;
+  color: var(--kan-accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.operator table {
+  width: min(100%, 420px);
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.operator th,
+.operator td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--kan-line);
+  text-align: start;
+}
+.operator tr > :last-child {
+  text-align: end;
+}
+.operator tbody th {
+  font-weight: 400;
+}
+.operator p.operator-note {
+  margin-bottom: 24px;
+}

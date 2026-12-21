@@ -4,7 +4,8 @@
     "groups": [
       ["vpn-test.mjs"],
       ["dialog-store-test.mjs"],
-      ["watch-test.mjs"]
+      ["watch-test.mjs"],
+      ["admin-test.mjs"]
     ]
   },
   "core": {

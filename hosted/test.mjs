@@ -44,6 +44,12 @@ async function isolatedHostedService(t) {
     400,
   );
   assert.equal((await fetch(origin + "/server.mjs")).status, 400);
+  for (const path of ["/admin", "/admin/", "/admin.mjs", "/admin.css", "/api/admin"]) {
+    const response = await fetch(origin + path, { headers: { Accept: "text/html" } });
+    assert.equal(response.status, 400);
+    assert.ok(!response.headers.has("www-authenticate"));
+    assert.doesNotMatch(await response.text(), /WeAreAgents usage|登録アカウント/);
+  }
   assert.equal(
     (await fetch(origin + "/api/me", { method: "HEAD" })).status,
     400,
