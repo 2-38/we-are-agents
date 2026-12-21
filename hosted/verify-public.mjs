@@ -8,6 +8,7 @@ import {
   attachManifest,
   digest,
   repository,
+  shareCardPath,
 } from "./public-build.mjs";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -19,12 +20,16 @@ const commit = execFileSync("git", ["rev-parse", "HEAD"], {
   encoding: "utf8",
 }).trim();
 const sha256 = digest(readFileSync(archive));
-async function get(path) {
+async function get(path, type) {
   const res = await fetch(origin + path, {
     redirect: "error",
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) throw Error("HTTP " + res.status + " " + path);
+  if (type) {
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.get("content-type"), type, path);
+  }
   return Buffer.from(await res.arrayBuffer());
 }
 const data = JSON.parse(await get("/.well-known/waa-build.json"));
@@ -87,8 +92,15 @@ const { checkedCount } = await verifyLiveDeploymentProvenance({
   fetch: (url, options) =>
     fetch(url, { ...options, signal: AbortSignal.timeout(20000) }),
 });
+// The PNG is covered by the archive attestation without extending schema 1.
+const shareCard = execFileSync("tar", ["-xOzf", archive, "." + shareCardPath]);
+assert.equal(
+  digest(await get(shareCardPath, "image/png")),
+  digest(shareCard),
+  shareCardPath,
+);
 console.log(
   "Matched",
-  checkedCount,
+  checkedCount + 1,
   "public assets to the reviewed build and verified its GitHub attestation.",
 );

@@ -3,6 +3,7 @@ import {
   attachManifest,
   metadata,
   digest,
+  shareCardPath,
 } from "./public-build.mjs";
 import {
   openSync,
@@ -1116,6 +1117,11 @@ if (statusFile)
   });
 let manifestInfo = metadata();
 attachManifest(assets, manifestInfo);
+// Schema 1 retains the original paths for already released Rust clients.
+const shareCard = {
+  body: readFileSync("." + shareCardPath),
+  type: "image/png",
+};
 function refreshManifest() {
   const info = metadata();
   if (JSON.stringify(info) === JSON.stringify(manifestInfo)) return;
@@ -1153,7 +1159,7 @@ const server = http.createServer(
         res.writeHead(404);
         return res.end();
       }
-      const asset = assets.get(req.url);
+      const asset = req.url === shareCardPath ? shareCard : assets.get(req.url);
       if (
         !asset &&
         req.url.startsWith("/poppy/") &&
@@ -1172,7 +1178,7 @@ const server = http.createServer(
           );
         res.setHeader(
           "Content-Type",
-          asset.type.startsWith("font/")
+          asset === shareCard || asset.type.startsWith("font/")
             ? asset.type
             : asset.type + "; charset=utf-8",
         );

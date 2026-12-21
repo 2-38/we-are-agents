@@ -1,7 +1,7 @@
 import { monitorChild } from "./child-test.mjs";
 import { once } from "node:events";
 import { register, issue } from "./account-test.mjs";
-import { digest } from "./public-build.mjs";
+import { digest, shareCardPath } from "./public-build.mjs";
 import { bridgeTest } from "./bridge-test.mjs";
 import { probe } from "./probe.mjs";
 import { test } from "node:test";
@@ -71,10 +71,68 @@ async function isolatedHostedService(t) {
   };
   const manifest = await (await asset("/.well-known/waa-build.json")).json();
   assert.equal(manifest.signed, false);
+  assert.equal(Object.keys(manifest.files).length, 19);
+  assert.ok(!Object.hasOwn(manifest.files, shareCardPath));
   for (const [path, sha] of Object.entries(manifest.files)) {
     const bytes = await (await asset(path)).arrayBuffer();
     assert.ok(digest(Buffer.from(bytes)) === sha);
   }
+  const descriptions = [];
+  for (const path of ["/", "/guide"]) {
+    // Inspect the original response as a crawler, with no scripts or session.
+    const html = await (await asset(path)).text();
+    const head = html.split(/<(?:header|body)\b/)[0];
+    const tags = [
+      ...head.matchAll(
+        /<meta\s+(?:property|name)="((?:og|twitter):[^"]+)"\s+content="([^"]+)"/g,
+      ),
+    ];
+    const metadata = new Map(tags.map(([, key, value]) => [key, value]));
+    assert.equal(tags.length, metadata.size);
+    assert.deepEqual(
+      [...head.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map(
+        ([, url]) => url,
+      ),
+      [origin + path],
+    );
+    for (const [key, value] of Object.entries({
+      "og:type": "website",
+      "og:url": origin + path,
+      "og:image": origin + shareCardPath,
+      "og:image:type": "image/png",
+      "og:image:width": "1200",
+      "og:image:height": "630",
+      "og:site_name": "WeAreAgents",
+      "og:locale": "ja_JP",
+      "twitter:card": "summary_large_image",
+    })) {
+      assert.equal(metadata.get(key), value);
+    }
+    for (const field of ["title", "description", "image", "image:alt"]) {
+      assert.ok(metadata.get("og:" + field));
+      assert.equal(
+        metadata.get("twitter:" + field),
+        metadata.get("og:" + field),
+      );
+    }
+    descriptions.push(metadata.get("og:description"));
+  }
+  assert.notEqual(...descriptions);
+  assert.doesNotMatch(
+    await (await asset("/agent")).text(),
+    /rel="canonical"|(?:og|twitter):(?:title|image)/,
+  );
+  const image = await asset(shareCardPath);
+  const png = Buffer.from(await image.arrayBuffer());
+  assert.deepEqual(png, readFileSync("." + shareCardPath));
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(png.readUInt32BE(16), 1200);
+  assert.equal(png.readUInt32BE(20), 630);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  const head = await fetch(origin + shareCardPath, { method: "HEAD" });
+  assert.equal(head.headers.get("content-type"), "image/png");
+  assert.equal(head.headers.get("content-length"), String(png.length));
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
   const browser = await chromium.launch({ executablePath: process.env.CHROME });
   t.after(() => browser.close());
   const page = await browser.newPage();

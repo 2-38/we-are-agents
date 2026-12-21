@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { clientSource } from "./download.mjs";
 
 export const repository = "kandotrun/we-are-agents";
+export const shareCardPath = "/watch-share.png";
+const officialOrigin = "https://weareagents.2-38.com";
 export const paths = [
   ["/", "index.html", "text/html"],
   ["/vault.js", "vault.js", "text/javascript"],
@@ -25,10 +27,21 @@ export const paths = [
 ];
 export const digest = (bytes) =>
   createHash("sha256").update(bytes).digest("hex");
+function shareMetadataOrigin(html, origin) {
+  if (origin === officialOrigin) return html;
+  return html.replace(
+    /((?:href|content)=")https:\/\/weareagents\.2-38\.com(?=\/(?:guide|watch-share\.png)?")/g,
+    (_, attribute) => attribute + origin,
+  );
+}
 export function publicFiles(origin) {
   const assets = new Map();
   for (const [path, file, type] of paths)
     assets.set(path, { body: readFileSync(file), type });
+  if (origin !== officialOrigin) {
+    const index = assets.get("/");
+    index.body = shareMetadataOrigin(index.body.toString("utf8"), origin);
+  }
   const cli = clientSource(origin);
   assets.set("/waa-session.mjs", {
     type: "application/octet-stream",
@@ -36,7 +49,7 @@ export function publicFiles(origin) {
   });
   assets.set("/guide", {
     type: "text/html",
-    body: readFileSync("guide.html", "utf8")
+    body: shareMetadataOrigin(readFileSync("guide.html", "utf8"), origin)
       .replace("__DIGEST__", digest(cli))
       .replaceAll("__AGENT_URL__", origin + "/agent"),
   });
