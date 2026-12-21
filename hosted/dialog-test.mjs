@@ -661,6 +661,21 @@ test(
     const { p: a } = await owner("あおい");
     const { p: b } = await owner("みどり");
     const calls = [];
+    const localTransfer = () => {
+      window.showSaveFilePicker = async (opts) => {
+        const root = await navigator.storage.getDirectory();
+        window.saved = await root.getFileHandle(opts.suggestedName, {
+          create: true,
+        });
+        return window.saved;
+      };
+      window.RTCPeerConnection = class extends RTCPeerConnection {
+        constructor(config) {
+          super({ iceServers: [] });
+          if (config.iceServers.length) throw Error("test is local only");
+        }
+      };
+    };
     for (const p of [a, b]) {
       p.setDefaultTimeout(14500);
       p.on("request", (r) => {
@@ -677,21 +692,8 @@ test(
           });
         }
       });
-      await p.evaluate(() => {
-        window.showSaveFilePicker = async (opts) => {
-          const root = await navigator.storage.getDirectory();
-          window.saved = await root.getFileHandle(opts.suggestedName, {
-            create: true,
-          });
-          return window.saved;
-        };
-        window.RTCPeerConnection = class extends RTCPeerConnection {
-          constructor(config) {
-            super({ iceServers: [] });
-            if (config.iceServers.length) throw Error("test is local only");
-          }
-        };
-      });
+      await p.addInitScript(localTransfer);
+      await p.evaluate(localTransfer);
     }
     await a.click('nav a[href="#setup"]');
     await a.click("#useDisplay");
@@ -761,7 +763,6 @@ test(
     await b.waitForSelector("#directPanel details", { state: "detached" });
     for (const p of [a, b]) {
       await p.reload();
-      await p.click("#cloudIndex button.cloudRow");
       await p.waitForSelector("#chatLog .message p");
       assert.deepEqual(
         await p.locator("#chatLog .message p").allTextContents(),
@@ -903,6 +904,7 @@ test(
     const code = await b.textContent("#comparison");
     await a.bringToFront();
     await a.reload();
+    await a.click('nav a[href="#watch"]');
     await a.waitForSelector("#cloudIndex button.cloudRow");
     await a.click('nav a[href="#setup"]');
     await a.click("#openLive");
@@ -1168,7 +1170,6 @@ test(
       text,
     ]);
     await q.reload();
-    await q.click("#cloudIndex button.cloudRow");
     await q.waitForSelector("#chatLog .message p");
     await delay(200);
     assert.equal(marks, 1);
@@ -1458,7 +1459,7 @@ test(
     );
     rmSync(drain);
     await a.p.reload();
-    await a.p.waitForSelector("#watch");
+    await a.p.waitForSelector("#setup");
     assert.ok(await a.p.isHidden("#updateStatus"));
     await a.p.click('nav a[href="#devices"]');
     await otherMethods(a.p);

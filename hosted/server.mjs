@@ -1044,6 +1044,17 @@ async function api(action, b, req, res, ip, bytes) {
   return dispatch(action, b, s, ip, res);
 }
 const assets = publicFiles(origin);
+// These entry points serve the existing signed HTML without adding manifest routes.
+const watchPages = new Set([
+  "/watch",
+  "/watch/invite",
+  "/watch/devices",
+  "/watch/history",
+  "/watch/settings",
+  "/watch/live",
+]);
+const watchEntry = (path) =>
+  watchPages.has(path) || /^\/watch\/chat\/[0-9a-f]{32}$/.test(path);
 // Compare the actual Watch files, independent of restarts, CLI releases
 // and signing metadata. This is a UI hint, never a verification result.
 const watchFiles = new Set([
@@ -1159,7 +1170,9 @@ const server = http.createServer(
         res.writeHead(404);
         return res.end();
       }
-      const asset = req.url === shareCardPath ? shareCard : assets.get(req.url);
+      const assetPath = watchEntry(req.url) ? "/" : req.url;
+      const asset =
+        assetPath === shareCardPath ? shareCard : assets.get(assetPath);
       if (
         !asset &&
         req.url.startsWith("/poppy/") &&
@@ -1169,7 +1182,7 @@ const server = http.createServer(
         return res.end();
       }
       if ((req.method === "GET" || req.method === "HEAD") && asset) {
-        if (watchFiles.has(req.url))
+        if (watchFiles.has(assetPath))
           res.setHeader("Server-Timing", `watchui;desc="${watchUI}"`);
         if (req.url === "/waa-session.mjs")
           res.setHeader(

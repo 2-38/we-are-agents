@@ -120,6 +120,7 @@
     "groups": [
       ["watch-ui-test.mjs", [
         "Watch compact chat UI (70%+ log height, safe-area, sender role) and Settings AI vs legacy Bot separation in JA/EN at 375px & 1280px",
+        "Watch routes restore panels and authorized chats without exposing conversation IDs",
         "conversation titles use the heading weight, not the heaviest one",
         "drafts stay in their chat, and locking clears active and inactive drafts",
         "UTF-8 limits persist across polls without truncation, and IME Enter never submits",

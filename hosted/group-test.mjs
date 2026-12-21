@@ -1836,6 +1836,7 @@ test("Group exit explains re-entry limits before leaving and in history", async 
   await owner.click("#signStepUp");
   await owner.waitForSelector("#groupManageStatus:has-text('v2')");
   await owner.click("#groupManageClose");
+  await guest.reload();
   await guest.click("#chatMenuToggle");
   guest.removeAllListeners("dialog");
   const leave = guest.locator("#groupLeaveBtn");
@@ -1854,6 +1855,7 @@ test("Group exit explains re-entry limits before leaving and in history", async 
       r.ok(),
     { timeout: 5500 },
   );
+  const priorRoute = guest.url();
   await confirmTarget(guest, leave, true);
   await rotated;
   assert.equal(await composer.inputValue(), "Next topic");
@@ -1865,12 +1867,21 @@ test("Group exit explains re-entry limits before leaving and in history", async 
   await guest.waitForSelector("#chatStatus:has-text('再参加できません')");
   assert.equal(await guest.getByText("Next topic", { exact: true }).count(), 0);
   assert.ok(await guest.isHidden("#chatComposer textarea"));
+  const historyRoute = guest.url();
+  await guest.reload();
+  await guest.waitForSelector("#chatState:has-text('退出済み')");
+  assert.equal(guest.url(), historyRoute);
+  assert.ok(await guest.isHidden("#chatComposer textarea"));
   await owner.click("#chatMenuToggle");
   await owner.click("#groupManageBtn");
   const fresh = await issueInvite(owner);
   await guest.goto(fresh);
   await guest.waitForSelector("#notice:has-text('退出')");
   assert.ok(await guest.isHidden("#groupJoinDialog"));
+  await guest.goto(priorRoute);
+  await guest.waitForSelector("#watch");
+  assert.equal(new URL(guest.url()).pathname, "/watch");
+  assert.ok(await guest.isHidden("#chat"));
 });
 
 test("Group join edits survive reopening in the same tab only for the same group", async (t) => {
@@ -1913,9 +1924,12 @@ test("Group invite preview can retry after reconnect without resubmitting", asyn
   const { owner, account } = await ownerWithInvites(t);
   const guest = await account("Ren");
   const link = await issueInvite(owner);
+  const reopen = () => guest.evaluate((hash) => {
+    location.hash = hash;
+  }, new URL(link).hash);
   await guest.context().setOffline(true);
   try {
-    await guest.goto(link);
+    await reopen();
     await guest.waitForSelector("#notice:not(:empty)");
     assert.ok(await guest.isVisible("#notice button"));
   } finally {
@@ -1926,7 +1940,7 @@ test("Group invite preview can retry after reconnect without resubmitting", asyn
   assert.ok(await guest.isHidden("#notice"));
   await guest.click("#groupJoinSubmit");
   await guest.waitForSelector("#chatApproval:not([hidden])");
-  await guest.goto(link);
+  await reopen();
   await delay(500);
   assert.ok(await guest.isHidden("#notice"));
   assert.ok(await guest.isVisible("#chatApproval"));

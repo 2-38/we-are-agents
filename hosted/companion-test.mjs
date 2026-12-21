@@ -312,7 +312,7 @@ async function enrolled(p, task, name) {
   await p.goto(task.confirm);
   await p.waitForSelector("#enrollPreview");
   assert.ok((await p.innerText("#enrollMark")) === task.mark);
-  assert.ok(p.url() === origin + "/");
+  assert.equal(p.url(), origin + "/watch/devices");
   await checkWidth(p);
   await register(p, false, name);
   await p.waitForSelector("#personalConnected");

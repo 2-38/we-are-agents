@@ -1348,12 +1348,14 @@ function clearAccount() {
     $(id).replaceChildren();
   $("destination").length = 2;
   $("human").checked = $("mirror").checked = false;
-  if (previous) {
+  routeOwner = undefined;
+  saveChatRoutes([]);
+  if (previous || pendingRoute) {
     fragment = "";
     if (joining) location.replace("/");
     panel = "watch";
   }
-  navigate(panel);
+  navigate(panel, "replace");
   $("entry").hidden = true;
 }
 function accessFailed() {
@@ -1399,8 +1401,8 @@ async function refresh() {
   if (started !== generation) return;
   if (retry) {
     $("accessFailure").hidden = true;
-    panel = "watch";
     if (joining) {
+      panel = "watch";
       joining = false;
       fragment = "";
       configureInvite();
@@ -1411,8 +1413,20 @@ async function refresh() {
     }
   }
   const next = me.archiveScope;
-  if (login && login !== me.login) clearAccount();
+  if (login && login !== me.login) {
+    clearAccount();
+    return refresh();
+  }
   login = me.login;
+  // Use a session-specific storage namespace with no reusable credential.
+  const routeKey = login
+    ? await ticketHash(
+        encode(new TextEncoder().encode("watch route:" + login + ":" + next)),
+      )
+    : undefined;
+  if (started !== generation || login !== me.login) return;
+  routeOwner = routeKey;
+  saveChatRoutes(chatRoutes());
   updateAvailability(me);
   updatePhone(me.phone);
   personal.syncHint();
@@ -1581,7 +1595,8 @@ async function refresh() {
   $("destination").length = 2;
   $("destination").value = "";
   destinationHelp();
-  navigate(panel);
+  if (pendingRoute) applyRoute(pendingRoute);
+  else navigate(panel, "replace");
   if (login && me.login === login) {
     drawKeys(vaultState.keys);
     renderVaultBox();
@@ -3581,8 +3596,72 @@ $("reloadBots").onclick = run(showBots);
 const offerFormat = /^ask1\.[\w-]{43}\.[\w-]{43}$/;
 const cloudInvite = (value) =>
   chatFormat.test(value) || offerFormat.test(value);
+const panelPaths = new Map([
+  ["watch", "/watch"],
+  ["setup", "/watch/invite"],
+  ["devices", "/watch/devices"],
+  ["history", "/watch/history"],
+  ["account", "/watch/settings"],
+  ["session", "/watch/live"],
+]);
+const pathPanels = new Map([...panelPaths].map(([name, path]) => [path, name]));
+const chatPath = /^\/watch\/chat\/([0-9a-f]{32})$/;
+const routeStore = "waa-watch-routes";
+let routeOwner;
+let routeEntry = history.state?.waaEntry ?? 0;
+let pendingRoute;
+let returningToDialog = false;
+function writeRoute(path, mode, fromList = false) {
+  if (
+    path === location.pathname &&
+    !location.hash &&
+    !location.search &&
+    history.state?.waaEntry === routeEntry &&
+    !!history.state.waaFromList === fromList
+  )
+    return;
+  const state = { waaEntry: routeEntry };
+  if (fromList) state.waaFromList = true;
+  history[mode + "State"](state, "", path);
+}
+function chatRoutes() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(routeStore));
+    if (
+      routeOwner &&
+      saved?.owner === routeOwner &&
+      Array.isArray(saved.routes)
+    )
+      return saved.routes;
+  } catch {}
+  return [];
+}
+function saveChatRoutes(routes) {
+  try {
+    if (routes.length)
+      sessionStorage.setItem(
+        routeStore,
+        JSON.stringify({ owner: routeOwner, routes }),
+      );
+    else sessionStorage.removeItem(routeStore);
+  } catch {}
+}
+function forgetChatRoute(id, group, activeOnly = false) {
+  saveChatRoutes(
+    chatRoutes().filter(
+      (route) =>
+        route.id !== id ||
+        route.group !== !!group ||
+        (activeOnly && route.historyOnly),
+    ),
+  );
+}
+// An opener can seed a new tab with a copy of sessionStorage.
+if (window.opener) {
+  window.opener = null;
+  saveChatRoutes([]);
+}
 let fragment = location.hash.slice(1);
-history.replaceState(null, "", "/");
 const enrollFormat = /^enroll\.([\w-]{43})$/;
 let enrollment = enrollFormat.exec(fragment)?.[1];
 if (enrollment) fragment = "devices";
@@ -3599,21 +3678,26 @@ if (["first", "first-pickle"].includes(fragment)) {
   $("guideBack").href = "/guide#" + fragment;
   fragment = "devices";
 }
-const panels = [
-  "watch",
-  "devices",
-  "setup",
-  "account",
-  "history",
-  "session",
-  "chat",
-];
+const panels = [...panelPaths.keys(), "chat"];
 if (fragment === "chat") fragment = "watch";
 let joining = !!fragment && !panels.includes(fragment);
-let panel = joining ? "setup" : panels.includes(fragment) ? fragment : "watch",
+let panel = joining
+    ? "setup"
+    : panels.includes(fragment)
+      ? fragment
+      : (pathPanels.get(location.pathname) ?? "watch"),
   login,
   expiration,
   codeTimer;
+// Legacy fragments win over the pathname. Consume them before any async work.
+if (!location.hash && chatPath.test(location.pathname))
+  pendingRoute = location.pathname;
+writeRoute(
+  pendingRoute ?? panelPaths.get(panel) ?? "/watch",
+  "replace",
+  !!pendingRoute && !!history.state?.waaFromList,
+);
+history.scrollRestoration = "manual";
 const mirrors = new Map();
 const initialIntro = labelOf($("intro")),
   initialTitle = labelOf($("entryTitle")),
@@ -3641,7 +3725,8 @@ function showEntryPurpose() {
       : initialIntro,
   );
 }
-function navigate(target) {
+function navigate(target, mode = "push", fromList = false) {
+  pendingRoute = undefined;
   groupManager.cancelOpening();
   if (panel === "chat" && target !== "chat") cloud.rememberPosition();
   $("simpleInvite").hidden = true;
@@ -3652,6 +3737,16 @@ function navigate(target) {
       : target === "session" && !session
         ? "watch"
         : target;
+  const path = panel === "chat" ? cloud.routePath() : panelPaths.get(panel);
+  const changed = location.pathname !== path;
+  const push = mode === "push" && changed;
+  if (push) routeEntry++;
+  writeRoute(
+    path,
+    push ? "push" : "replace",
+    push ? fromList : !changed && !!history.state?.waaFromList,
+  );
+
   if (panel !== "history" && (transfer || $("historyFile").files.length))
     lockHistory();
   if (!login && !enrollment) showEntryPurpose();
@@ -3691,6 +3786,51 @@ function navigate(target) {
   }
   drawWatch();
 }
+function applyRoute(path) {
+  const ref = chatPath.exec(path)?.[1];
+  if (ref && login && cloud.restoreChat(ref)) return;
+  if (ref && !login) saveChatRoutes([]);
+  const previous = cloud.routeView();
+  const destination = pathPanels.get(path) ?? "watch";
+  const target =
+    previous?.goingBack && destination === "devices" ? "watch" : destination;
+  navigate(target, "replace");
+  scrollTo(0, 0);
+  cloud.returnFocus(previous, target);
+}
+addEventListener("popstate", (event) => {
+  // Legacy hash links are consumed by hashchange.
+  if (location.hash) return;
+  if (returningToDialog) {
+    returningToDialog = false;
+    return;
+  }
+  const destination = event.state?.waaEntry;
+  const dialog = ["stepUp", "boundaryDialog", "groupManageDialog"]
+    .map($)
+    .find((item) => item.open);
+  if (
+    dialog &&
+    Number.isSafeInteger(destination) &&
+    destination !== routeEntry
+  ) {
+    // Undo this traversal without replacing the existing forward entries.
+    returningToDialog = true;
+    cloud.cancelBack();
+    history.go(routeEntry - destination);
+    if (dialog === $("boundaryDialog")) boundaryEditor.requestClose();
+    else if (dialog.requestClose) dialog.requestClose();
+    else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true })))
+      dialog.close();
+    return;
+  }
+  routeEntry = destination ?? 0;
+  if (!$("accessFailure").hidden) {
+    pendingRoute = location.pathname;
+    return;
+  }
+  applyRoute(location.pathname);
+});
 document.addEventListener("click", (e) => {
   const a = e.target.closest('a[href^="#"]');
   if (!a || !panels.includes(a.hash.slice(1))) return;
@@ -4719,13 +4859,15 @@ configureInvite();
 // Same-document links do not reload the entry module. Strip before any async work.
 addEventListener("hashchange", () => {
   const candidate = location.hash.slice(1);
-  history.replaceState(null, "", "/");
+  // A hash link already added its entry. Replace that entry in place.
+  routeEntry++;
+  writeRoute(location.pathname, "replace");
   if (!$("accessFailure").hidden) return;
   if (enrollment) return;
   const ref = enrollFormat.exec(candidate)?.[1];
   if (ref && !joining && !session) {
     enrollment = ref;
-    navigate("devices");
+    navigate("devices", "replace");
     scrollTo(0, 0);
     return;
   }
@@ -4746,7 +4888,7 @@ addEventListener("hashchange", () => {
     }
     return;
   }
-  if (panels.includes(candidate)) return navigate(candidate);
+  if (panels.includes(candidate)) return navigate(candidate, "replace");
   if (!validInvite(candidate) || session || $("cancelInvite").disabled) {
     ui(
       $("notice"),
@@ -4761,6 +4903,7 @@ addEventListener("hashchange", () => {
   pendingGroupInvite = null;
   fragment = candidate;
   panel = "setup";
+  writeRoute(panelPaths.get(panel), "replace");
   if (!login) showEntryPurpose();
   $("start").disabled = true;
   configureInvite();
@@ -4770,7 +4913,7 @@ let session;
 const personal = createPersonal();
 run(refresh)();
 addEventListener("pageshow", (e) => {
-  if (e.persisted) location.replace("/");
+  if (e.persisted) location.reload();
 });
 setInterval(async () => {
   const current = login;
@@ -6254,6 +6397,7 @@ function createChatView() {
     else if (!prior && canPaint()) void refreshIndex();
   }
   function move() {
+    pendingFocus = undefined;
     if (panel !== "chat") leaveView();
     lastList = -Infinity;
     syncChanges();
@@ -6497,7 +6641,9 @@ function createChatView() {
     return tr("グループ", "Group");
   }
   function addGroupRow(container, g) {
-    const row = button(container, "", () => showGroup(g.id));
+    const row = button(container, "", () =>
+      showGroup(g.id, false, { historyOnly: g.memberStatus === "removed" }),
+    );
     row.className = "cloudRow groupRow";
     row.dataset.groupId = g.id;
     const name = element(row, "span");
@@ -6653,6 +6799,10 @@ function createChatView() {
           "#cloudIndex button.cloudRow, #cloudHistory button.cloudRow",
         )?.dataset;
         drawIndex(index);
+        if (pendingFocus) {
+          returnFocus(pendingFocus, panel);
+          pendingFocus = undefined;
+        }
         // Sorting by recent activity replaces the buttons. Keep keyboard
         // focus with the same conversation, even for duplicate titles.
         if (focused?.threadId || focused?.groupId) {
@@ -6876,10 +7026,9 @@ function createChatView() {
       await showThread(result.id, result);
     } else showInvite({ ...result, pub }, secret);
   }
-  // History contains only a boolean. Keep one Forward destination and
-  // bounded reading positions in this tab, never copies of the transcript.
+  // Reading positions and drafts stay in this document.
   const positions = new Map();
-  let forward;
+  let pendingFocus;
   function messageNodes(v) {
     return (v.nodes ??= $("chatLog").querySelectorAll(
       ":scope > .message, :scope > .unverified",
@@ -6965,81 +7114,85 @@ function createChatView() {
       (el) => el.dataset[key] === id && !el.hidden,
     );
     row?.focus({ preventScroll });
+    return !!row;
   }
   function backToList() {
-    if (!inView(view) || !view.source || !history.state?.waaChat) return false;
-    if (!view.goingBack) {
-      view.goingBack = true;
-      history.back();
+    const v = view;
+    if (!inView(v) || !v.source) return false;
+    if (history.state?.waaFromList) {
+      if (!v.goingBack) {
+        v.goingBack = true;
+        history.back();
+      }
+    } else {
+      navigate(v.source.panel);
+      returnFocus(v, v.source.panel);
     }
     return true;
   }
-  function enterChat(v) {
-    forward = null;
+  function enterChat(v, route) {
     v.restore = positions.get(draftKey(v.id, v.isGroup));
     attachDraft(v);
-    // Never put chat IDs, invitation fragments or draft contents in history.
-    if (panel === "watch" || panel === "history" || panel === "devices") {
-      v.source = { panel, top: scrollY };
-      if (!history.state?.waaChat)
-        history.pushState({ waaChat: true }, "", "/");
+    if (!route) {
+      const source = {
+        panel: panel === "history" ? "history" : "watch",
+        top: panel === "watch" || panel === "history" ? scrollY : 0,
+      };
+      const ref = crypto.randomUUID().replaceAll("-", "");
+      route = {
+        ref,
+        source,
+        id: v.id,
+        group: !!v.isGroup,
+        historyOnly: !!v.historyOnly,
+      };
+      saveChatRoutes([...chatRoutes().slice(-63), route]);
+      v.source = source;
+      v.path = "/watch/chat/" + ref;
+    } else {
+      v.source = route.source;
+      v.path = "/watch/chat/" + route.ref;
+      v.restored = true;
     }
+    const fromHistory = v.source.panel === "history";
     const back = $("chatBack");
-    const fromHistory = panel === "history";
     back.href = fromHistory ? "#history" : "#watch";
     ui(back, fromHistory ? tr("‹ 履歴", "‹ History") : tr("‹ 一覧", "‹ Chats"));
-    navigate("chat");
+    navigate(
+      "chat",
+      v.restored ? "replace" : "push",
+      ["watch", "history", "devices"].includes(panel),
+    );
   }
-  addEventListener("popstate", (event) => {
-    if (location.hash) return;
-    if (event.state?.waaChat) {
-      const dest = forward;
-      forward = null;
-      if (
-        dest &&
-        canPaint() &&
-        !view &&
-        panel === dest.panel &&
-        !document.querySelector("dialog[open]")
-      )
-        run(() => (dest.group ? showGroup(dest.id) : showThread(dest.id)))();
-      return;
-    }
-    if (!inView(view) || !view.source) return;
-    // Consume only the top dialog. Respect its existing cancel guard.
-    const dialog = $("stepUp").open
-      ? $("stepUp")
-      : $("boundaryDialog").open
-        ? $("boundaryDialog")
-        : $("groupManageDialog");
-    if (dialog.open) {
-      history.pushState({ waaChat: true }, "", "/");
-      view.goingBack = false;
-      if (dialog === $("boundaryDialog")) boundaryEditor.requestClose();
-      else if (dialog.requestClose) dialog.requestClose();
-      else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true })))
-        dialog.close();
-      return;
-    }
-    const { source, id, isGroup, goingBack } = view;
-    const target =
-      goingBack && source.panel === "devices" ? "watch" : source.panel;
-    if (
-      canPaint() &&
-      !view.discarded &&
-      !view.t?.closed &&
-      view.t?.memberStatus !== "removed"
-    )
-      forward = { panel: target, id, group: isGroup };
-    navigate(target);
-    scrollTo(0, target === source.panel ? source.top : 0);
-    if (target !== "devices") focusRow(id, isGroup);
-  });
-  async function showThread(id, expected) {
+  function returnFocus(v, target) {
+    if (!v?.id || !v.source || target !== v.source.panel) return;
+    scrollTo(0, v.source.top);
+    if (!focusRow(v.id, v.isGroup) && !priorIndex) pendingFocus = v;
+  }
+  function restoreChat(ref) {
+    const route = chatRoutes().find((item) => item.ref === ref);
+    if (!route) return false;
+    if (view?.path === "/watch/chat/" + ref) return true;
+    run(() =>
+      route.group
+        ? showGroup(route.id, !groupTags.has(route.id), { route })
+        : showThread(route.id, undefined, route),
+    )();
+    return true;
+  }
+  function rejectChatRoute(
+    v,
+    { target = v.source?.panel ?? "watch", activeOnly = false } = {},
+  ) {
+    forgetChatRoute(v.id, v.isGroup, activeOnly);
+    navigate(target, "replace");
+  }
+  async function showThread(id, expected, route) {
+    rememberPosition();
     leaveView();
     hasChats = true;
     const v = (view = { login, id, expected, rows: [] });
-    enterChat(v);
+    enterChat(v, route);
     scrollTo(0, 0);
     status(tr("会話を開いています…", "Opening chat…"));
     await refreshThread(v);
@@ -7137,7 +7290,7 @@ function createChatView() {
       if (op !== "allow" && v.login === login) discardChat(v.id, v.isGroup);
       if (!inView(v)) return;
       if (op === "forget" || op === "decline") {
-        navigate("watch");
+        rejectChatRoute(v, { target: "watch" });
         return;
       }
       v.serial = (v.serial || 0) + 1;
@@ -7203,7 +7356,6 @@ function createChatView() {
   function discardChat(id, group) {
     const key = draftKey(id, group);
     positions.delete(key);
-    if (forward && draftKey(forward.id, forward.group) === key) forward = null;
     if (view?.id === id && !!view.isGroup === !!group) {
       view.restore = null;
       view.anchor = undefined;
@@ -7212,7 +7364,6 @@ function createChatView() {
     discardDraft(drafts.get(key));
   }
   function discardDrafts() {
-    forward = null;
     positions.clear();
     if (view) {
       view.restore = null;
@@ -8157,6 +8308,7 @@ function createChatView() {
       const offline = ["TypeError", "TimeoutError", "RateLimitError"].includes(
         e.name,
       );
+      if (!offline && v.restored) return rejectChatRoute(v);
       status(
         offline
           ? offlineNotice(v)
@@ -8174,11 +8326,23 @@ function createChatView() {
       finishRead(v, serial);
     }
   }
-  async function showGroup(id, newMembership = false) {
+  async function showGroup(
+    id,
+    newMembership = false,
+    { route, historyOnly = !!route?.historyOnly } = {},
+  ) {
+    rememberPosition();
     leaveView();
     hasChats = true;
-    const v = (view = { login, id, isGroup: true, newMembership, rows: [] });
-    enterChat(v);
+    const v = (view = {
+      login,
+      id,
+      isGroup: true,
+      newMembership,
+      historyOnly,
+      rows: [],
+    });
+    enterChat(v, route);
     scrollTo(0, 0);
     status(tr("グループ会話を開いています…", "Opening group chat…"));
     await refreshGroup(v);
@@ -8216,11 +8380,15 @@ function createChatView() {
         id: v.id,
         ...(op === "decline" ? { memberId: v.t?.memberId } : {}),
       });
-      if (v.login === login) discardChat(v.id, v.isGroup);
+      if (v.login === login) {
+        discardChat(v.id, v.isGroup);
+        if (op === "leave") forgetChatRoute(v.id, true, true);
+      }
       if (!inView(v)) return;
       personal.invalidate();
+      if (op === "leave") v.left = true;
       if (op === "forget" || op === "decline") {
-        navigate("watch");
+        rejectChatRoute(v, { target: "watch" });
         void refreshIndex();
         return;
       }
@@ -8449,6 +8617,10 @@ function createChatView() {
         clearTimeout(v.rotationTimer);
         v.rotationTimer = undefined;
       }
+      if (g.memberStatus === "removed" && !v.historyOnly) {
+        if (v.restored && !v.left) return rejectChatRoute(v, { activeOnly: true });
+        forgetChatRoute(v.id, true, true);
+      }
       v.t = g;
       if (g.memberStatus === "pending") {
         if (g.inviteId && g.hostPub && g.memberPub) {
@@ -8580,6 +8752,7 @@ function createChatView() {
       const offline = ["TypeError", "TimeoutError", "RateLimitError"].includes(
         e.name,
       );
+      if (!offline && v.restored) return rejectChatRoute(v);
       status(
         offline
           ? offlineNotice(v)
@@ -8940,6 +9113,13 @@ function createChatView() {
     discardDrafts,
     rememberPosition,
     backToList,
+    cancelBack: () => {
+      if (view) view.goingBack = false;
+    },
+    restoreChat,
+    routePath: () => view?.path ?? "/watch/invite",
+    routeView: () => view,
+    returnFocus,
     hasView: () => !!view,
     open: showThread,
     openGroup: showGroup,

@@ -906,12 +906,10 @@ test(
     await b.click("#chatComposer button");
     await b.getByText("返信です", { exact: true }).waitFor();
     await a.bringToFront();
+    const chat = new URL(a.url()).pathname;
     await a.reload();
-    await a
-      .locator("#cloudIndex button.cloudRow")
-      .filter({ has: a.getByText("申請者", { exact: true }) })
-      .click();
     await a.getByText("返信です", { exact: true }).waitFor();
+    assert.equal(new URL(a.url()).pathname, chat);
     await a.reload();
     assert.equal(
       (await ok(second, "dialog", { op: "list", login: other })).threads[0]

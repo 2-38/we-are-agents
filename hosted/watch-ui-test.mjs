@@ -713,6 +713,139 @@ async function chatPair(t) {
 }
 
 chatTest(
+  "Watch routes restore panels and authorized chats without exposing conversation IDs",
+  async ({ page, back, open, input }) => {
+    await back();
+    const panels = [
+      ["watch", "/watch"],
+      ["setup", "/watch/invite"],
+      ["devices", "/watch/devices"],
+      ["history", "/watch/history"],
+      ["account", "/watch/settings"],
+    ];
+    const path = () => new URL(page.url()).pathname;
+    const html = Buffer.from(await (await fetch(origin)).arrayBuffer());
+    for (const [panel, href] of panels) {
+      await page.click(`nav a[href="#${panel}"]`);
+      await page.waitForURL(origin + href);
+      await page.locator("#" + panel).waitFor();
+      const response = await fetch(origin + href);
+      assert.equal(response.status, 200);
+      assert.ok(Buffer.from(await response.arrayBuffer()).equals(html));
+      const head = await fetch(origin + href, { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(+head.headers.get("content-length"), html.length);
+    }
+    const length = () => page.evaluate(() => history.length);
+    const entries = await length();
+    await page.click('nav a[href="#account"]');
+    await page.reload();
+    await page.locator("#account").waitFor();
+    await page.goBack();
+    await page.locator("#history").waitFor();
+    assert.equal(path(), "/watch/history");
+    await page.goForward();
+    await page.locator("#account").waitFor();
+    assert.equal(path(), "/watch/settings");
+    assert.equal(await length(), entries);
+    for (const [panel, href] of panels) {
+      await page.goto(origin + href);
+      await page.locator("#" + panel).waitFor();
+      for (const lang of ["ja", "en"]) {
+        await setLanguage(page, lang);
+        for (const colorScheme of ["light", "dark"]) {
+          await page.emulateMedia({ colorScheme });
+          for (const width of [375, 1280]) {
+            await page.setViewportSize({ width, height: 800 });
+            await assertNoOverflow(page, panel);
+          }
+        }
+      }
+    }
+    await page.click('nav a[href="#watch"]');
+    const thread = page.locator("#cloudIndex button.cloudRow:not(.groupRow)").first();
+    await thread.waitFor();
+    const id = await thread.getAttribute("data-thread-id");
+    await open(false);
+    const chat = path();
+    assert.match(chat, /^\/watch\/chat\/[0-9a-f]{32}$/);
+    assert.ok(!chat.includes(id));
+    await input.fill("Reload clears this synthetic draft");
+    await page.reload();
+    await input.waitFor();
+    assert.equal(path(), chat);
+    assert.equal(await input.inputValue(), "");
+    await back();
+    await page.waitForSelector("#cloudIndex .cloudRow:focus");
+    await page.click('nav a[href="#history"]');
+    await page.click("#cloudHistory .groupRow");
+    await input.waitFor();
+    const group = path();
+    assert.notEqual(group, chat);
+    await page.reload();
+    await input.waitFor();
+    assert.equal(path(), group);
+    await page.goBack();
+    await page.locator("#history").waitFor();
+    await page.goForward();
+    await input.waitFor();
+    assert.equal(path(), group);
+    const fresh = await page.context().newPage();
+    await fresh.goto(origin + group);
+    await fresh.locator("#watch").waitFor();
+    assert.equal(new URL(fresh.url()).pathname, "/watch");
+    assert.ok(await fresh.isHidden("#chat"));
+    await fresh.close();
+    const opened = page.waitForEvent("popup");
+    await page.evaluate((route) => { window.open(route); }, group);
+    const copied = await opened;
+    await copied.locator("#watch").waitFor();
+    assert.equal(new URL(copied.url()).pathname, "/watch");
+    await copied.close();
+    await page.bringToFront();
+
+    await page.click('nav a[href="#account"]');
+    await page.goto(origin + group);
+    await input.waitFor();
+    await page.click(".chatBackCompact");
+    await page.locator("#history").waitFor();
+    assert.equal(path(), "/watch/history");
+    await page.click("#cloudHistory .groupRow");
+    await input.waitFor();
+    await page.evaluate(() => {
+      const link = document.querySelector(".chatBackCompact");
+      link.click();
+      link.click();
+    });
+    await page.locator("#history").waitFor();
+    assert.equal(path(), "/watch/history");
+
+    await page.goto(origin + group);
+    await input.waitFor();
+    await page.context().clearCookies();
+    await page.reload();
+    await page.locator("#entry").waitFor();
+    assert.equal(path(), "/watch");
+    await page.route("**/api/me", (route) => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goto(origin + "/watch/settings");
+    await page.locator("#accessFailure").waitFor();
+    await page.click("#retryLogin");
+    await page.locator("#entry").waitFor();
+    assert.equal(path(), "/watch/settings");
+    await page.fill("#display", "Another synthetic account");
+    await page.click("#register");
+    await page.locator("#account").waitFor();
+    assert.equal(path(), "/watch/settings");
+    await page.goto(origin + chat);
+    await page.locator("#watch").waitFor();
+    assert.equal(path(), "/watch");
+    assert.ok(await page.isHidden("#chat"));
+    assert.notEqual((await fetch(origin + "/watch/chat/anything")).status, 200);
+    assert.notEqual((await fetch(origin + "/watch/unknown")).status, 200);
+  },
+);
+
+chatTest(
   "conversation titles use the heading weight, not the heaviest one",
   async ({ page, back }) => {
     await back();
@@ -760,7 +893,7 @@ chatTest(
     assert.equal(await input.inputValue(), "");
     await input.fill("reload");
     await page.reload();
-    await open(true);
+    await input.waitFor();
     assert.equal(await input.inputValue(), "");
   },
 );
@@ -907,9 +1040,9 @@ chatTest(
     await page.goForward();
     await input.waitFor({ timeout: 2500 });
     assert.equal(await input.inputValue(), "saved");
-    assert.deepEqual(await page.evaluate(() => history.state), {
-      waaChat: true,
-    });
+    assert.deepEqual(await page.evaluate(() => Object.keys(history.state)), [
+      "waaEntry", "waaFromList",
+    ]);
     await back();
     await page.click('nav a[href="#history"]');
     await page.click("#cloudHistory button.cloudRow:not(.groupRow)");

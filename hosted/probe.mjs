@@ -15,8 +15,9 @@ export async function probe(browser, origin) {
         automaticPresenceSimulation: true,
       },
     });
-    await page.goto(origin);
-    if (page.url() !== origin + "/") throw Error();
+    const watch = origin + "/watch";
+    const response = await page.goto(watch);
+    if (!response?.ok() || page.url() !== watch) throw Error();
     if ((await page.locator("#delete").count()) !== 1) throw Error();
     await page.evaluate(async () => {
       const post = async (action, data = {}) => {
