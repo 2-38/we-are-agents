@@ -3944,7 +3944,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "waa-adapters"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "hex",
  "reqwest 0.12.28",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "waa-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -4001,7 +4001,7 @@ dependencies = [
 
 [[package]]
 name = "waa-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -4019,7 +4019,7 @@ dependencies = [
 
 [[package]]
 name = "waa-identity"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 3.0.0",
@@ -4039,7 +4039,7 @@ dependencies = [
 
 [[package]]
 name = "waa-mailbox"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "hex",
  "libc",
@@ -4055,7 +4055,7 @@ dependencies = [
 
 [[package]]
 name = "waa-network"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
@@ -4073,7 +4073,7 @@ dependencies = [
 
 [[package]]
 name = "waa-passgrant"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -4090,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "waa-policy"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -4115,7 +4115,7 @@ dependencies = [
 
 [[package]]
 name = "waa-smoke"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -4131,7 +4131,7 @@ dependencies = [
 
 [[package]]
 name = "waa-storage"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 3.0.0",
@@ -4149,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "waa-update"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "hex",
@@ -4166,7 +4166,7 @@ dependencies = [
 
 [[package]]
 name = "waa-viewer"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 3.0.0",

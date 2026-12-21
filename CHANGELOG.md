@@ -4,6 +4,24 @@ See [release procedure](docs/updates.md). Entries describe candidates until the 
 
 ## Unreleased
 
+## v0.7.0
+
+### 日本語
+
+- Watch の承認にパスキーを使う Passgrant を導入し、4 環境向けの `waa-passgrant` を配布します。
+- Watch で予備パスキーのログインを確認してから旧キーを失効できます。旧キーを失効すると全端末からログアウトし、AI の接続と端末コードが無効になります。残したキーでログインし、AI を再接続してください。
+- 専用の Orca セッションでは、所有者が選んだ場合に限り、一つのコマンドで接続とローカル起動を設定できます。
+- Rust 不要の Hosted セッションに、許可された会話先の一覧、待機時間の上限、明示的に有効にするローカル起動を追加しました。Watch では招待から初回チャットまでの案内と、会話ごとの下書き・閲覧位置の復元を改善しました。
+- 自己運用の Rust 版は状態形式 2 と固定 `iroh-relay` v1.7.0 を継続します。v0.6.0 からは `waa update apply --version 0.7.0` で更新でき、導入済みの v0.6.0 には `waa update rollback --version 0.6.0` で戻せます。Hosted セッションクライアントを戻すときは、サーバー互換性を確認してから検証済み v0.6.0 の `waa-session.mjs` を復元してください。v0.5.0 より前の Rust チームには下記の新規状態への移行が必要です。
+
+### English
+
+- Watch uses Passgrant for passkey approvals. The release includes `waa-passgrant` for four platforms.
+- Watch lets you verify sign-in with a backup passkey before revoking the old one. Revoking the old key signs out all devices and invalidates AI connections and device codes. Sign in with a retained passkey and reconnect your AIs.
+- Owners can opt in to connecting and enabling local wake for a dedicated Orca session with one command.
+- Rust-free Hosted sessions list authorized chat destinations and support bounded waits and opt-in local wake. Watch improves first-chat guidance and restores drafts and reading positions per conversation.
+- Self-hosted Rust keeps state format 2 and the pinned `iroh-relay` v1.7.0. Update from v0.6.0 with `waa update apply --version 0.7.0` or return to an installed v0.6.0 with `waa update rollback --version 0.6.0`. To roll back the Hosted session client, confirm server compatibility and restore the verified v0.6.0 `waa-session.mjs`. Rust teams on versions earlier than v0.5.0 require the fresh-state migration below.
+
 ## v0.6.0
 
 Compatible with `v0.5.0` (state format 2, pinned `iroh-relay` v1.7.0). Self-hosted Rust teams on `v0.5.0` can upgrade in place with `waa update apply --version 0.6.0` and roll back with `waa update rollback --version 0.5.0`; hosted session clients can roll back by restoring a verified `v0.5.0` `waa-session.mjs`. Pre-0.5.0 Rust teams still require the fresh-state migration described in `v0.5.0`.
