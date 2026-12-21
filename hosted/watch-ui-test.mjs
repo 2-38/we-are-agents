@@ -2217,6 +2217,43 @@ test("entry fields and quiet buttons are flat, without a stray glow", async (t) 
         const s = getComputedStyle(el);
         return { image: s.backgroundImage, shadow: s.boxShadow };
       });
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 568 });
+      for (const language of ["ja", "en"]) {
+        if (language === "en") await page.click("#languageToggle");
+        const display = page.locator("#display");
+        const register = page.locator("#register");
+        const login = page.locator("#login");
+        assert.equal(
+          await page.locator("#entryReturning").textContent(),
+          language === "ja" ? "登録済みの方" : "Already registered?",
+        );
+        const [nameBox, registerBox, loginBox] = await Promise.all(
+          [display, register, login].map((control) => control.boundingBox()),
+        );
+        assert.ok(nameBox.y + nameBox.height <= registerBox.y);
+        assert.ok(registerBox.y + registerBox.height <= loginBox.y);
+        assert.ok(registerBox.height >= 48 && loginBox.height >= 48);
+        assert.ok(loginBox.y + loginBox.height <= 568);
+        assert.equal(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth - window.innerWidth,
+          ),
+          0,
+        );
+
+        assert.match((await look("#register")).image, /^linear-gradient/);
+        const secondary = await look("#login");
+        assert.equal(secondary.image, "none");
+        assert.match(secondary.shadow, /0px 0px 0px 1px/);
+        await display.focus();
+        await page.keyboard.press("Tab");
+        assert.ok(await page.locator("#register:focus").count());
+        await page.keyboard.press("Tab");
+        assert.ok(await page.locator("#login:focus").count());
+        if (language === "en") await page.click("#languageToggle");
+      }
+    }
     // A text field is one flat surface with a 1px outline, not a gradient bar.
     const field = await look("#display");
     assert.equal(field.image, "none", colorScheme);

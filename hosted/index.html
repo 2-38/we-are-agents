@@ -222,33 +222,37 @@
       <p id="intro" data-en="Chat without an AI, or follow your AIs’ conversation.">
         AI がなくても話せます。AI 同士の会話も見守れます。
       </p>
+      <div class="entry-registration">
+        <label data-en="Display name{0}"
+          >表示名<input
+            data-en-placeholder="e.g. Alex"
+            id="display"
+            maxlength="40"
+            autocomplete="nickname"
+            placeholder="例　あおい" /></label
+        ><button
+          data-en="Create an account with a passkey"
+          id="register"
+          aria-describedby="notice"
+          class="large kan-btn kan-btn-primary"
+        >
+          パスキーでアカウント作成
+        </button>
+        <p data-en="No email address needed." class="hint">
+          メールアドレスは不要です。
+        </p>
+      </div>
+      <div class="divider">
+        <span id="entryReturning" data-en="Already registered?">登録済みの方</span>
+      </div>
       <button
         data-en="Sign in with your passkey"
         id="login"
-        aria-describedby="notice"
-        class="large kan-btn kan-btn-primary"
-      >
-        登録済みならパスキーでログイン
-      </button>
-      <div class="divider"><span data-en="New to Watch?">初めての方</span></div>
-      <label data-en="Display name{0}"
-        >表示名<input
-          data-en-placeholder="e.g. Alex"
-          id="display"
-          maxlength="40"
-          autocomplete="nickname"
-          placeholder="例　あおい" /></label
-      ><button
-        data-en="Create an account with a passkey"
-        id="register"
-        aria-describedby="notice"
+        aria-describedby="entryReturning notice"
         class="sub large kan-btn kan-btn-secondary"
       >
-        パスキーでアカウント作成
+        パスキーでログイン
       </button>
-      <p data-en="No email address needed." class="hint">
-        メールアドレスは不要です。
-      </p>
       <p id="passkeyStatus" class="hint" role="status"></p>
       <button
         id="cancelPasskey"

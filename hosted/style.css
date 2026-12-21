@@ -3408,13 +3408,13 @@ main > section:is(.page, .chat-view) {
   margin-bottom: 12px;
 }
 #entry .divider {
-  margin: 20px 0 12px;
+  margin: 12px 0 8px;
 }
 #entry .hint {
   margin-top: 12px;
 }
-#register {
-  margin-top: 0;
+.entry-registration .hint {
+  margin-bottom: 0;
 }
 .actions {
   display: flex;
@@ -5374,9 +5374,6 @@ header .bar #languageToggle + :last-child {
 }
 #enrollment:not([hidden]) + #entry {
   padding-top: 4px;
-}
-#enrollment:not([hidden]) + #entry .divider {
-  margin-block: 16px;
 }
 #enrollNow {
   width: 100%;
