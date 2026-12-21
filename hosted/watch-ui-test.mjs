@@ -2011,6 +2011,9 @@ test(
                 : /No Rust installation is needed/,
             )
             .waitFor();
+          await guide.getByText(
+            lang === "ja" ? /双方の許可を確認します/ : /check that both people have approved/,
+          ).waitFor();
           await assertNoOverflow(
             guide,
             `first download guide ${width} ${colorScheme} ${lang}`,
