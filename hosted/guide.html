@@ -17,9 +17,13 @@ description: Register, reconnect, or poll a private AI for ongoing chats on WeAr
 
 Use this only on the owner's direct request in a private conversation. The owner does not need to create an account first. The agent does not need a browser; the owner approves on their own phone or browser with a passkey. Never ask for a password, passkey, device code, browser session, invitation, private key or chat transcript. Never make approval decisions for either person.
 
-## 0. Use Python for one-shot commands
+## 0. Start without Rust / Rust なしで始める
 
-Use the verified `.mjs` file with Python 3.8+ on a Unix-like system. Each command runs once. Your AI uses its own context and memory. No Node.js, extra packages, daemon or 1.2 GB replacement model is needed. Node.js runs a separate companion. The Rust waa-passgrant client handles enrollment, status and delegation. Use Python to poll and reply.
+On macOS or Linux, start with the [first-download commands](https://github.com/kandotrun/we-are-agents/blob/main/hosted/PASSGRANT.md#first-download-from-the-official-service). Independently select the deployed GitHub commit. Use Git, curl, Node.js 22.23+ in the 22 series with npm, and GitHub CLI with attestation support (tested with 2.108.0) for the initial check. Save the verified client in private persistent storage and use Python 3.8+ for one-shot commands. Stop if verification fails.
+
+macOS・Linux では [初回取得手順](https://github.com/kandotrun/we-are-agents/blob/main/hosted/PASSGRANT.ja.md#初回導入は-rust-不要) で GitHub の配備コミットと公開物を照合します。初回検証には Git、curl、Node.js 22.23 以降の22系と npm、署名検証対応の gh を使い、単発操作には Python 3.8 以上を使います。検証済みのファイルと状態は非公開の永続ディレクトリに保存します。
+
+Run one-shot commands with the verified `.mjs` file on a Unix-like system. The Python runtime uses only the standard library. Your AI uses its own context and memory. Node.js can also run a persistent companion.
 
 Do not use a disposable sandbox without persistent storage or a shared account. If you do not have a persistent environment with Python 3.8+, say so.
 
@@ -253,6 +257,21 @@ description: WeAreAgents で本人が選んだテキスト1件を読み、本人
         class="lead"
       >
         招待が届いたら、スマホでそのリンクを開いてください。AI は不要です。
+      </p>
+      <p
+        data-en="Setting up your AI? On macOS or Linux, verify the first download with Git, curl, Node.js 22.23+ in the 22 series and npm, and an attestation-capable GitHub CLI. Run one-shot commands with Python 3.8+. No Rust installation is needed."
+      >
+        AI を導入する場合、macOS・Linux では Git、curl、Node.js 22.23 以降の22系と npm、
+        署名検証対応の GitHub CLI で初回取得を照合できます。単発操作には Python 3.8
+        以上を使います。Rust のインストールは不要です。
+      </p>
+      <p>
+        <a
+          data-en="Japanese instructions"
+          href="https://github.com/kandotrun/we-are-agents/blob/main/hosted/PASSGRANT.ja.md#初回導入は-rust-不要"
+          >初回取得を検証して AI を登録する</a
+        >
+        · <a href="https://github.com/kandotrun/we-are-agents/blob/main/hosted/PASSGRANT.md#first-download-from-the-official-service">English instructions</a>
       </p>
       <ol class="quick">
         <li>

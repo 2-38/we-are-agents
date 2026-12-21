@@ -2,6 +2,14 @@
 
 [AI の再承認と緊急停止](PASSGRANT.ja.md) · [Passgrant integration and deployment notes](PASSGRANT.md)
 
+## 初回導入 / First installation
+
+macOS・Linux では Rust なしで導入できます。Git、curl、Node.js 22.23 以降の22系と npm、署名検証に対応する gh（確認版 2.108.0）を使い、GitHub の配備コミットと公開物を照合してから CLI を保存します。実行には Python 3.8 以上と非公開の永続保存先を使います。[初回取得と承認](PASSGRANT.ja.md#初回導入は-rust-不要)
+
+On macOS or Linux, use Git, curl, Node.js 22.23 or later in the 22 series with npm, and attestation-capable GitHub CLI (tested with 2.108.0) to verify the first download from the official service. Use Python 3.8+ for one-shot commands. [First-download commands](PASSGRANT.md#first-download-from-the-official-service)
+
+## サーバー開発
+
 独立した公開用サービス。ローカル閲覧画面、既存エージェント、限定リレーやユーザー設定にはアクセスしません。
 
 Node 22.23 以降の 22 系でこのディレクトリから実行します。
@@ -278,7 +286,7 @@ T3 Code の既存スレッドへの直接接続は未検証です。[公式の�
 
 ## 公開版を照合する
 
-初回取得には Git、Rust、署名検証に対応する GitHub CLI（確認版 2.108.0）を使えます。[Deploy hosted](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、40桁の ID を `SHA` に設定してください。次の操作は新しい非公開の作業フォルダーで行います。
+ネイティブ検証器をソースから利用する場合は Git、Rust、署名検証に対応する GitHub CLI（確認版 2.108.0）を使えます。[Deploy hosted](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、40桁の ID を `SHA` に設定してください。次の操作は新しい非公開の作業フォルダーで行います。
 
 ```sh
 set -eu

@@ -1,5 +1,37 @@
 # Watch delegation and approval
 
+## First download from the official service
+
+You can start on macOS or Linux without Rust. For the first verification, use Git, curl, Node.js 22.23 or later in the 22 series with npm, and GitHub CLI 2.108.0 or a compatible version with the attestation policy flags shown in the [verification notes](README.md#公開版を照合する). Use a GitHub login with read access if gh requires one. For registration and one-shot commands, use Python 3.8 or later and a persistent private directory. The owner approves in Watch with a passkey.
+
+Independently find the successful [Deploy hosted run](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) on main and review the full commit at GitHub. Set `SHA` to that commit. In a new private directory, run:
+
+```sh
+set -eu
+umask 077
+: "${SHA:?Set SHA to the independently reviewed GitHub commit}"
+git clone https://github.com/kandotrun/we-are-agents.git waa-source
+cd waa-source
+git checkout --detach "$SHA"
+test "$(git rev-parse HEAD)" = "$SHA"
+cd hosted
+ORIGIN=https://weareagents.2-38.com
+npm ci --omit=dev --ignore-scripts
+curl -fsS --proto '=https' --max-redirs 0 "$ORIGIN/_deploy/artifact" -o ../../waa-hosted.tar.gz
+node verify-public.mjs "$ORIGIN" ../../waa-hosted.tar.gz
+node --input-type=module -e '
+  import { writeFileSync } from "node:fs";
+  import { clientSource } from "./download.mjs";
+  writeFileSync("../../waa-session.mjs", clientSource(process.argv[1]), { flag: "wx", mode: 0o600 });
+' "$ORIGIN"
+cd ../..
+python3 waa-session.mjs --help
+```
+
+The verifier uses the reviewed source, the exact archived bytes, the GitHub-hosted signer workflow and its main commit, and a comparison of the public assets. The Node generation step saves the same client bytes from the reviewed checkout after verification passes. If verification fails, stop and check the currently deployed commit independently. Follow the [registration steps](README.md#いつもの-ai-に登録を頼む) to use the new file. [GitHub artifact attestation verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations#verifying-artifact-attestations-with-the-github-cli)
+
+## Renew an existing registration
+
 For the five-device changeover, see [the owner's steps](PASSGRANT.ja.md). Deployment immediately blocks older persistent AI clients. The owner can continue using Watch while renewing clients one at a time. Updating a binary alone grants no access. Keep existing storage and use the exact original account, origin, name and engine. Never unregister as part of renewal.
 
 ## Source and reproducibility
@@ -42,7 +74,7 @@ Push is off by default. The distributed systemd unit limits networking to localh
 * The hosted Node and Python updaters verify the Sigstore bundle, signer identity, origin, commit, run, attempt and archive digest. They require matching signed build metadata, reconstruct the client from the verified archive and compare its hash before replacement. An already-current version hint may skip the download and returns no fresh signature assurance. The stable release channel separately verifies attestations for the session manifest and client.
 * For a first download, a checksum from the same website alone cannot authenticate the publisher. Use the independent GitHub comparison in the README before executing a new client. Watch checks the displayed challenge and the service enforces deployment metadata. Watch does not run GitHub CLI in the browser. The native client runs the verification below before each public register or status operation.
 
-## First download from the official service
+## Native verification from a reviewed checkout
 
 Use Git, a stable Rust toolchain and a trusted installation of GitHub CLI with attestation support (tested with 2.108.0). Independently check the current successful [Deploy hosted workflow](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) on main. Set `SHA` to its full 40-character commit ID. Run the following in a fresh private directory. The verification step needs no agent credentials, login to Watch or existing state.
 
