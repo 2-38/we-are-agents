@@ -52,6 +52,17 @@ test("serves the icon the page links to", async ({ request, page }) => {
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/favicon.svg");
 });
 
+test("draws the WeAreAgents mark with the brand ultramarine in both color schemes", async ({ page }) => {
+  const accent = () =>
+    page.evaluate(() => getComputedStyle(document.querySelector("#mark .mark-accent")).fill);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  await expect(page.locator("#mark path")).toHaveCount(2);
+  expect(await accent()).toBe("rgb(42, 50, 226)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  expect(await accent()).toBe("rgb(110, 118, 255)");
+});
+
 test("renders normal and out-of-range times and advances the revision after rendering", async ({ page }) => {
   const errors = watchErrors(page);
   const seen = [];

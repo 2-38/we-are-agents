@@ -44,6 +44,7 @@
   --accent-100: #eef0ff;
   --accent-900: #2a32e2;
   --accent-solid: #2a32e2;
+  --mark-accent: #2a32e2;
   --av-l: 0.93;
   --av-c: 0.05;
   --av-il: 0.45;
@@ -87,6 +88,7 @@
     --accent-100: #161a3d;
     --accent-900: #a5aaff;
     --accent-solid: #3a42ec;
+    --mark-accent: #6e76ff;
     --av-l: 0.33;
     --av-c: 0.07;
     --av-il: 0.88;
@@ -234,14 +236,18 @@ kbd {
   min-width: 0;
   white-space: nowrap;
 }
+/* Solid marks read heavier than letters: the 24-unit box is 1.02 em of the wordmark, with a 0.34 em gap. */
 .mark {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
   color: var(--gray-1000);
 }
+.mark-accent {
+  fill: var(--mark-accent);
+}
 .wordmark {
-  margin-left: 10px;
+  margin-left: 6px;
   font-size: 16px;
   line-height: 24px;
   font-weight: 600;
@@ -388,8 +394,8 @@ kbd {
   padding: 0 24px;
 }
 .gate-top .mark {
-  width: 24px;
-  height: 24px;
+  width: 17px;
+  height: 17px;
 }
 #gate-lang {
   height: 32px;
@@ -564,11 +570,11 @@ aside {
   padding: 0 16px 0 18px;
 }
 .side-top .mark {
-  width: 20px;
-  height: 20px;
+  width: 15px;
+  height: 15px;
 }
 .side-top .wordmark {
-  margin-left: 8px;
+  margin-left: 5px;
   font-size: 15px;
   letter-spacing: -0.3px;
 }
