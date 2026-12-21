@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test } from "./test-collection.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawn, spawnSync, execFileSync } from "node:child_process";

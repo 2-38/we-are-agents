@@ -5,6 +5,9 @@ on:
       shard:
         required: true
         type: string
+      browser:
+        required: true
+        type: boolean
 
 permissions:
   contents: read
@@ -23,8 +26,12 @@ jobs:
           node-version: "22"
       - name: Install Node dependencies
         run: npm ci --ignore-scripts
-      - name: Install Chromium and browser dependencies
-        run: npx --no-install playwright install --with-deps chromium
+      - name: Install Chromium OS dependencies
+        if: inputs.browser
+        run: npx --no-install playwright install-deps chromium
+      - name: Download pinned Chromium headless shell
+        if: inputs.browser
+        run: npx --no-install playwright install --only-shell chromium
       - name: Run shard tests
         env:
           SHARD: ${{ inputs.shard }}

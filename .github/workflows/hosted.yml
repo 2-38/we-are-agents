@@ -7,18 +7,36 @@ on:
 permissions:
   contents: read
 jobs:
-  core:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.collect.outputs.matrix }}
+    defaults:
+      run:
+        working-directory: hosted
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - run: npm ci --ignore-scripts
+      - name: Collect test registrations and validate shard coverage
+        id: collect
+        run: |
+          matrix="$(node test-suite.mjs --matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+  shards:
+    needs: plan
+    strategy:
+      fail-fast: false
+      # Reserve slots for CI, the deployment suite, and Deploy hosted.
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     uses: ./.github/workflows/hosted-shard.yml
     with:
-      shard: core
-  companion:
-    uses: ./.github/workflows/hosted-shard.yml
-    with:
-      shard: companion
-  browser_ui:
-    uses: ./.github/workflows/hosted-shard.yml
-    with:
-      shard: browser
+      shard: ${{ matrix.shard }}
+      browser: ${{ matrix.browser }}
   deployment:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -40,19 +58,18 @@ jobs:
   # Deploy hosted trusts the conclusion of this workflow for the exact main SHA.
   # Run this check even if a dependency failed, was skipped, or was cancelled.
   browser:
-    needs: [core, companion, browser_ui, deployment]
+    needs: [plan, shards, deployment]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every Hosted shard to have succeeded
         env:
-          CORE: ${{ needs.core.result }}
-          COMPANION: ${{ needs.companion.result }}
-          BROWSER_UI: ${{ needs.browser_ui.result }}
+          PLAN: ${{ needs.plan.result }}
+          SHARDS: ${{ needs.shards.result }}
           DEPLOYMENT: ${{ needs.deployment.result }}
         run: |
-          for result in "$CORE" "$COMPANION" "$BROWSER_UI" "$DEPLOYMENT"; do
+          for result in "$PLAN" "$SHARDS" "$DEPLOYMENT"; do
             if [[ "$result" != success ]]; then
               echo "Every Hosted shard must succeed" >&2
               exit 1

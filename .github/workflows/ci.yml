@@ -24,7 +24,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v4
         with:
@@ -33,19 +32,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Build single binary and bootstrap pinned upstream tools
+      - name: Build single binary
+        run: cargo build --release --bin waa
+      - name: Bootstrap pinned upstream tools
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          cargo build --release --bin waa
           ./target/release/waa --version
           ./target/release/waa bootstrap
-      - name: Run Rust workspace unit, integration, E2E, and v0.2.0 golden tests
-        run: cargo test --workspace
       - name: Run isolated two-daemon transport smoke test
         run: ./target/release/waa smoke
       - name: Check CLI migration and private invitations on loopback
@@ -77,6 +71,30 @@ jobs:
           COPYFILE_DISABLE=1 tar -czf "$OUT/waa-v${VERSION}-${TARGET}.tar.gz" -C "$RUNNER_TEMP/release-dry-run" "waa-v${VERSION}"
           ./target/release/waa update manifest --version "$VERSION" --commit "$COMMIT" --assets-dir "$OUT" --output "$OUT/release-manifest.json"
           cat "$OUT/release-manifest.json"
+
+  rust-workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run Rust workspace unit, integration, E2E, and v0.2.0 golden tests
+        run: cargo test --workspace
 
   relay-container:
     runs-on: ubuntu-24.04
