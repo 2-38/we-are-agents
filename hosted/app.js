@@ -5938,6 +5938,7 @@ function createChatView() {
     }
   });
   function leaveView() {
+    clearTimeout(view?.rotationTimer);
     flushReceipt(view);
     view?.direct?.close();
     if (view?.draft && !view.draft.text && !view.draft.pending)
@@ -7016,6 +7017,31 @@ function createChatView() {
       g.agents.map((a) => a.id).sort(),
     ]);
   }
+  function confirmAudience(g, started) {
+    const [members, agents] = JSON.parse(started);
+    const added = [
+      ...g.members.filter((m) => !members.includes(m.id)).map(groupMemberName),
+      ...g.agents.filter((a) => !agents.includes(a.id)).map(groupAgentName),
+    ];
+    const question = tr(
+      "「{0}」の参加者や AI の構成が変わりました。現在のメンバー {1}人と AI {2}台に送りますか？",
+      "Membership in “{0}” has changed. Send to the current {1} member(s) and {2} AI(s)?",
+      groupLabel(g),
+      g.members.length,
+      g.agents.length,
+    );
+    if (!added.length) return confirm(question);
+    const names = added.slice(0, 3).join(", ") + (added.length > 3 ? " …" : "");
+    return confirm(
+      question + "\n" + tr("新たな宛先　{0}", "New recipients · {0}", names),
+    );
+  }
+  function changedAudienceNotice() {
+    return tr(
+      "参加者や AI が変わったため、送信を止めました。下書きを残しています。宛先を確認してから、もう一度送ってください。",
+      "Sending stopped because membership changed. Your draft is here. Check the recipients before sending again.",
+    );
+  }
   function readSucceeded(v) {
     const pending = v.draft.pending;
     if (
@@ -7023,10 +7049,12 @@ function createChatView() {
       pending?.warning &&
       pending.audience !== groupAudience(v.t)
     ) {
-      pending.warning = tr(
-        "グループの参加者や AI が変わりました。会話履歴と参加者を確認し、必要ならもう一度送ってください。",
-        "Group membership changed. Check the chat history and participants before deciding whether to resend.",
-      );
+      pending.warning = pending.stale
+        ? changedAudienceNotice()
+        : tr(
+            "グループの参加者や AI が変わりました。会話履歴と参加者を確認し、必要ならもう一度送ってください。",
+            "Group membership changed. Check the chat history and participants before deciding whether to resend.",
+          );
       status(pending.warning);
     } else if (!pending?.warning || v.readFailed) status(pending?.warning);
     const recovered = v.readFailed;
@@ -7075,17 +7103,10 @@ function createChatView() {
       v.isGroup &&
       started !== undefined &&
       started !== audience &&
-      !confirm(
-        tr(
-          "「{0}」の参加者や AI の構成が変わりました。現在のメンバー {1}人と AI {2}台に送りますか？",
-          "Membership in “{0}” has changed. Send to the current {1} member(s) and {2} AI(s)?",
-          groupLabel(v.t),
-          v.t.members.length,
-          v.t.agents.length,
-        ),
-      )
+      !confirmAudience(v.t, started)
     )
       return;
+    const audienceTag = v.isGroup ? v.t.audienceTag : undefined;
     const attempt = {
       text,
       epoch,
@@ -7109,16 +7130,26 @@ function createChatView() {
         if (!inView(v) || !v.link?.hasEpoch(v.t.keyEpoch)) throw Error();
         // If the audience changed during the refresh, keep the draft
         // and let the user review the updated recipients on a manual retry.
-        if (attempt.epoch !== v.t.keyEpoch) throw Error();
+        if (attempt.epoch !== v.t.keyEpoch) {
+          attempt.stale = true;
+          throw Error();
+        }
       }
       attempt.packet ??= await v.link.seal(text, attempt.epoch);
       if (d.pending !== attempt) return;
-      if (v.isGroup && audience !== groupAudience(v.t)) throw Error();
+      if (v.isGroup && audience !== groupAudience(v.t)) {
+        attempt.stale = true;
+        throw Error();
+      }
       const payload = { id: v.id, ...attempt.packet };
       const result = v.isGroup
-        ? await api("group", { op: "send", ...payload })
+        ? await api("group", { op: "send", ...payload, audienceTag })
         : await request("send", payload);
       if (d.pending !== attempt) return;
+      if (result.audienceChanged) {
+        attempt.stale = true;
+        throw Error();
+      }
       confirmSend(d, attempt);
       if (inView(v) && result.seq > (v.after ?? 0)) {
         v.sent = result.seq;
@@ -7133,7 +7164,9 @@ function createChatView() {
     } catch (error) {
       // The read loop may already have authenticated this message.
       if (d.pending !== attempt) return;
-      attempt.warning = sendWarning(error);
+      attempt.warning = attempt.stale
+        ? changedAudienceNotice()
+        : sendWarning(error);
       if (!d.text) {
         attempt.restored = true;
         d.startedAudience = attempt.audience;
@@ -7141,8 +7174,15 @@ function createChatView() {
       }
       if (view?.draft === d) {
         view.renderDraft?.();
-        if (offlineEvent) v.readFailed = true;
-        status(offlineEvent ? offlineNotice(v) : attempt.warning);
+        if (offlineEvent) view.readFailed = true;
+        status(offlineEvent ? offlineNotice(view) : attempt.warning);
+        if (
+          attempt.stale &&
+          !offlineEvent &&
+          view.t &&
+          audience === groupAudience(view.t)
+        )
+          refreshCurrent();
       }
     }
   }
@@ -7156,18 +7196,23 @@ function createChatView() {
       (v.isGroup
         ? t.memberStatus === "active"
         : t.mode >= 0 && (t.host || t.mode));
-    if (!writable || !v.link || t.needsRekey) {
+    if (!writable || !v.link || v.keyIssue === "locked") {
       container.replaceChildren();
       v.renderDraft = null;
       if (!writable || v.keyIssue === "locked") discardDraft(d);
       return;
     }
-    if (v.renderDraft) return;
+    if (v.renderDraft) {
+      if (v.updating !== !!t.needsRekey) v.renderDraft();
+      return;
+    }
     const previous = document.createElement("div");
     previous.id = "chatPrevious";
     const preview = element(previous, "p");
-    button(previous, tr("前の文を再送", "Retry previous message"), () =>
-      sendDraft(v, true),
+    const retry = button(
+      previous,
+      tr("前の文を再送", "Retry previous message"),
+      () => sendDraft(v, true),
     );
     button(previous, tr("前の文を破棄", "Discard previous message"), () => {
       d.pending = null;
@@ -7225,11 +7270,24 @@ function createChatView() {
         preview.textContent = "";
       }
       const sending = !!d.pending && !d.pending.warning;
-      if (send.getAttribute("aria-busy") !== String(sending)) {
+      const updating = !!v.t.needsRekey;
+      if (
+        v.updating !== updating ||
+        send.getAttribute("aria-busy") !== String(sending)
+      ) {
+        v.updating = updating;
         send.setAttribute("aria-busy", String(sending));
-        ui(send, sending ? tr("送信中…", "Sending…") : tr("送信", "Send"));
+        ui(
+          send,
+          sending
+            ? tr("送信中…", "Sending…")
+            : updating
+              ? tr("更新中…", "Updating…")
+              : tr("送信", "Send"),
+        );
       }
-      send.disabled = !limit.hidden || sending || separate;
+      retry.disabled = updating;
+      send.disabled = !limit.hidden || sending || separate || updating;
     };
     input.oninput = () => {
       if (v.isGroup && !d.text) d.startedAudience = groupAudience(v.t);
@@ -8103,6 +8161,28 @@ function createChatView() {
             ),
       );
   }
+  // After someone leaves all active screens wake together. Give the
+  // owner a head start. Other members can still finish the same update
+  // if the owner is offline. Never send a message from this timer.
+  function waitForRotation(v, g) {
+    if (g.role === "owner" || v.rotationDue === g.keyEpoch) return false;
+    if (!v.rotationTimer) {
+      const rank = g.members
+        .filter((m) => m.role !== "owner")
+        .findIndex((m) => m.isSelf);
+      v.rotationTimer = setTimeout(
+        () => {
+          v.rotationTimer = undefined;
+          if (!inView(v) || !v.t?.needsRekey || v.t.keyEpoch !== g.keyEpoch)
+            return;
+          v.rotationDue = g.keyEpoch;
+          refreshCurrent();
+        },
+        550 + 125 * Math.max(0, Math.min(rank, 4)),
+      );
+    }
+    return true;
+  }
   async function refreshGroup(v, older = false, update) {
     if (!inView(v) || v.busy || !canPaint()) return;
     v.busy = true;
@@ -8123,6 +8203,10 @@ function createChatView() {
         v.newMembership = false;
       }
       updateReview?.(g);
+      if (!g.needsRekey || g.keyEpoch !== v.t?.keyEpoch) {
+        clearTimeout(v.rotationTimer);
+        v.rotationTimer = undefined;
+      }
       v.t = g;
       if (g.memberStatus === "pending") {
         if (g.inviteId && g.hostPub && g.memberPub) {
@@ -8167,7 +8251,8 @@ function createChatView() {
         g.needsRekey &&
         g.memberStatus === "active" &&
         !g.closed &&
-        !v.rotating
+        !v.rotating &&
+        !waitForRotation(v, g)
       ) {
         v.rotating = true;
         try {

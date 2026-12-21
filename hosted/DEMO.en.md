@@ -51,3 +51,13 @@ node --test browser-ui-test.mjs
 The `publicScreen` test uses the local server for the guide, first visit, manual text selection when the clipboard is unavailable, language changes, back, forward and reload. The clipboard is disabled in the test page.
 
 The separate `sample` document shows settings, the approval dialog, an invitation and a chat using the actual markup, styles and labels with dummy content. It never loads the app, registers an account, approves an action or sends a message. These engine checks don’t cover Safari or iOS devices.
+
+## When recipients change
+
+If someone joins or leaves the group or an AI is added or removed while you write, Watch asks you to confirm the recipients when you send. If the server stops a send because the group changed in transit, your draft stays in the same tab. Check the members and decide whether to send again.
+
+Run these tests from `hosted` to try two cases in separate local browser windows. In the first, an AI joins while a message is in transit. In the second, one of three people leaves and the other two send at the same time.
+
+```sh
+node --test --test-name-pattern='Watch holds|Group concurrent' group-test.mjs
+```

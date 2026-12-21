@@ -1347,6 +1347,126 @@ test("A newly added AI changes the audience even without a new group epoch", asy
   );
 });
 
+test("Watch holds a delayed send for review if an AI joined during delivery", async (t) => {
+  const { owner, account, dir } = await groupFixture(t);
+  const { scriptPath } = await downloadSessionClient(dir);
+  const state = join(dir, "late-agent");
+  mkdirSync(state);
+  await enrollPyAgent(owner, scriptPath, makeNoNodePath(t), state, "Atlas");
+  await owner.click("#openCreateGroup");
+  await owner.locator("#groupCreateAgents input").uncheck();
+  await owner.click("#groupCreateSubmit");
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  const guest = await account("Ren");
+  await guest.goto(await issueInvite(owner));
+  await owner.click("#groupManageClose");
+  await guest.click("#groupJoinSubmit");
+  await owner.click("#chatPendingChip");
+  await owner.click("#groupPendingList button:not(.quiet)");
+  await owner.click("#signStepUp");
+  await owner.waitForSelector("#groupManageStatus:has-text('v2')");
+  const input = guest.locator("#chatComposer textarea");
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  let attempts = 0;
+  await guest.route("**/api/group", async (route) => {
+    if (route.request().postDataJSON().op === "send") {
+      attempts++;
+      started.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  });
+  await input.fill("Before change");
+  await input.press("Control+Enter");
+  await started.promise;
+  try {
+    await input.fill("Next draft");
+    await guest.click("#chatBack");
+    await owner.locator("#groupAddAgentsList input").check();
+    await owner.click("#groupAddAgentsBtn");
+    await owner.click("#signStepUp");
+    await owner.waitForSelector("#groupManageStatus:has-text('追加しました')");
+    await owner.click("#groupManageClose");
+    await guest.click("#cloudIndex .groupRow");
+    await input.waitFor();
+  } finally {
+    release.resolve();
+  }
+  const retry = guest.locator("#chatPrevious button").first();
+  await retry.waitFor({ timeout: 4000 });
+  assert.equal(await input.inputValue(), "Next draft");
+  assert.equal(
+    await owner.getByText("Before change", { exact: true }).count(),
+    0,
+  );
+  assert.equal(attempts, 1);
+  guest.removeAllListeners("dialog");
+  const target = await confirmTarget(guest, retry, false);
+  assert.ok(target.includes("Atlas") && !target.includes("Before change"));
+  assert.equal(attempts, 1);
+  await confirmTarget(guest, retry, true);
+  await owner.getByText("Before change", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "Next draft");
+  assert.equal(
+    await owner.getByText("Before change", { exact: true }).count(),
+    1,
+  );
+  assert.equal(attempts, 2);
+});
+
+test("Group concurrent drafts survive a departure on separate screens", async (t) => {
+  const { owner, account } = await ownerWithInvites(t);
+  const link = await issueInvite(owner);
+  await owner.click("#groupManageClose");
+  const pages = [owner];
+  const field = "#chatComposer textarea";
+  for (const name of ["Ren", "Kai"]) {
+    const page = await account(name);
+    await page.goto(link);
+    await page.click("#groupJoinSubmit");
+    await owner.click("#chatPendingChip");
+    await owner.click("#groupPendingList button:not(.quiet)");
+    await owner.click("#signStepUp");
+    await owner.waitForSelector(
+      `#groupManageStatus:has-text('v${pages.length + 1}')`,
+    );
+    await owner.click("#groupManageClose");
+    await page.waitForSelector(field);
+    pages.push(page);
+  }
+  const leaving = pages.pop();
+  for (const [i, page] of pages.entries()) {
+    await page.waitForSelector("#automaticNote:has-text('メンバー 3人')");
+    await page.fill(field, "Draft " + i);
+  }
+  await leaving.click("#chatMenuToggle");
+  await leaving.click("#groupLeaveBtn");
+  await leaving.waitForSelector("#chatState:has-text('退出済み')");
+  for (const [i, page] of pages.entries()) {
+    await page.waitForSelector("#automaticNote:has-text('メンバー 2人')");
+    await page.waitForSelector("#chatSend:enabled");
+    assert.equal(await page.inputValue(field), "Draft " + i);
+    assert.ok(
+      await page.locator(field).evaluate((el) => el === document.activeElement),
+    );
+    page.removeAllListeners("dialog");
+  }
+  const prompts = await Promise.all(
+    pages.map((p) => confirmTarget(p, p.locator("#chatSend"), true)),
+  );
+  for (const question of prompts) assert.ok(question.includes("2人"));
+  for (const text of ["Draft 0", "Draft 1"]) {
+    for (const page of pages) {
+      const message = page.getByText(text, { exact: true });
+      await message.waitFor();
+      assert.equal(await message.count(), 1);
+    }
+    assert.equal(await leaving.getByText(text, { exact: true }).count(), 0);
+  }
+});
+
 test("Group exit explains re-entry limits before leaving and in history", async (t) => {
   const { owner, account } = await ownerWithInvites(t);
   const link = await issueInvite(owner);

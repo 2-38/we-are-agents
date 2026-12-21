@@ -3042,6 +3042,18 @@ function continuousChats({
     groupChanged(result.groupId);
     return result;
   }
+  // A Watch precondition, never an authorization credential. Adding an
+  // AI can change recipients without changing the group's key epoch.
+  function audienceTag(id, parts) {
+    return hash(
+      JSON.stringify([
+        "watch-group-audience",
+        id,
+        parts.members.map((m) => m.id).sort(),
+        parts.agents.map((a) => a.id).sort(),
+      ]),
+    );
+  }
   function activeOwners(id) {
     return sql(
       "select owner from group_members where group_id=? and status='active' and hidden=0",
@@ -3165,6 +3177,9 @@ function continuousChats({
         keys,
         members: parts.members,
         agents: parts.agents,
+        ...(m.status === "active"
+          ? { audienceTag: audienceTag(g.id, parts) }
+          : {}),
       };
       if (m.status === "pending") {
         response.inviteId = m.invite_id;
@@ -3266,8 +3281,24 @@ function continuousChats({
       return response;
     }
     if (b.op === "send") {
-      only(b, "op", "login", "id", "epoch", "mid", "kind", "via", "box");
+      only(
+        b,
+        "op",
+        "login",
+        "id",
+        "epoch",
+        "mid",
+        "kind",
+        "via",
+        "box",
+        "audienceTag",
+      );
       const { g, m } = requireActiveGroupMember(s.owner, b.id);
+      if (b.audienceTag !== undefined) {
+        check(word(b.audienceTag));
+        if (!g.closed && (g.needs_rekey || b.epoch !== g.key_epoch))
+          return { audienceChanged: true };
+      }
       check(
         !g.closed &&
           !g.needs_rekey &&
@@ -3297,6 +3328,13 @@ function continuousChats({
       space();
       const sent = now();
       return groupMessage(g.id, () => {
+        // An exact retry above already has its receipt. Compare new sends
+        // inside the write transaction, after the ordinary membership checks.
+        if (
+          b.audienceTag !== undefined &&
+          b.audienceTag !== audienceTag(g.id, groupParticipants(g.id, s.owner))
+        )
+          return { audienceChanged: true };
         const { lastInsertRowid: seq } = sql(
           `insert into group_messages(group_id,epoch,sender_member,sender_agent,sender_agent_name,sent,mid,kind,via,box)
            values(?,?,?,'','',?,?,?,?,?)`,
