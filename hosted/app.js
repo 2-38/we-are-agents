@@ -3453,6 +3453,7 @@ function showEntryPurpose() {
   );
 }
 function navigate(target) {
+  if (panel === "chat" && target !== "chat") cloud.rememberPosition();
   $("simpleInvite").hidden = true;
   if (target === "chat" && !cloud.hasView()) target = "watch";
   panel =
@@ -3506,6 +3507,7 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   if (!$("accessFailure").hidden) return;
   $("notice").textContent = "";
+  if (a.matches(".backChat") && cloud.backToList()) return;
   navigate(a.hash.slice(1));
   scrollTo(0, 0);
 });
@@ -5851,7 +5853,7 @@ function createChatView() {
     const scroll = log.scrollHeight,
       offset = log.getBoundingClientRect().top,
       top = log.scrollTop;
-    const near = scroll - top - log.clientHeight < 64;
+    const latest = atLatest();
     const count = v.displayed || 0;
     if (!v.rows.length) {
       let hint = log.querySelector(":scope > .hint");
@@ -5886,6 +5888,7 @@ function createChatView() {
       log.replaceChildren();
       drawMessages(log, v.rows, v.rows.length + 1);
     }
+    v.nodes = null;
     v.displayed = v.rows.length;
     $("chatOlder").hidden = !v.older;
     if (older)
@@ -5895,9 +5898,15 @@ function createChatView() {
         top +
         log.getBoundingClientRect().top -
         offset;
-    else log.scrollTop = near || v.sent ? log.scrollHeight : top;
+    else if (v.restore) {
+      alignMessage(v, v.restore);
+      if (document.activeElement === document.body)
+        log.focus({ preventScroll: true });
+      v.restore = null;
+    } else log.scrollTop = latest || v.sent ? log.scrollHeight : top;
     v.dirty = false;
     v.sent = 0;
+    trackPosition(v);
   }
   function clearShare() {
     sharing.clear();
@@ -6288,11 +6297,9 @@ function createChatView() {
     threadTags.clear();
     for (const t of threads)
       if (t.displayTag) threadTags.set(t.id, t.displayTag);
-    for (const t of threads)
-      if (t.closed) discardDraft(drafts.get(draftKey(t.id, false)));
+    for (const t of threads) if (t.closed) discardChat(t.id, false);
     for (const g of groups)
-      if (g.closed || g.memberStatus === "removed")
-        discardDraft(drafts.get(draftKey(g.id, true)));
+      if (g.closed || g.memberStatus === "removed") discardChat(g.id, true);
     const open = threads.filter((t) => !t.closed);
     const pending = open.filter((t) => t.mode < 0 && !t.approved);
     const approved = open.filter((t) => t.approved);
@@ -6410,11 +6417,11 @@ function createChatView() {
         // Sorting by recent activity replaces the buttons. Keep keyboard
         // focus with the same conversation, even for duplicate titles.
         if (focused?.threadId || focused?.groupId) {
-          const key = focused.threadId ? "threadId" : "groupId";
-          const row = [...document.querySelectorAll("button.cloudRow")].find(
-            (el) => el.dataset[key] === focused[key] && !el.hidden,
+          focusRow(
+            focused.threadId || focused.groupId,
+            !!focused.groupId,
+            true,
           );
-          row?.focus({ preventScroll: true });
         }
         priorIndex = fingerprint;
       }
@@ -6629,7 +6636,107 @@ function createChatView() {
       await showThread(result.id, result);
     } else showInvite({ ...result, pub }, secret);
   }
+  // History contains only a boolean. Keep one Forward destination and
+  // bounded reading positions in this tab, never copies of the transcript.
+  const positions = new Map();
+  let forward;
+  function messageNodes(v) {
+    return (v.nodes ??= $("chatLog").querySelectorAll(
+      ":scope > .message, :scope > .unverified",
+    ));
+  }
+  function alignMessage(v, position) {
+    const log = $("chatLog");
+    const index = v.rows.findIndex((m) => m.seq === position.seq);
+    const row = messageNodes(v)[index];
+    if (!row) return;
+    const rect = row.getBoundingClientRect();
+    // Reflow can shrink a long message below the previous pixel offset.
+    log.scrollTop +=
+      rect.top -
+      log.getBoundingClientRect().top -
+      Math.max(position.offset, 1 - rect.height);
+  }
+  function trackPosition(v) {
+    const log = $("chatLog");
+    if (!inView(v) || !canPaint() || !v.displayed || !log.clientHeight) return;
+    v.anchor = null;
+    if (
+      atLatest() ||
+      v.discarded ||
+      v.t?.closed ||
+      v.t?.memberStatus === "removed"
+    )
+      return;
+    const top = log.getBoundingClientRect().top;
+    const nodes = messageNodes(v);
+    let index = 0,
+      end = nodes.length;
+    while (index < end) {
+      const mid = Math.floor((index + end) / 2);
+      if (nodes[mid].getBoundingClientRect().bottom > top) end = mid;
+      else index = mid + 1;
+    }
+    if (!nodes[index] || !v.rows[index]) return;
+    // Sequence numbers need not be contiguous. Retain a little context
+    // above the first visible message and page forward as on reconnect.
+    const start = Math.max(0, index - 6);
+    v.anchor = {
+      seq: v.rows[index].seq,
+      offset: nodes[index].getBoundingClientRect().top - top,
+      after: v.rows[start].seq - 1,
+      older: start > 0 || v.older,
+    };
+  }
+  addEventListener("resize", () => {
+    const v = view,
+      log = $("chatLog");
+    if (
+      !inView(v) ||
+      !canPaint() ||
+      !log.clientHeight ||
+      v.anchor === undefined
+    )
+      return;
+    if (v.anchor) alignMessage(v, v.anchor);
+    else log.scrollTop = log.scrollHeight;
+  });
+  function rememberPosition() {
+    const v = view;
+    if (
+      !inView(v) ||
+      !canPaint() ||
+      !v.id ||
+      !v.displayed ||
+      !$("chatLog").clientHeight
+    )
+      return;
+    trackPosition(v);
+    const key = draftKey(v.id, v.isGroup);
+    positions.delete(key);
+    if (!v.anchor) return;
+    positions.set(key, v.anchor);
+    if (positions.size > 64) positions.delete(positions.keys().next().value);
+  }
+  function focusRow(id, group, preventScroll = false) {
+    const list = $(panel === "history" ? "cloudHistory" : "cloudIndex");
+    const key = group ? "groupId" : "threadId";
+    const row = [...list.querySelectorAll("button.cloudRow")].find(
+      (el) => el.dataset[key] === id && !el.hidden,
+    );
+    row?.focus({ preventScroll });
+  }
+  function backToList() {
+    if (!inView(view) || !view.source || !history.state?.waaChat) return false;
+    if (!view.goingBack) {
+      view.goingBack = true;
+      history.back();
+    }
+    return true;
+  }
   function enterChat(v) {
+    forward = null;
+    v.restore = positions.get(draftKey(v.id, v.isGroup));
     attachDraft(v);
     // Never put chat IDs, invitation fragments or draft contents in history.
     if (panel === "watch" || panel === "history" || panel === "devices") {
@@ -6644,18 +6751,49 @@ function createChatView() {
     navigate("chat");
   }
   addEventListener("popstate", (event) => {
-    if (!inView(view) || !view.source || event.state?.waaChat || location.hash)
-      return;
-    // Back dismisses the editor first. Keep the underlying chat and its
-    // original Back destination, without putting form contents in history.
-    if ($("boundaryDialog").open) {
-      history.pushState({ waaChat: true }, "", "/");
-      boundaryEditor.requestClose();
+    if (location.hash) return;
+    if (event.state?.waaChat) {
+      const dest = forward;
+      forward = null;
+      if (
+        dest &&
+        canPaint() &&
+        !view &&
+        panel === dest.panel &&
+        !document.querySelector("dialog[open]")
+      )
+        run(() => (dest.group ? showGroup(dest.id) : showThread(dest.id)))();
       return;
     }
-    const { panel: source, top } = view.source;
-    navigate(source);
-    scrollTo(0, top);
+    if (!inView(view) || !view.source) return;
+    // Consume only the top dialog. Respect its existing cancel guard.
+    const dialog = $("stepUp").open
+      ? $("stepUp")
+      : $("boundaryDialog").open
+        ? $("boundaryDialog")
+        : $("groupManageDialog");
+    if (dialog.open) {
+      history.pushState({ waaChat: true }, "", "/");
+      view.goingBack = false;
+      if (dialog === $("boundaryDialog")) boundaryEditor.requestClose();
+      else if (dialog.requestClose) dialog.requestClose();
+      else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true })))
+        dialog.close();
+      return;
+    }
+    const { source, id, isGroup, goingBack } = view;
+    const target =
+      goingBack && source.panel === "devices" ? "watch" : source.panel;
+    if (
+      canPaint() &&
+      !view.discarded &&
+      !view.t?.closed &&
+      view.t?.memberStatus !== "removed"
+    )
+      forward = { panel: target, id, group: isGroup };
+    navigate(target);
+    scrollTo(0, target === source.panel ? source.top : 0);
+    if (target !== "devices") focusRow(id, isGroup);
   });
   async function showThread(id, expected) {
     leaveView();
@@ -6756,7 +6894,7 @@ function createChatView() {
         id: v.id,
         ...(op === "allow" ? { peer: v.t.peer, write } : {}),
       });
-      if (op !== "allow") discardDraft(v.draft);
+      if (op !== "allow" && v.login === login) discardChat(v.id, v.isGroup);
       if (!inView(v)) return;
       if (op === "forget" || op === "decline") {
         navigate("watch");
@@ -6821,7 +6959,25 @@ function createChatView() {
       status();
     }
   }
+  function discardChat(id, group) {
+    const key = draftKey(id, group);
+    positions.delete(key);
+    if (forward && draftKey(forward.id, forward.group) === key) forward = null;
+    if (view?.id === id && !!view.isGroup === !!group) {
+      view.restore = null;
+      view.anchor = undefined;
+      view.discarded = true;
+    }
+    discardDraft(drafts.get(key));
+  }
   function discardDrafts() {
+    forward = null;
+    positions.clear();
+    if (view) {
+      view.restore = null;
+      view.anchor = undefined;
+      view.nodes = null;
+    }
     for (const draft of drafts.values()) discardDraft(draft);
     drafts.clear();
     if (view?.draft) drafts.set(draftKey(view.id, view.isGroup), view.draft);
@@ -7508,6 +7664,10 @@ function createChatView() {
   }
   function chatPage(v, older) {
     if (older) return { before: v.rows[0]?.seq };
+    if (v.after === undefined && v.restore) {
+      v.older = v.restore.older;
+      return { after: v.restore.after };
+    }
     return v.after === undefined ? {} : { after: v.after };
   }
   function mergePage(v, rows, page, more) {
@@ -7707,7 +7867,7 @@ function createChatView() {
         id: v.id,
         ...(op === "decline" ? { memberId: v.t?.memberId } : {}),
       });
-      discardDraft(v.draft);
+      if (v.login === login) discardChat(v.id, v.isGroup);
       if (!inView(v)) return;
       personal.invalidate();
       if (op === "forget" || op === "decline") {
@@ -8107,7 +8267,10 @@ function createChatView() {
         }
       });
   }
-  $("chatLog").onscroll = () => updateReceipt(view);
+  $("chatLog").onscroll = () => {
+    trackPosition(view);
+    updateReceipt(view);
+  };
   $("chatLatest").onclick = () => {
     const log = $("chatLog");
     log.scrollTop = log.scrollHeight;
@@ -8380,6 +8543,8 @@ function createChatView() {
     conceal,
     resume,
     discardDrafts,
+    rememberPosition,
+    backToList,
     hasView: () => !!view,
     open: showThread,
     openGroup: showGroup,

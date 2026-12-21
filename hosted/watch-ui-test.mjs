@@ -886,8 +886,12 @@ chatTest(
     await input.fill("saved");
     await page.goBack();
     await page.waitForSelector("#cloudIndex button.cloudRow");
-    await open(true);
+    await page.goForward();
+    await input.waitFor({ timeout: 2500 });
     assert.equal(await input.inputValue(), "saved");
+    assert.deepEqual(await page.evaluate(() => history.state), {
+      waaChat: true,
+    });
     await back();
     await page.click('nav a[href="#history"]');
     await page.click("#cloudHistory button.cloudRow:not(.groupRow)");
@@ -939,6 +943,9 @@ chatTest(
     });
     await open(false);
     await page.waitForSelector("#chatLog .message:has-text('新しい返信')");
+    assert.equal(await log.evaluate((el) => el.scrollTop), 0);
+    assert.equal(await page.innerText("#chatLatest"), "新着へ ↓");
+    await page.click("#chatLatest");
     await page.waitForFunction(() => {
       const el = document.querySelector("#chatLog");
       return el.scrollHeight - el.clientHeight - el.scrollTop < 2;
@@ -1027,12 +1034,83 @@ chatTest(
         return days.length && new Set(days).size === days.length;
       }),
     );
+    await input.fill("group draft");
+    await back();
+    await open(false);
+    assert.equal(await input.inputValue(), "");
+    await back();
+    await open(true);
+    await page.waitForSelector("#chatLog .message:has-text('entry 0')", {
+      timeout: 3000,
+    });
+    await page.waitForFunction(
+      () => document.querySelectorAll("#chatLog .message").length === 52,
+    );
+    assert.ok(Math.abs((await position()) - top) < 2);
+    assert.equal(await input.inputValue(), "group draft");
+    assert.ok(await log.evaluate((el) => el === document.activeElement));
     await page.click("#chatLatest");
     await page.waitForFunction(() => {
       const el = document.querySelector("#chatLog");
       return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
     });
     assert.ok(await page.isHidden("#chatLatest"));
+  },
+);
+
+chatTest(
+  "rotation follows the visible message and Back dismisses group management first",
+  async ({ page, input, back, first }) => {
+    for (let n = 0; n < 10; n++) {
+      await input.fill("Row " + n + " sample".repeat(36));
+      await input.press("Control+Enter");
+      await page.waitForSelector("#chatSend:enabled");
+    }
+    const log = page.locator("#chatLog");
+    const row = log.locator(".message").nth(4);
+    await row.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await page.waitForSelector("#chatLatest");
+    const offset = () =>
+      row.evaluate(
+        (el) =>
+          el.getBoundingClientRect().top -
+          el.parentElement.getBoundingClientRect().top,
+      );
+    const top = await offset();
+    await page.setViewportSize({ width: 667, height: 320 });
+    await page.waitForFunction(
+      (expected) => {
+        const log = document.querySelector("#chatLog");
+        return (
+          Math.abs(
+            log.querySelectorAll(".message")[4].getBoundingClientRect().top -
+              log.getBoundingClientRect().top -
+              expected,
+          ) < 2
+        );
+      },
+      top,
+      { timeout: 3000 },
+    );
+    await page.click("#chatMenuToggle");
+    await page.click("#groupManageBtn");
+    await page.waitForSelector("#groupManageDialog");
+    await page.goBack();
+    await page.waitForSelector("#groupManageDialog", {
+      state: "hidden",
+      timeout: 2500,
+    });
+    assert.ok(await input.isVisible());
+    await runOneAgentTurn(first, "another chat");
+    await page.waitForSelector("#newChat", { timeout: 6000 });
+    assert.equal(await log.locator(".message").count(), 10);
+    await back();
+    await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention");
+    await page.goForward();
+    await input.waitFor();
+    assert.ok(Math.abs((await offset()) - top) < 2);
+    await page.goBack();
+    await page.waitForSelector("#cloudIndex button:not(.groupRow) .attention");
   },
 );
 
@@ -1158,6 +1236,16 @@ chatTest(
     await page.click(".chatBackCompact");
     await page.waitForSelector("#historyFilter", { timeout: 2500 });
     assert.equal(await page.inputValue("#historyFilter"), "研究室");
+    assert.ok(await page.locator("#cloudHistory .cloudRow:focus").count());
+    await page.goForward();
+    await input.waitFor({ timeout: 2500 });
+    assert.match(await page.innerText("#chatName"), /研究室/);
+    await page.goBack();
+    await page.waitForSelector("#cloudHistory .cloudRow:focus");
+    await page.keyboard.press("Enter");
+    await input.waitFor();
+    await page.goBack();
+    await page.waitForSelector("#cloudHistory .cloudRow:focus");
     await page.evaluate(() => document.getElementById("lock").click());
     assert.equal(await page.inputValue("#historyFilter"), "");
   },
