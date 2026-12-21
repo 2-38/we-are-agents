@@ -1186,6 +1186,14 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   const b = await prepare(guest);
   const { child } = store.agents.grant(guest, b.item);
   assert.ok(child !== id && lookup(host).peers.length === 1);
+  const other = await link(host, "Other AI");
+  const details = { op: "status", connections: true };
+  assert.equal((await other.request(details)).connections.length, 0);
+  const linked = await left.request(details);
+  assert.equal(linked.chats, 1);
+  assert.deepEqual(linked.connections, [
+    { chatType: "direct", chatId: child, displayName: "Guest", agentName: "Second" },
+  ]);
   assert.throws(() => store.agents.grant(guest, b.item));
   assert.throws(() => store.agents.prepare(host, { ...a.item, id: child }));
   const view = call(host, "read", { id: child });
@@ -1308,6 +1316,7 @@ test("durable grants, bounded turn leases, pending cancellation, stale work and 
   assert.ok((await left.request(queued)).stale);
   assert.ok(call(guest, "read", { id: child }).closed);
   assert.ok(!call(host, "read", { id }).closed);
+  assert.equal((await left.request(details)).connections.length, 0);
   const newA = await prepare(host);
   store.agents.grant(host, newA.item);
   const newB = await prepare(guest);
@@ -1599,10 +1608,33 @@ test(
 
     // 7. Pair KanPickle and AliceNode, mutually approve AI chat
     const humanThreadId = await pair(pNode, pPickle);
+    const pyStatus = async () => {
+      const result = await py(["status", "ピクルAI", "--state-dir", stateDir]);
+      assert.equal(result.code, 0);
+      return result.json;
+    };
+    const nodeStatus = () => {
+      const result = spawnSync(
+        process.execPath,
+        [file, "status", "NodeAI", "--json"],
+        { env: { HOME: home, PATH: process.env.PATH }, encoding: "utf8", timeout: 5000 },
+      );
+      assert.equal(result.status, 0);
+      return JSON.parse(result.stdout);
+    };
+    for (const status of [await pyStatus(), nodeStatus()]) {
+      assert.equal(status.linked, true);
+      assert.equal(status.chats, 0);
+      assert.equal(status.connections.length, 0);
+    }
     await devices(pNode);
     await pNode.click(".aiPeer button");
     await pNode.click("#signStepUp");
     await pNode.waitForSelector(".aiPeer:has-text('相手の許可待ち')");
+    for (const status of [await pyStatus(), nodeStatus()]) {
+      assert.equal(status.chats, 0);
+      assert.equal(status.connections.length, 0);
+    }
     await devices(pPickle);
     await pPickle.waitForSelector(".aiPeer:has-text('NodeAI')");
     await pPickle.click(".aiPeer button:has-text('許可する')");
@@ -1641,6 +1673,25 @@ test(
       ),
     );
     const childId = poll1.json.thread.threadId;
+    const statuses = [
+      [await pyStatus(), "Alice", "NodeAI"],
+      [nodeStatus(), "Bob", "ピクルAI"],
+    ];
+    if (process.env.WAA_PASSGRANT_BIN) {
+      const result = spawnSync(process.env.WAA_PASSGRANT_BIN, [
+        "--origin", origin, "--name", "ピクルAI", "--state-dir", stateDir, "status", "--json",
+      ], { encoding: "utf8", timeout: 16000 });
+      assert.equal(result.status, 0);
+      statuses.push([JSON.parse(result.stdout), "Alice", "NodeAI"]);
+    }
+    for (const [status, displayName, agentName] of statuses) {
+      assert.equal(status.chats, 1);
+      assert.equal(status.groups, 0);
+      assert.equal(status.connections.length, 1);
+      const [connection] = status.connections;
+      assert.ok(Object.keys(connection).sort().join(",") === "agentName,chatId,chatType,displayName");
+      assert.deepEqual(connection, { chatType: "direct", chatId: childId, displayName, agentName });
+    }
 
     // 10. Idempotency: second poll while lease is active does NOT duplicate unread messages
     const pollDup = await py(["poll", "ピクルAI", "--state-dir", stateDir]);

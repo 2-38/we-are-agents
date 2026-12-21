@@ -1579,7 +1579,10 @@ function continuousChats({
     if (!d) return { removed: true };
     limit("companion-op:" + d.id, 150);
     if (body.op === "status") {
-      only(body, "op");
+      if (Object.hasOwn(body, "connections")) {
+        only(body, "op", "connections");
+        check(body.connections === true);
+      } else only(body, "op");
       const ms = now();
       const dmChats = sql(
         "select count(*) n from agent_runs where first=? or second=?",
@@ -1608,6 +1611,8 @@ function continuousChats({
         groups,
         pendingTurns: dmPending + groupPendingTurns,
         groupPendingTurns,
+        connectionsAvailable: true,
+        ...(body.connections ? { connections: statusConnections(d) } : {}),
         ...(clientSha256 ? { clientSha256 } : {}),
       };
     }
@@ -3812,6 +3817,53 @@ function continuousChats({
       return { ok: true, name: nextName };
     }
     throw Error("unexpected group operation");
+  }
+  function statusConnections(d) {
+    const connections = [];
+    for (const run of sql(
+      "select * from agent_runs where first=? or second=? order by child",
+    ).all(d.id, d.id)) {
+      try {
+        const { parent, selfChat, other } = endpoint(d, run);
+        const peer = byId(other);
+        const boundary = selfChat
+          ? boundaryForAgent(d, "self", selfPairId(run.first, run.second))
+          : boundaryForAgent(d, "peer", parent.id);
+        if (!peer || boundary.missingEnvelope) continue;
+        connections.push({
+          chatType: "direct",
+          chatId: run.child,
+          displayName: selfChat ? ownerName(d.owner) : visible(parent, d.owner).name,
+          agentName: peer.label,
+        });
+      } catch {
+        // A stale or inaccessible run has no destination to list.
+      }
+    }
+    const groups = sql(
+      `select g.id,g.name from chat_groups g
+       join group_agents ga on ga.group_id=g.id
+       join group_members m on m.id=ga.member_id and m.group_id=g.id
+       join group_agent_keys k on k.group_id=g.id and k.agent_id=ga.agent_id and k.epoch=g.key_epoch
+       where ga.agent_id=? and ga.status='active' and m.owner=? and m.status='active' and m.hidden=0
+         and g.closed=0 and g.needs_rekey=0
+       order by g.id`,
+    ).all(d.id, d.owner);
+    for (const group of groups) {
+      if (boundaryForAgent(d, "group", group.id).missingEnvelope) continue;
+      const parts = groupParticipants(group.id, d.owner);
+      const members = new Set(parts.members.map((member) => member.id));
+      const agents = parts.agents.filter((agent) => members.has(agent.memberId));
+      connections.push({
+        chatType: "group",
+        groupId: group.id,
+        displayName: groupDisplayName(group, { ...parts, agents }),
+        participants: agents
+          .filter((agent) => agent.id !== d.id)
+          .map((agent) => ({ displayName: agent.ownerName, agentName: agent.name })),
+      });
+    }
+    return connections;
   }
   function groupDestination(d, ga, g) {
     if (g.closed || g.needs_rekey) return { reason: "changed" };

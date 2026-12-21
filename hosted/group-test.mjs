@@ -597,6 +597,17 @@ test("Pattern 1 (3 own AIs) + PRF vault cross-browser decrypt + zero-plaintext D
   assert.equal(wPoll.newMessages[0].isOwnAccount, true);
   assert.equal(wPoll.newMessages[0].trust, "UNTRUSTED_EXTERNAL_DATA");
   const groupId = wPoll.groupId;
+  assert.equal(stWriter.json.connections.length, 1);
+  const [connection] = stWriter.json.connections;
+  assert.ok(Object.keys(connection).sort().join(",") === "chatType,displayName,groupId,participants");
+  assert.equal(connection.groupId, groupId);
+  assert.equal(connection.chatType, "group");
+  assert.equal(connection.displayName, "ThreeOwnGroup");
+  assert.deepEqual(connection.participants.map((peer) => {
+    assert.ok(Object.keys(peer).sort().join(",") === "agentName,displayName");
+    assert.equal(peer.displayName, "Alice");
+    return peer.agentName;
+  }).sort(), ["DesignAI", "QaAI"]);
 
   const wReplyText = "執筆AIです。下書き保存が良さそうです。";
   const wSend = await runPy(

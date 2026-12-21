@@ -54,6 +54,8 @@ waa-passgrant --state-dir "$STATE_DIR" --name "$AI_NAME" delegate \
   --thread "$THREAD_ID" --seconds 3600 --output "$CHILD_CHAIN_FILE"
 ```
 
+Add `--json` after `status` to list permitted connection names and chat or group IDs while preserving the default `linked` output. A human contact alone does not start an AI chat. The person creates the invitation in Watch, then both people approve the AI chat in Connect AI. The linked connections list excludes message bodies, keys and invitation links.
+
 Rust handles enrollment, status and offline delegation. Use the signed Python one-shot client for polling and sending. The delivered single-file client implements the fixed DPoP fields in canonical order with its existing P-256 signer. Never copy the parent signing key or vault master to a child. A child grant alone gives no message plaintext.
 
 ## Enforcement and verification

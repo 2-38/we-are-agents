@@ -76,6 +76,9 @@ enum Command {
     Status {
         #[arg(long)]
         cache: Option<PathBuf>,
+        /// Include authorized connection names and conversation IDs as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Offline. Sign a thread-limited child using the cached chain.
     Delegate {
@@ -301,37 +304,76 @@ fn run(
         if response.status() != 200 {
             return Err("request rejected".into());
         }
-        Ok(serde_json::from_reader(response.take(131072))?)
+        let limit = if body["body"]["connections"] == true {
+            524_288
+        } else {
+            131_072
+        };
+        Ok(serde_json::from_reader(response.take(limit))?)
     };
     let signer = point(key.public_jwk())?;
-    let start = post(json!({"op":"challenge","pub":signer}), None)?;
-    let challenge = start["challenge"].as_str().ok_or("no challenge")?;
-    if pg::base64url_decode(challenge)?.len() != 32 {
-        return Err("bad challenge".into());
-    }
-    let header = start["mandate"].as_str();
+    let challenge = || post(json!({"op":"challenge","pub":signer}), None);
+    let prove = |start: &Value, body: Value| {
+        let challenge = start["challenge"].as_str().ok_or("no challenge")?;
+        if pg::base64url_decode(challenge)?.len() != 32 {
+            return Err("bad challenge".into());
+        }
+        let signature = key.sign(&serde_json::to_vec(&json!([
+            "waa-companion-v1",
+            args.origin,
+            signer,
+            challenge,
+            body
+        ]))?)?;
+        post(
+            json!({"op":"proof","pub":signer,"challenge":challenge,"body":body,
+                "signature":pg::base64url_encode(&signature)}),
+            start["mandate"].as_str(),
+        )
+    };
     let body = match &args.command {
         Command::Register { .. } => json!({"op":"register","name":args.name,"engine":"agent",
             "recipient":point(AgentKeyPair::from_private_jwk(&identity.open)?.public_jwk())?}),
         _ => json!({"op":"status"}),
     };
-    let signature = key.sign(&serde_json::to_vec(&json!([
-        "waa-companion-v1",
-        args.origin,
-        signer,
-        challenge,
-        body
-    ]))?)?;
-    let result = post(
-        json!({"op":"proof","pub":signer,"challenge":challenge,"body":body,
-        "signature":pg::base64url_encode(&signature)}),
-        header,
-    )?;
+    let mut start = challenge()?;
+    let mut result = prove(&start, body)?;
+    let show_json = matches!(args.command, Command::Status { json: true, .. });
+    if show_json
+        && result["connectionsAvailable"] == true
+        && result["chats"].as_u64().unwrap_or(0) > 0
+    {
+        start = challenge()?;
+        result = prove(&start, json!({"op":"status","connections":true}))?;
+    }
     if result["linked"] == true {
-        if let Command::Status { cache: Some(path) } = args.command {
-            write_new(&path, header.ok_or("no grant")?.as_bytes())?;
+        if let Command::Status {
+            cache: Some(path), ..
+        } = args.command
+        {
+            write_new(
+                &path,
+                start["mandate"].as_str().ok_or("no grant")?.as_bytes(),
+            )?;
         }
-        println!("linked");
+        if show_json {
+            println!(
+                "{}",
+                json!({
+                    "linked": true,
+                    "id": result["id"],
+                    "name": result["name"],
+                    "engine": result["engine"],
+                    "chats": result["chats"],
+                    "groups": result["groups"],
+                    "pendingTurns": result["pendingTurns"],
+                    "groupPendingTurns": result["groupPendingTurns"],
+                    "connections": result["connections"].as_array().map_or(&[][..], Vec::as_slice),
+                })
+            );
+        } else {
+            println!("linked");
+        }
     } else if let Command::Register { invitation } = args.command {
         let reference = result["ref"].as_str().ok_or("ref")?;
         let mark = result["mark"].as_str().ok_or("mark")?;

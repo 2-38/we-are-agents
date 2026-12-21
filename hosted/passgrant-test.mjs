@@ -272,6 +272,10 @@ test(
         childPublic = join(dir, "public"),
         output = join(dir, "sub");
       assert.equal(rust("status", "--cache", cache), "linked");
+      const status = JSON.parse(rust("status", "--json"));
+      assert.equal(status.linked, true);
+      assert.equal(status.chats, 0);
+      assert.equal(status.connections.length, 0);
       writeFileSync(childPublic, JSON.stringify(leaf.publicJwk));
       rust(
         "delegate",

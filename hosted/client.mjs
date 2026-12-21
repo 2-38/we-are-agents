@@ -2113,11 +2113,13 @@ import { Transform } from "node:stream";
 import { request as socketRequest } from "node:http";
 import { fileURLToPath } from "node:url";
 
-function privateDir(path) {
-  try {
-    mkdirSync(path, { mode: 0o700 });
-  } catch (e) {
-    if (e.code !== "EEXIST") throw e;
+function privateDir(path, create = true) {
+  if (create) {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
   }
   const stat = lstatSync(path);
   check(
@@ -2341,7 +2343,7 @@ async function onDevice(dir, signal) {
   }
 }
 
-async function boundedJSON(url, opts) {
+async function boundedJSON(url, opts, maxBytes = 131072) {
   const response = await fetch(url, {
     ...opts,
     redirect: "error",
@@ -2355,7 +2357,7 @@ async function boundedJSON(url, opts) {
   let size = 0;
   for await (const buf of response.body) {
     size += buf.length;
-    check(size <= 131072);
+    check(size <= maxBytes);
     chunks.push(buf);
   }
   return JSON.parse(Buffer.concat(chunks).toString());
@@ -2973,6 +2975,7 @@ function loginManager(dir, platform, post, resuming) {
 
 async function companionMain(mode) {
   const args = process.argv.slice(3);
+  if (mode === "status") check(args.pop() === "--json");
   const foreground = args.at(-1) === "--foreground";
   if (foreground) args.pop();
   const persist = args.at(-1) === "--auto-reconnect";
@@ -3003,47 +3006,82 @@ async function companionMain(mode) {
       !name.startsWith("-") &&
       isAbsolute(homedir()),
   );
-  const config = engineOptions(
-    saved && {
-      WAA_AI_ENGINE: saved.engine,
-      WAA_AI_MODEL: saved.model,
-      WAA_AI_PORT: saved.port,
-    },
-  );
+  const root = homedir() + "/.waa-companions";
+  const dir = root + "/" + fingerprintOf(JSON.stringify([origin, name]));
+  let descriptor;
+  if (mode === "status") {
+    privateDir(root, false);
+    privateDir(dir, false);
+    descriptor = JSON.parse(secretFile(dir + "/identity.json")).description;
+    check(descriptor?.origin === origin && descriptor.name === name);
+  }
+  const config =
+    descriptor ??
+    engineOptions(
+      saved && {
+        WAA_AI_ENGINE: saved.engine,
+        WAA_AI_MODEL: saved.model,
+        WAA_AI_PORT: saved.port,
+      },
+    );
   const platform = (persist || resuming) && loginPlatform(config.engine);
   if (resuming) check(platform);
-  const root = privateDir(homedir() + "/.waa-companions");
-  const dir = privateDir(
-    root + "/" + fingerprintOf(JSON.stringify([origin, name])),
-  );
+  if (mode !== "status") {
+    privateDir(root);
+    privateDir(dir);
+  }
   if (resuming)
     check(fileURLToPath(import.meta.url) === realpathSync(dir) + "/resume.mjs");
   const { signer, recipient } = await deviceKeys(
     dir + "/identity.json",
-    { origin, name, ...config },
+    descriptor || { origin, name, ...config },
     mode === "register",
   );
   const controller = new AbortController(),
     { signal } = controller;
   for (const sig of ["SIGTERM", "SIGINT"])
     process.once(sig, () => controller.abort());
-  const invoke = async (body,mandate) =>
-    boundedJSON(origin + "/api/companion", {
-      headers: {
-        ...await companionHeaders(origin,signer,body,mandate),
-        origin,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "User-Agent": userAgent,
+  const invoke = async (body, mandate) =>
+    boundedJSON(
+      origin + "/api/companion",
+      {
+        headers: {
+          ...(await companionHeaders(origin, signer, body, mandate)),
+          origin,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "User-Agent": userAgent,
+        },
+        method: "POST",
+        body: JSON.stringify(body),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
       },
-      method: "POST",
-      body: JSON.stringify(body),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-    });
+      body.body?.connections === true ? 524288 : undefined,
+    );
   const post = async (body) => {
-    const { challenge,mandate } = await invoke({ op: "challenge", pub: signer.pub });
-    return invoke(await companionProof(origin, signer, challenge, body),mandate);
+    const { challenge, mandate } = await invoke({
+      op: "challenge",
+      pub: signer.pub,
+    });
+    return invoke(await companionProof(origin, signer, challenge, body), mandate);
   };
+  if (mode === "status") {
+    let status = await post({ op: "status" });
+    if (status.connectionsAvailable && status.chats)
+      status = await post({ op: "status", connections: true });
+    const {
+      linked, removed, id, name, engine, chats, groups, pendingTurns,
+      groupPendingTurns, connections,
+    } = status;
+    const result = linked
+      ? {
+          linked, id, name, engine, chats, groups, pendingTurns, groupPendingTurns,
+          connections: connections ?? [],
+        }
+      : { linked: false, removed: removed === true };
+    process.stdout.write(JSON.stringify(result) + "\n");
+    return;
+  }
   if (mode === "topic") {
     check(!foreground && !process.stdin.isTTY);
     let data = "";
@@ -4897,20 +4935,22 @@ async function main() {
   if (["help", "--help", "-h"].includes(process.argv[2])) {
     const intro = ja
       ? "Node.js は常駐接続に使います。単発の登録・確認・返信には Python 3 を使ってください。"
-      : "Node.js runs the companion. For one-shot register, status, poll and send, use Python 3.";
+      : "Node.js runs the companion. Use Python 3 for one-shot registration, polling and sending.";
     process.stdout.write(
       [
         intro,
         "python3 waa-session.mjs --help",
         "node waa-session.mjs register [NAME]",
         "node waa-session.mjs listen [NAME]",
+        "node waa-session.mjs status [NAME] --json",
         "",
       ].join("\n"),
     );
     return;
   }
   if (
-    ["status", "poll", "send", "judge", "watch"].includes(process.argv[2]) ||
+    (process.argv[2] === "status" && process.argv.at(-1) !== "--json") ||
+    ["poll", "send", "judge", "watch"].includes(process.argv[2]) ||
     (["topic", "register"].includes(process.argv[2]) &&
       process.argv.slice(3).some((arg) => /^--state-dir(?:=|$)/.test(arg)))
   ) {
@@ -4936,7 +4976,7 @@ async function main() {
         Object.hasOwn(profiles, tool) &&
         !profiles[tool][3],
     );
-  if (["register", "listen", "resume", "topic"].includes(mode))
+  if (["register", "listen", "resume", "topic", "status"].includes(mode))
     return companionMain(mode);
   if (mode === "connect") return connect();
   if (mode === "bind") return bind();
@@ -5845,7 +5885,7 @@ def _http_open(origin, path, method="GET", body=None, headers=None, timeout=15):
     return opener.open(req, timeout=timeout)
 
 
-def _http_post_json(origin, path, body, proof_headers=None, timeout=15):
+def _http_post_json(origin, path, body, proof_headers=None, timeout=15, max_bytes=131072):
     try:
         with _http_open(
             origin,
@@ -5856,8 +5896,8 @@ def _http_post_json(origin, path, body, proof_headers=None, timeout=15):
             timeout=timeout,
         ) as resp:
             _check(resp.status == 200, "http status")
-            data = resp.read(131073)
-            _check(len(data) <= 131072, "response too large")
+            data = resp.read(max_bytes + 1)
+            _check(len(data) <= max_bytes, "response too large")
             return json.loads(data.decode("utf-8"))
     except urllib.error.HTTPError as err:
         raise _WaaError("http " + str(err.code)) from None
@@ -5881,7 +5921,8 @@ def _companion_post(origin, signer, body):
         headers = {"DPoP": _b64u_encode(claims) + "." + _b64u_encode(signature)}
         if mandate:
             headers["X-Passgrant-Mandate"] = mandate
-        return _http_post_json(origin, "/api/companion", data, headers, timeout)
+        max_bytes = 524288 if data.get("body", {}).get("connections") is True else 131072
+        return _http_post_json(origin, "/api/companion", data, headers, timeout, max_bytes)
     ch = invoke({"op": "challenge", "pub": signer["pub"]})
     challenge = ch.get("challenge")
     _b64u_decode(challenge, 32)
@@ -8575,6 +8616,8 @@ def _waa_py_main():
                         )
                         return
                 st = post({"op": "status"})
+                if st.get("connectionsAvailable") and st.get("chats"):
+                    st = post({"op": "status", "connections": True})
                 if st.get("removed"):
                     state["linked"] = False
                     state["pending"] = {}
@@ -8608,6 +8651,7 @@ def _waa_py_main():
                     "groups": st.get("groups", 0),
                     "pendingTurns": st.get("pendingTurns", 0),
                     "groupPendingTurns": st.get("groupPendingTurns", 0),
+                    "connections": st.get("connections", []),
                     "awaitingLocalReply": list(state["pending"].keys()),
                     "stateDir": device_dir,
                     "judge": judge_summary,

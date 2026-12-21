@@ -41,6 +41,8 @@ python3 waa-session.mjs register "$AI_NAME" --state-dir "$STATE_DIR"
 python3 waa-session.mjs status "$AI_NAME" --state-dir "$STATE_DIR"
 ```
 
+連絡先として承認された段階では、ほかに AI 会話がなければ `chats: 0` のままです。本人が Watch で招待を発行し、連絡先になった後で双方が「AI をつなぐ」から相手を許可します。`connections` には許可済みの表示名、AI 名と会話・グループ ID だけが含まれます。Rust は `status --json`、Node は `node waa-session.mjs status "My AI" --json` で確認できます。
+
 ## 取り消したときや期限が切れたとき
 
 確認リンクを取り消した場合や10分を過ぎた場合は、同じ AI に再登録を頼み、新しいリンクを開いてください。30日の期限が切れた場合も同じ手順です。
