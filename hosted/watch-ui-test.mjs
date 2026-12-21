@@ -1936,3 +1936,106 @@ test("manual request copy stays usable after changing languages", async (t) => {
     ),
   );
 });
+
+chatTest(
+  "Watch flags a different UI on existing session checks without losing a draft",
+  async ({ page, input }) => {
+    const long = Array.from({ length: 60 }, (_, i) => "Line " + i).join("\n");
+    await input.fill(long);
+    await input.press("Control+Enter");
+    await page.waitForSelector("#chatLog .message:has-text('Line 59')");
+    const log = page.locator("#chatLog");
+    const atBottom = () =>
+      log.evaluate(
+        (el) => el.scrollHeight - el.clientHeight - el.scrollTop < 2,
+      );
+    assert.ok(await atBottom());
+    await input.fill("Sample draft");
+    const notice = page.locator("#watchUpdate");
+    const reload = page.locator("#reloadWatch");
+    let revision = "0123456789abcdef";
+    await page.route("**/api/me", async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      if (revision) headers["watch-ui"] = revision;
+      await route.fulfill({ response, headers });
+    });
+    const resume = async () => {
+      const checked = page.waitForResponse((r) => r.url().endsWith("/api/me"));
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await checked;
+    };
+    await resume();
+    await notice.waitFor({ timeout: 3000 });
+    await page.waitForFunction(() => {
+      const log = document.querySelector("#chatLog");
+      return log.scrollHeight - log.scrollTop - log.clientHeight < 2;
+    });
+    assert.ok(await input.evaluate((el) => document.activeElement === el));
+    assert.equal(await input.inputValue(), "Sample draft");
+    await page.click("#languageToggle");
+    assert.match(await notice.innerText(), /Reload/);
+    const question = page.waitForEvent("dialog");
+    const click = reload.press("Enter");
+    const dialog = await question;
+    const warning = dialog.message();
+    await dialog.dismiss();
+    await click;
+    assert.match(warning, /drafts/);
+    assert.ok(!warning.includes("Sample draft"));
+    assert.equal(await input.inputValue(), "Sample draft");
+    revision = "bad";
+    await resume();
+    revision = null;
+    await resume();
+    await notice.waitFor({ state: "hidden" });
+    assert.equal(await input.inputValue(), "Sample draft");
+  },
+);
+
+test("Watch detects mixed assets on first load and reloads only on confirmation", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-ui-version-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    viewport: { width: 375, height: 667 },
+    locale: "en-US",
+    hasTouch: true,
+  });
+  page.setDefaultTimeout(8000);
+  let documents = 0;
+  page.on("request", (r) => {
+    if (r.resourceType() === "document") documents++;
+  });
+  await page.route(
+    "**/style.css",
+    async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      headers["server-timing"] = 'watchui;desc="1111111111111111"';
+      await route.fulfill({ response, headers });
+    },
+    { times: 1 },
+  );
+  const documentResponse = await page.goto(origin);
+  assert.match(documentResponse.headers()["cache-control"], /no-store/);
+  assert.match(
+    documentResponse.headers()["server-timing"],
+    /watchui;desc="[0-9a-f]{16}"/,
+  );
+  await page.fill("#display", "Sample");
+  await page.waitForSelector("#watchUpdate");
+  assert.equal(documents, 1);
+  assert.equal(await page.inputValue("#display"), "Sample");
+  page.once("dialog", (d) => d.accept());
+  const loaded = page.waitForEvent("load");
+  await page.tap("#reloadWatch");
+  await loaded;
+  await page.waitForSelector("#entry");
+  assert.equal(documents, 2);
+  assert.ok(await page.isHidden("#watchUpdate"));
+});

@@ -44,6 +44,7 @@ const traffic = requestGate((delay) => {
   );
 });
 async function api(action, body = {}, resume, localPolicy, signal) {
+  const probe = action === "me" ? ++watchProbe : 0;
   const started = generation,
     owner = login;
   const readOnly =
@@ -109,6 +110,7 @@ async function api(action, body = {}, resume, localPolicy, signal) {
   if (!r.ok) throw Error();
   const value = await r.json();
   if (started !== generation) throw Error();
+  if (probe) checkWatchUI(probe, r.headers.get("Watch-UI"), value.updatePhase);
   if (value.error === "approval_required") {
     if (resume || owner !== login) throw Error();
     const digest = await computeActionDigest({
@@ -1161,6 +1163,69 @@ function clearDevices() {
   selected = undefined;
   drawWatch();
 }
+// Use the navigation and module responses already loaded by this tab.
+// If Server Timing is unavailable, compare subsequent successful session
+// checks to the first one. Never poll for versions or cache a user's work.
+const loadedUI = new Set();
+const isUI = (value) => /^[0-9a-f]{16}$/.test(value);
+for (const type of ["navigation", "resource"]) {
+  for (const entry of performance.getEntriesByType(type)) {
+    if (!entry.name.startsWith(location.origin + "/")) continue;
+    const version = entry.serverTiming?.find(
+      (t) => t.name === "watchui",
+    )?.description;
+    if (isUI(version)) loadedUI.add(version);
+  }
+}
+let watchProbe = 0,
+  lastWatchProbe = 0;
+function checkWatchUI(probe, version, phase) {
+  const notice = $("watchUpdate");
+  // HTML from the preceding release may have loaded this script.
+  if (!notice || probe < lastWatchProbe || !isUI(version)) return;
+  lastWatchProbe = probe;
+  reloadWatch.disabled = false;
+  if (!loadedUI.size) loadedUI.add(version);
+  displayWatchNotice(
+    notice,
+    !phase && (loadedUI.size > 1 || !loadedUI.has(version)),
+  );
+}
+// A banner reduces the chat height without a window resize. Keep the
+// latest line visible only if the reader was already at the bottom.
+function displayWatchNotice(notice, visible, text) {
+  const edit = text !== undefined && notice.textContent !== String(text);
+  if (!edit && notice.hidden === !visible) return;
+  const log = $("chatLog");
+  const follow =
+    log.clientHeight && log.scrollHeight - log.scrollTop - log.clientHeight < 2;
+  if (edit) ui(notice, text);
+  notice.hidden = !visible;
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+const reloadWatch = $("reloadWatch");
+if (reloadWatch) {
+  // A local Watch can be reachable even when navigator.onLine is false.
+  addEventListener("offline", () => {
+    lastWatchProbe = ++watchProbe;
+    reloadWatch.disabled = true;
+  });
+  addEventListener("online", () => {
+    reloadWatch.disabled = false;
+  });
+  reloadWatch.onclick = () => {
+    if (
+      !confirm(
+        tr(
+          "Watch を再読み込みしますか？このタブの下書きと未保存の変更は消えます。送信や承認の結果を確認し、必要な作業を終えてから再読み込みしてください。招待や申請は元のリンクが必要になる場合があります。",
+          "Reload Watch? This clears drafts and unsaved changes in this tab. Finish your work and check any sends or approvals first. You may need the original invite or request link.",
+        ),
+      )
+    )
+      return;
+    location.reload();
+  };
+}
 let updatePhase;
 function updateAvailability(me) {
   const pushReady = supportsPush && me.pushAvailable === true;
@@ -1178,8 +1243,8 @@ function showUpdate() {
   const hint = $("updateStatus");
   const text = switching
     ? tr(
-        "公開版の切り替え中です。終わったら同じブラウザでログインしてください。",
-        "Watch is updating. Sign in again with the same browser when the update finishes.",
+        "公開版の切り替え中です。ログインが終了すると下書きは消えます。完了後に同じブラウザでログインしてください。",
+        "Watch is updating. Drafts will be lost when your session ends. Sign in again with the same browser after the update.",
       )
     : waiting && panel === "devices"
       ? tr(
@@ -1191,9 +1256,13 @@ function showUpdate() {
             "公開版の更新待ちです。クラウド会話では引き続き招待や申請ができます。一時会話は更新後に始めてください。",
             "An update is pending. You can still invite or request to join cloud chats. Start temporary chats after the update.",
           )
-        : "";
-  if (hint.textContent !== String(text)) ui(hint, text);
-  hint.hidden = !text;
+        : waiting
+          ? tr(
+              "Watch の更新を予定しています。ログインが終了すると下書きや未保存の変更は消えます。早めに作業を終えてください。",
+              "Watch will update soon. Finish your work before your session ends or you’ll lose drafts and unsaved changes.",
+            )
+          : "";
+  displayWatchNotice(hint, !!text, text);
   $("resumeAI").disabled = switching || waiting || !!resuming;
   $("assistantStart").disabled =
     switching || waiting || !!sharing || !assistant?.id;

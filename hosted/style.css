@@ -5646,7 +5646,20 @@ body.in-chat > main {
   flex: 1;
   overflow: hidden;
 }
-body.in-chat > main > :is(#notice, #updateStatus, #traffic, #connectionStatus) {
+#watchUpdate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#reloadWatch {
+  margin: 0;
+  width: auto;
+}
+body.in-chat
+  > main
+  > :is(#notice, #watchUpdate, #updateStatus, #traffic, #connectionStatus) {
   flex: none;
   margin: 4px 8px;
   padding: 6px 10px;

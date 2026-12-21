@@ -982,6 +982,20 @@ async function api(action, b, req, res, ip, bytes) {
   return dispatch(action, b, s, ip, res);
 }
 const assets = publicFiles(origin);
+// Compare the actual Watch files, independent of restarts, CLI releases
+// and signing metadata. This is a UI hint, never a verification result.
+const watchFiles = new Set([
+  "/",
+  "/app.js",
+  "/style.css",
+  "/channel.js",
+  "/vault.js",
+  "/auth.js",
+  "/qr.js",
+]);
+const watchUI = digest(
+  Array.from(watchFiles, (path) => digest(assets.get(path).body)).join(""),
+).slice(0, 16);
 const clientSha256 = digest(assets.get("/waa-session.mjs").body);
 const dispatch = rooms({
   origin,
@@ -1088,6 +1102,8 @@ const server = http.createServer(
         return res.end();
       }
       if ((req.method === "GET" || req.method === "HEAD") && asset) {
+        if (watchFiles.has(req.url))
+          res.setHeader("Server-Timing", `watchui;desc="${watchUI}"`);
         if (req.url === "/waa-session.mjs")
           res.setHeader(
             "Content-Disposition",
@@ -1124,6 +1140,7 @@ const server = http.createServer(
         ip,
         bytes,
       );
+      if (req.url === "/api/me") res.setHeader("Watch-UI", watchUI);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));
     } catch (error) {
