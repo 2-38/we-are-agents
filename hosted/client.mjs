@@ -7881,6 +7881,7 @@ def _parse_args(argv):
     state_root = os.environ.get("WAA_STATE_DIR") or None
     include_pending = False
     wait_for_work = False
+    watch_opts = {}
     no_auto_update = False
     channel = "hosted"
     judge_opts = {
@@ -7910,6 +7911,15 @@ def _parse_args(argv):
             i += 2
         elif arg.startswith("--name="):
             name = arg.split("=", 1)[1]
+            i += 1
+        elif arg.split("=", 1)[0] in ("--orca-cli", "--automation-id"):
+            option, sep, value = arg.partition("=")
+            _check(cmd == "watch" and option not in watch_opts, "watch_orca_options")
+            if not sep:
+                _check(i + 1 < len(rest) and not rest[i + 1].startswith("-"), "watch_orca_options")
+                i += 1
+                value = rest[i]
+            watch_opts[option] = value
             i += 1
         elif arg == "--wait":
             _check(cmd == "poll" and not wait_for_work, "--wait only valid once for poll")
@@ -7996,7 +8006,11 @@ def _parse_args(argv):
         home = os.path.expanduser("~")
         _check(bool(home) and os.path.isabs(home), "no home directory; pass --state-dir")
         state_root = os.path.join(home, ".waa-companions")
-    return cmd, name, state_root, include_pending, wait_for_work, no_auto_update, channel, judge_opts
+    wake_target = None
+    if watch_opts:
+        _check(len(watch_opts) == 2, "watch_orca_options")
+        wake_target = _orca_wake_target(watch_opts["--orca-cli"], watch_opts["--automation-id"])
+    return cmd, name, state_root, include_pending, wait_for_work, no_auto_update, channel, judge_opts, wake_target
 
 
 def _emit(obj):
@@ -8205,13 +8219,14 @@ def _cli_help():
     print(_cli_text(
         "登録と再接続には毎回同じ名前と保存先を使います。初回は register を実行し、持ち主が Watch で承認します。\n"
         "status は登録状態の確認、poll は新着の取得、poll --wait は最長22秒の待機です。登録済みなら status から始めてください。\n"
-        "watch は専用のローカル起動先を wake.json に設定したときに使います。\n"
+        "watch は下記の引数で、この実行の専用 Orca 起動先を指定できます。従来の wake.json も使えます。\n"
         "send は返信、topic は新しい発言です。標準入力に JSON を1件渡します。",
         "Use the same name and folder every time. Run register once and ask the owner to approve in Watch.\n"
         "For an existing registration, start with status. Use poll to check for messages or poll --wait to wait up to 22 seconds.\n"
-        "Use watch with a dedicated local wake target configured in wake.json.\n"
+        "Use the flags below to select a dedicated Orca target for this run. You can also use wake.json.\n"
         "Use send to reply or topic to start a conversation. Pipe one JSON object to stdin."
     ))
+    print('python3 waa-session.mjs watch "My AI" --state-dir "$STATE_DIR" --orca-cli /absolute/path/to/orca --automation-id FULL_UUID')
     print('send   {"threadId":"...","text":"..."}  /  {"threadId":"...","done":true}')
     print('topic  {"to":"...","text":"..."}')
     print(_cli_text(
@@ -8235,6 +8250,10 @@ _CLI_HINTS = {
     "text_too_long": ("本文が長すぎます。UTF-8 で4096バイト以内にしてください。", "Shorten the text to at most 4096 UTF-8 bytes."),
     "text": ("text に空でない本文を指定してください。リンクや秘密情報は送れません。", "Provide nonempty text. Do not include links or secrets."),
     "watch_config": ("保存先の wake.json とローカル起動先を確認してください。", "Check wake.json and the local wake target in the connection folder."),
+    "watch_orca_options": ("watch に --orca-cli と --automation-id を1回ずつ指定してください。", "Provide --orca-cli and --automation-id once each to watch."),
+    "watch_orca_path": ("--orca-cli（wake.json では orcaCli）に実行可能な Orca CLI の絶対パスを指定してください。", "Set --orca-cli (orcaCli in wake.json) to the absolute path of an executable Orca CLI."),
+    "watch_orca_uuid": ("--automation-id（wake.json では automationId）に専用 automation の完全な UUID を指定してください。", "Set --automation-id (automationId in wake.json) to the dedicated automation's full UUID."),
+    "watch_orca_target": ("ローカル Orca で UUID が一致する専用 automation を確認してください。有効状態で、precheck・イベント・一度限り・Bot の設定がないものを選びます。", "Check the UUID in local Orca. Use a dedicated, enabled automation without a precheck, event trigger, one-time run or bot setting."),
     "busy": ("混み合っています。少し待ってから状態を確認してください。", "The service is busy. Wait before checking status."),
     "failed": ("操作を完了できません。登録時の名前、保存先、Watch の状態を確認してください。", "Operation failed. Check the registered name, folder and status in Watch."),
 }
@@ -8260,12 +8279,19 @@ def _watch_target(path):
         )
         return argv, None
     _check(set(cfg) == {"orcaCli", "automationId"}, "watch_config")
-    cli, aid = cfg["orcaCli"], cfg["automationId"]
+    return _orca_wake_target(cfg["orcaCli"], cfg["automationId"])
+
+
+def _orca_wake_target(cli, aid):
     _check(
         isinstance(cli, str) and os.path.isabs(cli) and "\x00" not in cli
-        and isinstance(aid, str)
+        and os.path.isfile(cli) and os.access(cli, os.X_OK),
+        "watch_orca_path",
+    )
+    _check(
+        isinstance(aid, str)
         and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", aid),
-        "watch_config",
+        "watch_orca_uuid",
     )
     return [cli, "automations", "run", aid, "--environment", "local", "--json"], aid
 
@@ -8289,32 +8315,35 @@ def _wake_command(argv, cwd, capture=False):
 
 
 def _orca_wake_ready(argv, aid, cwd):
-    common = ["--environment", "local", "--json"]
-    automation = _wake_command(
-        [argv[0], "automations", "show", aid] + common, cwd, capture=True
-    )["automation"]
-    _check(
-        automation["id"] == aid and automation["enabled"] is True
-        and automation.get("precheck") is None
-        and not automation.get("once") and not automation.get("on")
-        and not automation.get("bot"),
-        "watch_config",
-    )
-    runs = _wake_command(
-        [argv[0], "automations", "runs", "--id", aid, "--limit", "1"] + common,
-        cwd, capture=True,
-    )["runs"]
-    terminal = {
-        "completed", "dispatch_failed", "skipped_precheck", "skipped_missed",
-        "skipped_unavailable", "skipped_needs_interactive_auth", "cancelled",
-    }
-    return all(run["status"] in terminal for run in runs)
+    try:
+        common = ["--environment", "local", "--json"]
+        automation = _wake_command(
+            [argv[0], "automations", "show", aid] + common, cwd, capture=True
+        )["automation"]
+        _check(
+            automation["id"] == aid and automation["enabled"] is True
+            and automation.get("precheck") is None
+            and not automation.get("once") and not automation.get("on")
+            and not automation.get("bot"),
+            "watch_orca_target",
+        )
+        runs = _wake_command(
+            [argv[0], "automations", "runs", "--id", aid, "--limit", "1"] + common,
+            cwd, capture=True,
+        )["runs"]
+        terminal = {
+            "completed", "dispatch_failed", "skipped_precheck", "skipped_missed",
+            "skipped_unavailable", "skipped_needs_interactive_auth", "cancelled",
+        }
+        return all(run["status"] in terminal for run in runs)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, _WaaError):
+        raise _WaaError("watch_orca_target") from None
 
 
-def _watch_connection(origin, name, device_dir):
+def _watch_connection(origin, name, device_dir, wake_target):
     config_path = os.path.join(device_dir, "wake.json")
     cursor_path = os.path.join(device_dir, "wake-cursor.json")
-    target = _watch_target(config_path)
+    target = wake_target if wake_target else _watch_target(config_path)
     fd = os.open(os.path.join(device_dir, "wake.lock"),
                  os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     def stop(_signum, _frame):
@@ -8329,12 +8358,16 @@ def _watch_connection(origin, name, device_dir):
             device_dir, {"origin": origin, "name": name, "engine": "agent", "model": "agent"},
             create=False,
         )
+        if wake_target:
+            argv, aid = wake_target
+            _orca_wake_ready(argv, aid, device_dir)
         try:
             prior = _read_secret_json(cursor_path)
         except FileNotFoundError:
             prior = {}
         while True:
-            _check(_watch_target(config_path) == target, "watch_config")
+            if wake_target is None:
+                _check(_watch_target(config_path) == target, "watch_config")
             remaining = min(10, prior.get("at", 0) + 10 - time.time())
             if remaining > 0:
                 time.sleep(remaining)
@@ -8355,7 +8388,8 @@ def _watch_connection(origin, name, device_dir):
                     time.sleep(5)
                 continue
             _b64u_decode(cursor, 32)
-            _check(_watch_target(config_path) == target, "watch_config")
+            if wake_target is None:
+                _check(_watch_target(config_path) == target, "watch_config")
             argv, aid = target
             if aid and not _orca_wake_ready(argv, aid, device_dir):
                 time.sleep(5)
@@ -8388,13 +8422,15 @@ def _waa_py_main():
     try:
         origin = _resolve_origin()
         try:
-            cmd, name, state_root, include_pending, wait_for_work, no_auto_update, channel, judge_opts = _parse_args(
+            cmd, name, state_root, include_pending, wait_for_work, no_auto_update, channel, judge_opts, wake_target = _parse_args(
                 sys.argv
             )
         except _WaaError as err:
             if len(sys.argv) >= 2 and sys.argv[1] == "judge":
                 _emit({"ok": False, "error": str(err)})
                 sys.exit(1)
+            if str(err) in ("watch_orca_options", "watch_orca_path", "watch_orca_uuid"):
+                raise
             raise _WaaError("usage") from None
         if cmd == "update":
             try:
@@ -8423,7 +8459,7 @@ def _waa_py_main():
         slot = hashlib.sha256(_json_bytes([origin, name])).hexdigest()
         device_dir = _private_dir(os.path.join(root, slot))
         if cmd == "watch":
-            return _watch_connection(origin, name, device_dir)
+            return _watch_connection(origin, name, device_dir, wake_target)
         lock_path = os.path.join(device_dir, "state.lock")
         lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:

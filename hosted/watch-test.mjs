@@ -21,6 +21,115 @@ test("the downloadable CLI also parses as Python", () => {
   );
 });
 
+test("one-command Orca watch uses the registered identity and only a fixed local target", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "waa-watch-flags-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, "waa-session.mjs");
+  writeFileSync(script, clientSource("https://invalid.example"));
+  execFileSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      `
+import contextlib, io, json, os, pathlib, runpy, subprocess, sys, types
+
+os.umask(0o077)
+script = pathlib.Path(sys.argv[1])
+root = script.parent / "state"
+root.mkdir()
+ns = runpy.run_path(str(script))["_waa_py_main"].__globals__
+origin = "https://invalid.example"
+name = "Synthetic Agent"
+slot = root / ns["hashlib"].sha256(ns["_json_bytes"]([origin, name])).hexdigest()
+slot.mkdir()
+signer, _ = ns["_load_or_create_keys"](
+    str(slot), {"origin": origin, "name": name, "engine": "agent", "model": "agent"}, create=True
+)
+aid = "60b85f75-2ad0-4571-ade5-513d189b1cef"
+orca = script.parent / "synthetic-orca"
+log = slot / "calls"
+orca.write_text("#!" + sys.executable + "\\n" + """
+import json, pathlib, sys
+op = sys.argv[2]
+aid = "60b85f75-2ad0-4571-ade5-513d189b1cef"
+assert sys.argv[1] == "automations"
+assert sys.argv[-3:] == ["--environment", "local", "--json"]
+with open("calls", "a") as f:
+    print(op, file=f)
+mode = pathlib.Path("mode").read_text()
+if op == "show":
+    assert sys.argv[3:-3] == [aid]
+    result = {"automation": {"id": aid, "enabled": mode != "disabled",
+                              "precheck": {} if mode == "precheck" else None}}
+elif op == "runs":
+    assert sys.argv[3:-3] == ["--id", aid, "--limit", "1"]
+    result = {"runs": [{"status": "running"}] if mode == "busy" else []}
+else:
+    assert op == "run" and sys.argv[3:-3] == [aid] and mode == "ready"
+    result = {}
+print(json.dumps({"result": result}))
+""")
+orca.chmod(0o700)
+base = [str(script), "watch", name, "--state-dir", str(root)]
+flags = ["--orca-cli", str(orca), "--automation-id", aid]
+for lang in ("C", "ja_JP.UTF-8"):
+    env = {**os.environ, "LC_ALL": lang}
+    for args, code, field in [
+        (flags[:-2], "watch_orca_options", "--automation-id"),
+        (["--orca-cli", "./orca", *flags[2:]], "watch_orca_path", "--orca-cli"),
+        ([*flags[:-1], "60b85f75"], "watch_orca_uuid", "--automation-id"),
+    ]:
+        bad = subprocess.run([sys.executable, "-I", *base, *args], env=env, capture_output=True)
+        assert bad.returncode == 1 and not bad.stdout
+        err = json.loads(bad.stderr)
+        assert err["code"] == code and field in err["message"], err
+    help_text = subprocess.check_output([sys.executable, "-I", str(script), "watch", "--help"], env=env).decode()
+    assert "--orca-cli" in help_text and "--automation-id" in help_text
+assert not log.exists()
+
+cursor = ns["_b64u_encode"](bytes(32))
+for mode, expected in [
+    ("precheck", ["show"]),
+    ("disabled", ["show"]),
+    ("busy", ["show", "runs", "show", "runs"]),
+    ("ready", ["show", "runs", "show", "runs", "run"]),
+]:
+    (slot / "mode").write_text(mode)
+    def post(actual_origin, actual_signer, body):
+        assert mode in ("ready", "busy"), "invalid target must fail before polling"
+        assert actual_origin == origin and actual_signer["pub"] == signer["pub"]
+        assert body["notice"] is True
+        if mode == "busy":
+            assert not body.get("after")
+        if body.get("after") or (mode == "busy" and log.read_text().splitlines() == expected):
+            raise KeyboardInterrupt
+        return {"notice": cursor}
+
+    ns["_companion_post"] = post
+    ns["time"] = types.SimpleNamespace(time=lambda: 100, sleep=lambda seconds: None)
+    sys.argv[:] = base + flags
+    errors = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(errors):
+            ns["_waa_py_main"]()
+        assert mode in ("busy", "ready")
+    except SystemExit as err:
+        assert mode in ("precheck", "disabled") and err.code == 1
+        assert json.loads(errors.getvalue())["code"] == "watch_orca_target"
+    assert log.read_text().splitlines() == expected
+    log.unlink()
+    assert not (slot / "wake.json").exists()
+`,
+      script,
+    ],
+    {
+      env: { HOME: dir, PATH: process.env.PATH },
+      timeout: 12000,
+    },
+  );
+});
+
 const key = () => encode(crypto.getRandomValues(new Uint8Array(32)));
 const entry = {
   name: "架空の相手",
