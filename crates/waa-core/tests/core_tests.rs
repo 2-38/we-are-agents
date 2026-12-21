@@ -11,7 +11,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use waa_core::bootstrap::{checked_archive, load_lock};
-use waa_core::network::{read_ndjson_response, read_ndjson_response_bounded};
+use waa_core::network::{
+    MAX_NDJSON_LINE_BYTES, read_ndjson_response, read_ndjson_response_bounded,
+};
 use waa_core::runtime::{prepare_network, read_invite_file, relay_url, ticket_relay};
 use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 
@@ -447,14 +449,83 @@ fn network_ndjson_enforces_maximum_line_size_without_unbounded_reads() {
     let err = read_ndjson_response_bounded(&mut over_by_one, 1, exact.len() - 1).unwrap_err();
     assert!(matches!(
         err,
-        NetworkError::Protocol(ref msg) if msg.contains("maximum line size")
+        NetworkError::Disconnected(ref msg) if msg.contains("maximum line size")
     ));
+    assert!(err.is_recoverable_transport());
 
     // Unterminated infinite stream stops immediately once the limit is exceeded.
     let mut endless = BufReader::new(std::io::repeat(b'a'));
     let err = read_ndjson_response_bounded(&mut endless, 1, 128).unwrap_err();
     assert!(matches!(
         err,
-        NetworkError::Protocol(ref msg) if msg.contains("maximum line size")
+        NetworkError::Disconnected(ref msg) if msg.contains("maximum line size")
     ));
+
+    // Worst-case legitimate `inbox` response (64 messages x 65,536-byte bodies duplicated in
+    // `messages[].body` and `text`, even with 6x JSON control-char escaping) must fit under
+    // `MAX_NDJSON_LINE_BYTES`.
+    let max_body_escaped = serde_json::to_string(&"\x01".repeat(65_536)).unwrap();
+    let worst_case_inbox_estimate = 64 * (max_body_escaped.len() * 2 + 1024) + 1024;
+    assert!(
+        worst_case_inbox_estimate <= MAX_NDJSON_LINE_BYTES,
+        "MAX_NDJSON_LINE_BYTES ({MAX_NDJSON_LINE_BYTES}) must accommodate worst-case inbox ({worst_case_inbox_estimate})"
+    );
+}
+
+#[test]
+fn network_client_drops_desynchronized_connection_on_oversized_line_and_recovers() {
+    let dir = tempfile::Builder::new()
+        .prefix("waa-oversize-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sock_path = dir.path().join("waa.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+
+        // Connection 1: return an oversized NDJSON response followed by trailing bytes.
+        let (mut stream1, _) = listener.accept().unwrap();
+        let mut reader1 = BufReader::new(stream1.try_clone().unwrap());
+        let mut line1 = String::new();
+        reader1.read_line(&mut line1).unwrap();
+        let req1: Value = serde_json::from_str(&line1).unwrap();
+        assert_eq!(req1["op"], "inbox");
+        let oversized = format!(
+            "{}\n",
+            json!({"id": req1["id"], "ok": true, "result": {"blob": "x".repeat(512)}})
+        );
+        let _ = stream1.write_all(oversized.as_bytes());
+        let _ = stream1.flush();
+
+        // Connection 2: client must have dropped connection 1 and reconnected cleanly for the next RPC.
+        let (mut stream2, _) = listener.accept().unwrap();
+        let mut reader2 = BufReader::new(stream2.try_clone().unwrap());
+        let mut line2 = String::new();
+        reader2.read_line(&mut line2).unwrap();
+        let req2: Value = serde_json::from_str(&line2).unwrap();
+        assert_eq!(req2["op"], "who");
+        assert_eq!(req2["id"], 1);
+        let reply2 = format!(
+            "{}\n",
+            json!({"id": req2["id"], "ok": true, "result": {"machine": "recovered"}})
+        );
+        stream2.write_all(reply2.as_bytes()).unwrap();
+        stream2.flush().unwrap();
+    });
+
+    let mut client = NetworkClient::connect(dir.path())
+        .unwrap()
+        .with_max_line_bytes(128);
+    let err = client.request("inbox", Map::new()).unwrap_err();
+    assert!(matches!(
+        err,
+        NetworkError::Disconnected(ref msg) if msg.contains("maximum line size")
+    ));
+    assert!(err.is_recoverable_transport());
+
+    // Subsequent RPC succeeds cleanly on a fresh connection without reading stale trailing bytes.
+    let recovered = client.request("who", Map::new()).unwrap();
+    assert_eq!(recovered["machine"], "recovered");
+    server.join().unwrap();
 }
