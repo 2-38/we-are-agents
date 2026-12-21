@@ -2628,7 +2628,7 @@ a.button,
   margin: 0;
   padding: 0 14px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--kan-radius-md);
   background-color: var(--kan-accent-fill);
   background-image: var(--kan-gloss);
   color: var(--kan-on-accent);
@@ -2669,6 +2669,15 @@ a.button,
 .download,
 .kan-btn {
   font-weight: 600;
+}
+/* One size scale for every button: 32 (.small), 40 (default), 48 (.large).
+   The kit's 44/38/52 sizes and 12px large corners are reset so kit and hosted buttons line up. */
+.kan-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: var(--kan-radius-md);
+  font-size: 14px;
+  line-height: 20px;
 }
 .sub.kan-btn,
 .sub.kan-btn:hover:not(:disabled),
@@ -2734,7 +2743,7 @@ textarea {
   padding: 0 12px;
   min-height: 40px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--kan-radius-md);
   /* One flat surface with a 1px outline. The kit's gloss darkens the bottom of a field into a gray bar. */
   background-color: var(--kan-surface);
   background-image: none;
@@ -2912,12 +2921,14 @@ details[open] > summary {
 .codebox > p:last-of-type {
   margin-bottom: 0;
 }
+/* Cards and lists share one flat 1px outline, one radius and a 20px inset. */
 .card {
   margin: 0 0 16px;
-  padding: 20px 24px;
+  padding: 20px;
+  border: 0;
   border-radius: var(--kan-radius-lg);
   background-color: var(--kan-surface);
-  box-shadow: var(--kan-shadow-card);
+  box-shadow: var(--ring);
 }
 .card > h2,
 .group-head h2 {
@@ -3134,7 +3145,7 @@ details[open] > summary {
 }
 .rows:not(:empty) {
   margin: 12px 0 16px;
-  border-radius: 12px;
+  border-radius: var(--kan-radius-md);
   box-shadow: var(--ring);
   overflow: hidden;
 }
@@ -3335,6 +3346,11 @@ footer a:hover {
   max-width: 640px;
   margin: 0 auto;
   padding: 48px 24px 72px;
+}
+/* A tab opened from its address (#account after a reload or from a link) starts at the top, as a
+   click on the tab does: the browser's jump to the section would otherwise scroll past its top space. */
+main > section:is(.page, .chat-view) {
+  scroll-margin-top: 100vh;
 }
 .center {
   max-width: 380px;
@@ -4173,9 +4189,10 @@ main:has(> .chat-view:not([hidden])) {
 /* Conversation choices */
 #empty {
   width: 100%;
-  max-width: 680px;
+  max-width: 640px;
   margin: 0 auto;
-  padding: 28px 24px 48px;
+  /* Same column and top space as .page, so the title stays put when switching tabs. */
+  padding: 48px 24px 72px;
 }
 #empty > p {
   margin: 6px 0 0;
@@ -4185,15 +4202,15 @@ main:has(> .chat-view:not([hidden])) {
   margin: 20px 0 0;
   padding: 0;
   list-style: none;
-  border-radius: 12px;
+  border-radius: var(--kan-radius-lg);
   box-shadow: var(--ring);
 }
 .starts > li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 16px;
-  align-items: start;
-  padding: 14px 18px;
+  align-items: center;
+  padding: 16px 20px;
   border-top: 1px solid var(--gray-a-400);
 }
 .starts > li:first-child,
@@ -4222,9 +4239,10 @@ main:has(> .chat-view:not([hidden])) {
 #nicknameField {
   margin: 20px 0;
 }
-.namePrompt button,
-.shareActions button {
-  min-height: 44px;
+.namePrompt button {
+  min-height: 32px;
+  margin: -6px -10px -6px 0;
+  padding: 0 10px;
 }
 .shareActions {
   display: flex;
@@ -4260,7 +4278,7 @@ main:has(> .chat-view:not([hidden])) {
 .starts .state:empty {
   display: none;
 }
-.starts > li > a.button {
+.starts > li > :is(a.button, button) {
   align-self: center;
 }
 #joinInvite {
@@ -4635,17 +4653,19 @@ main:has(> .chat-view:not([hidden])) {
     margin-left: 0;
   }
   #empty {
-    padding: 16px 14px 36px;
+    padding: 20px 16px 48px;
   }
   .starts > li {
     grid-template-columns: minmax(0, 1fr);
-    padding: 12px 14px;
+    padding: 14px 16px;
   }
-  .starts > li > a.button {
+  .starts > li > :is(a.button, button) {
     grid-column: 1;
     justify-self: stretch;
-    min-height: 44px;
     margin-top: 12px;
+  }
+  #empty .cloudRow {
+    padding: 12px 16px;
   }
   /* Conversations: one pane at a time */
   .chat-view {
@@ -4731,7 +4751,7 @@ main:has(> .chat-view:not([hidden])) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 4px;
   margin: 24px 0 16px;
-  border-radius: 12px;
+  border-radius: calc(var(--kan-radius-md) + 4px);
   background: var(--gray-a-100);
 }
 /* A segmented switch: the unchosen half is flat text on the track, only the chosen half is raised.
@@ -4739,7 +4759,7 @@ main:has(> .chat-view:not([hidden])) {
 .modeChoice button,
 .modeChoice button:hover:not(:disabled) {
   padding: 0 8px;
-  min-height: 44px;
+  min-height: 40px;
   border-color: transparent;
   background: transparent;
   box-shadow: none;
@@ -4802,7 +4822,7 @@ main:has(> .chat-view:not([hidden])) {
   margin: 22px 0 8px;
 }
 .cloudRows {
-  border-radius: 12px;
+  border-radius: var(--kan-radius-lg);
   box-shadow: var(--ring);
   overflow: hidden;
 }
@@ -4814,7 +4834,7 @@ button.cloudRow {
   justify-content: space-between;
   gap: 6px 12px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 12px 20px;
   text-align: start;
   border-radius: 0;
   min-height: 54px;
@@ -4852,7 +4872,7 @@ button.cloudRow:focus-visible {
   flex-wrap: wrap;
 }
 .cloudRow > div button {
-  min-height: 44px;
+  min-height: 32px;
   padding: 0 10px;
 }
 .chatBadge,
@@ -5265,9 +5285,11 @@ header .bar #languageToggle + :last-child {
   margin: 14px 0;
   color: var(--gray-900);
 }
+#personalInvite {
+  margin-top: 12px;
+}
 #showOtherMethods {
-  width: 100%;
-  margin: 12px auto;
+  margin: 16px 0 0 -14px;
 }
 
 /* Treat the legacy invite-only connection as a secondary action. */
@@ -5358,9 +5380,6 @@ header .bar #languageToggle + :last-child {
 }
 #personalIntro {
   font-size: 15px;
-}
-#personalPanel + #showOtherMethods {
-  min-height: 44px;
 }
 #personalPanel:has(#personalConnected:not([hidden])) {
   margin-bottom: 18px;

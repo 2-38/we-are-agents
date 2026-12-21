@@ -2007,6 +2007,100 @@ test("signed-in buttons share one outline, weight and shadow without a glow", as
   }
 });
 
+test("signed-in tabs share one column, one button scale and one flat card style", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-rhythm-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const br = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => br.close());
+  const ctx = await br.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await addVirtualAuth(cdp);
+  await page.goto(origin);
+  await page.fill("#display", "そろえる");
+  await page.click("#register");
+  await page.waitForSelector("#navigation");
+  const headings = [];
+  const odd = [];
+  for (const hash of ["#watch", "#setup", "#devices", "#history", "#account"]) {
+    await page.click(`nav a[href="${hash}"]`);
+    await page.locator(`section${hash}:not([hidden])`).waitFor();
+    await page.waitForTimeout(150);
+    const m = await page.evaluate(() => {
+      const shown = (e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden";
+      };
+      const h1 = [...document.querySelectorAll("main h1")].find(shown);
+      const r = h1.getBoundingClientRect();
+      const buttons = [...document.querySelectorAll("main button, main a.button")]
+        .filter(shown)
+        .filter((b) => !b.closest("#threads, .cloudRow, #chatMode") && !b.matches(".cloudRow"))
+        .map((b) => {
+          const s = getComputedStyle(b);
+          return { name: b.textContent.trim().slice(0, 16), height: Math.round(b.getBoundingClientRect().height), radius: s.borderTopLeftRadius };
+        });
+      const boxes = [...document.querySelectorAll("main .card, main .starts, main .cloudRows:not(:empty)")]
+        .filter(shown)
+        .map((e) => {
+          const s = getComputedStyle(e);
+          const pad = e.matches(".starts, .cloudRows") ? getComputedStyle(e.firstElementChild).paddingLeft : s.paddingLeft;
+          return { name: e.className.slice(0, 24), border: s.borderTopWidth, radius: s.borderTopLeftRadius, shadow: s.boxShadow, pad };
+        });
+      return { x: Math.round(r.left), y: Math.round(r.top + scrollY), buttons, boxes };
+    });
+    headings.push(`${m.x},${m.y}`);
+    for (const b of m.buttons) {
+      if (![32, 40, 48].includes(b.height) || b.radius !== "10px") odd.push(`${hash} button "${b.name}" ${b.height}px r${b.radius}`);
+    }
+    for (const b of m.boxes) {
+      // One 1px outline drawn outside the box: no extra border, no blurred drop shadow.
+      const flat = b.border === "0px" && /^\S.*\) 0px 0px 0px 1px$/.test(b.shadow) && !b.shadow.includes("), ");
+      if (!flat || b.radius !== "14px" || b.pad !== "20px") odd.push(`${hash} box .${b.name} b${b.border} r${b.radius} pad${b.pad} ${b.shadow.slice(0, 40)}`);
+    }
+  }
+  // On a phone the same scale holds, with a 16px inset.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const hash of ["#watch", "#account"]) {
+    await page.goto(origin + "/" + hash);
+    await page.locator(`section${hash}:not([hidden]) h1`).first().waitFor();
+    await page.waitForTimeout(150);
+    const phone = await page.evaluate(() =>
+      [...document.querySelectorAll("main button, main a.button, main .card, main .starts > li")]
+        .filter((e) => e.getBoundingClientRect().height > 0 && !e.closest("#threads, .cloudRow, #chatMode"))
+        .map((e) => {
+          const s = getComputedStyle(e);
+          return e.matches("button, a.button")
+            ? [32, 40, 48].includes(Math.round(e.getBoundingClientRect().height)) ? "" : `button "${e.textContent.trim().slice(0, 12)}" ${Math.round(e.getBoundingClientRect().height)}px`
+            : s.paddingLeft === "16px" ? "" : `box .${e.className.slice(0, 16)} pad${s.paddingLeft}`;
+        })
+        .filter(Boolean),
+    );
+    odd.push(...phone.map((p) => `phone ${hash} ${p}`));
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  // Opening a tab from its address (reload, shared link) shows it from the top, as a click does.
+  for (const hash of ["#account", "#devices"]) {
+    await page.goto(origin + "/" + hash);
+    await page.locator(`section${hash}:not([hidden]) h1`).first().waitFor();
+    await page.waitForTimeout(150);
+    headings.push(await page.evaluate(() => {
+      const r = [...document.querySelectorAll("main h1")].find((e) => e.getBoundingClientRect().height > 0).getBoundingClientRect();
+      return `${Math.round(r.left)},${Math.round(r.top)}`;
+    }));
+  }
+  // Switching tabs never moves the page title.
+  assert.deepEqual(new Set(headings).size, 1, headings.join(" | "));
+  assert.deepEqual(odd, []);
+  // In-page links on the guide still jump to their section.
+  await page.goto(origin + "/guide#tools");
+  await page.locator("#tools").waitFor();
+  await page.waitForTimeout(150);
+  assert.ok((await page.evaluate(() => scrollY)) > 0);
+});
+
 test("manual request copy stays usable after changing languages", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/waa-copy-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
