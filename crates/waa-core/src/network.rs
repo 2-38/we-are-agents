@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -6,6 +6,9 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use crate::error::NetworkError;
+
+/// Maximum NDJSON response line size accepted from the local engine socket (16 MiB).
+pub const MAX_NDJSON_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Transport abstraction for the local WAA engine IPC protocol.
 pub trait NetworkTransport: Send {
@@ -65,12 +68,34 @@ pub fn read_ndjson_response<R: BufRead>(
     reader: &mut R,
     expected_id: u64,
 ) -> Result<Value, NetworkError> {
+    read_ndjson_response_bounded(reader, expected_id, MAX_NDJSON_LINE_BYTES)
+}
+
+/// Bounded variant of [`read_ndjson_response`] enforcing a maximum line size in bytes.
+pub fn read_ndjson_response_bounded<R: BufRead>(
+    reader: &mut R,
+    expected_id: u64,
+    max_line_bytes: usize,
+) -> Result<Value, NetworkError> {
+    let limit = (max_line_bytes as u64).saturating_add(1);
     loop {
         let mut line = Vec::new();
         let read = reader
+            .by_ref()
+            .take(limit)
             .read_until(b'\n', &mut line)
             .map_err(NetworkError::Io)?;
-        if read == 0 || !line.ends_with(b"\n") {
+        if read == 0 {
+            return Err(NetworkError::Disconnected(
+                "Engine closed the connection before a complete response.".to_string(),
+            ));
+        }
+        if line.len() > max_line_bytes {
+            return Err(NetworkError::Protocol(
+                "Engine response exceeded maximum line size.".to_string(),
+            ));
+        }
+        if !line.ends_with(b"\n") {
             return Err(NetworkError::Disconnected(
                 "Engine closed the connection before a complete response.".to_string(),
             ));
@@ -78,10 +103,10 @@ pub fn read_ndjson_response<R: BufRead>(
         let response: Value = serde_json::from_slice(&line).map_err(|_| {
             NetworkError::Protocol("Invalid JSON response from engine.".to_string())
         })?;
+        if response.get("event").and_then(Value::as_str) == Some("deliver") {
+            continue;
+        }
         if response.get("id").and_then(Value::as_u64) != Some(expected_id) {
-            if response.get("event").and_then(Value::as_str) == Some("deliver") {
-                continue;
-            }
             return Err(NetworkError::Protocol(
                 "Unexpected engine response id.".to_string(),
             ));

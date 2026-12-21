@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::{BufReader, Cursor, Write};
 use std::os::unix::net::UnixListener;
 use std::thread;
 
@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use waa_core::bootstrap::{checked_archive, load_lock};
-use waa_core::network::read_ndjson_response;
+use waa_core::network::{read_ndjson_response, read_ndjson_response_bounded};
 use waa_core::runtime::{prepare_network, read_invite_file, relay_url, ticket_relay};
 use waa_core::{NetworkClient, NetworkError, NetworkTransport};
 
@@ -423,4 +423,38 @@ fn network_ndjson_skips_deliver_events_and_distinguishes_disconnect() {
     let res = client.request("who", Map::new()).unwrap();
     assert_eq!(res["machine"], "local-test");
     server.join().unwrap();
+}
+
+#[test]
+fn network_ndjson_skips_deliver_event_even_when_id_matches_expected() {
+    let stream = concat!(
+        "{\"event\":\"deliver\",\"id\":1,\"message\":{\"id\":\"m1\"}}\n",
+        "{\"id\":1,\"ok\":true,\"result\":{\"address\":\"alice/cli\"}}\n"
+    );
+    let mut cursor = Cursor::new(stream.as_bytes());
+    let result = read_ndjson_response(&mut cursor, 1).unwrap();
+    assert_eq!(result["address"], "alice/cli");
+}
+
+#[test]
+fn network_ndjson_enforces_maximum_line_size_without_unbounded_reads() {
+    let exact = "{\"id\":1,\"ok\":true,\"result\":{\"v\":\"ok\"}}\n";
+    let mut exact_cursor = Cursor::new(exact.as_bytes());
+    let ok = read_ndjson_response_bounded(&mut exact_cursor, 1, exact.len()).unwrap();
+    assert_eq!(ok["v"], "ok");
+
+    let mut over_by_one = Cursor::new(exact.as_bytes());
+    let err = read_ndjson_response_bounded(&mut over_by_one, 1, exact.len() - 1).unwrap_err();
+    assert!(matches!(
+        err,
+        NetworkError::Protocol(ref msg) if msg.contains("maximum line size")
+    ));
+
+    // Unterminated infinite stream stops immediately once the limit is exceeded.
+    let mut endless = BufReader::new(std::io::repeat(b'a'));
+    let err = read_ndjson_response_bounded(&mut endless, 1, 128).unwrap_err();
+    assert!(matches!(
+        err,
+        NetworkError::Protocol(ref msg) if msg.contains("maximum line size")
+    ));
 }
