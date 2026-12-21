@@ -1584,18 +1584,34 @@
         </div>
         <div class="card kan-card">
           <h2 data-en="Passkeys">パスキー</h2>
-          <p
-            data-en="Add a backup on a different device, such as a phone or security key. If you lose all your passkeys, you can’t recover your account."
-          >
-            別の保存先（スマホやセキュリティキー）に予備を作ってください。すべて失うと復旧できません。
+          <p data-en="Revoking a passkey blocks it from signing in here, signs out all browsers, and ends connections linked to those sessions. Registered chat AIs and their Passgrant delegations lose access. Approve those AIs again after signing back in.">
+            パスキーを失効すると、このサービスでそのキーでのログインができなくなり、全ブラウザーからログアウトして、セッションに紐づく接続が終了します。登録済みの会話用 AI と Passgrant 委任はアクセスできなくなります。ログインし直したあと、使う AI を再承認してください。
+          </p>
+          <p class="hint" data-en="Copies in your passkey provider remain, as do any data or chat keys already obtained.">
+            失効後も保存先にパスキーのコピーが残り、すでに取得されたデータや会話の鍵も残ります。
+          </p>
+          <h3 data-en="Switch from a shared passkey">共有パスキーから切り替える</h3>
+          <ol id="keySwitchSteps">
+            <li data-en="Verify with a registered passkey, then create a new one. In your browser’s prompt, choose a place only you can access. Make a note of the new passkey’s identifier and registration date.">
+              登録済みのキーで本人確認して新しいキーを作ります。ブラウザーの画面で、自分だけが使える保存先を選び、新しいキーの目印と登録日時を控えてください。
+            </li>
+            <li data-en="Sign out here and sign in with the new passkey. In Settings, check that the identifier and registration date next to “Used this time” match. If it supports PRF, also check that your conversations open in another browser or device.">
+              ここでログアウトし、新しいパスキーでログインします。設定で「今回使用」の目印と登録日時が控えと同じか確認してください。PRF 対応の場合は、別のブラウザーや端末で会話を開けることも確認してください。
+            </li>
+            <li data-en="With the new passkey marked “Used this time”, select “Verify and revoke” next to the old passkey. Check the old key’s identifier and registration date, then verify with the new passkey.">
+              新しいキーが「今回使用」になった状態で、古いキーの横にある「本人確認して失効」を選びます。古いキーの目印と登録日時を確認し、新しいキーで本人確認してください。
+            </li>
+          </ol>
+          <p class="hint" data-en="A passkey without PRF can sign you in. Chat keys saved locally can still be used in the original browser. To restore chat keys in another browser, you need PRF. To keep chat recovery, sync your chat keys to another PRF-capable passkey before revoking the only synced passkey. If revocation is urgent, you can review the impact and proceed. Keep at least one passkey you can use.">
+            PRF 非対応でもログインできます。ローカルに保存した会話の鍵は元のブラウザーで引き続き使えます。別のブラウザーで会話の鍵を復元するには PRF 対応が必要です。会話を復元できるよう、同期済みのキーが1本だけなら、失効する前に別の PRF 対応キーに同期してください。急ぐ場合は影響を確認して失効できます。使えるパスキーを少なくとも1本残してください。
           </p>
           <div id="keys" class="rows"></div>
           <button
-            data-en="Verify and add a backup"
+            data-en="Verify and add a passkey"
             id="add"
             class="sub kan-btn kan-btn-secondary"
           >
-            本人確認して予備を追加
+            本人確認してパスキーを追加
           </button>
           <p id="keyStatus" role="status"></p>
           <div id="backup"></div>
@@ -1607,28 +1623,13 @@
             <summary data-en="Backups and lost passkeys">
               予備の作り方と紛失時の手順
             </summary>
-            <ol>
-              <li
-                data-en="Verify with your current passkey and create a backup somewhere else. Synced copies of the same passkey count as one."
-              >
-                今のキーで本人確認し、別の保存先に予備を作ります。同期した同じキーは1本と数えます。
-              </li>
-              <li
-                data-en="Sign in with your backup. Note the identifier and registration date next to “Used this time”."
-              >
-                予備でログインし、「今回使用」の目印と登録日時を控えます。
-              </li>
-              <li
-                data-en="If you lose a passkey, check its identifier. Verify with a passkey you’ll keep to revoke the lost one. All devices will be signed out and disconnected."
-              >
-                紛失時は失ったキーの目印を確認し、残すキーで本人確認して失効します。全端末のログインと接続が終了します。
-              </li>
-            </ol>
+            <p data-en="Synced copies of the same passkey count as one. If you lose all your passkeys, you can’t recover your account.">
+              同期した同じキーは1本と数えます。すべてのパスキーを失うとアカウントを復旧できません。
+            </p>
             <p
-              data-en="Passkeys remain in your device’s settings. When your passkey supports PRF, cloud chat keys are encrypted with your passkey and open automatically on other devices. Otherwise, keys stay in the original browser. Transfer saved temporary chats from {0}."
+              data-en="After chat keys are synced to a PRF-capable passkey, you can open those chats on another device with that passkey. Transfer saved temporary chats from {0}."
             >
-              端末の管理画面にはパスキーが残ります。PRF
-              対応のパスキーではクラウド会話の鍵もパスキーで保護され、別の端末でも開けます。非対応のパスキーでは元のブラウザに鍵が残ります。保存した一時会話は<a
+              PRF 対応のパスキーに会話の鍵を同期すると、そのキーを使って別の端末でも会話を開けます。保存した一時会話は<a
                 data-en="History"
                 href="#history"
                 >履歴</a

@@ -77,6 +77,29 @@ async function addVirtualAuth(
   return authenticatorId;
 }
 
+async function assertPasskeySettingsFit(page, locale) {
+  await page.waitForSelector("#keys button");
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  const settings = page.locator("#keys").locator("..");
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 812 });
+      assert.ok(
+        await settings.evaluate(
+          (card) =>
+            document.documentElement.scrollWidth <= innerWidth &&
+            [
+              card,
+              ...card.querySelectorAll("#keys, #keys > div, #keys button"),
+            ].every((element) => element.scrollWidth <= element.clientWidth),
+        ),
+        `overflow in ${locale} ${colorScheme} passkey settings at ${width}px`,
+      );
+    }
+  }
+}
+
 async function wipeIndexedDb(page) {
   await page.evaluate(async () => {
     localStorage.clear();
@@ -665,16 +688,71 @@ test(
       await enPage.textContent("#vaultStatus"),
       /Passkey chat keys are locked/,
     );
-    for (const width of [375, 1280]) {
-      await enPage.setViewportSize({ width, height: 812 });
-      assert.ok(
-        await enPage.evaluate(
-          () => document.documentElement.scrollWidth <= innerWidth,
-        ),
-        `overflow in EN account vaultBox at ${width}px`,
-      );
-    }
+    await page.click('nav a[href="#account"]');
+    await assertPasskeySettingsFit(page, "JA");
+    await assertPasskeySettingsFit(enPage, "EN");
+    const revoke = page.locator("#keys button");
+    assert.equal(await revoke.count(), 1);
+    assert.equal(
+      await page
+        .locator("#keys div")
+        .filter({ hasText: "今回使用" })
+        .locator("button")
+        .count(),
+      0,
+    );
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await revoke.click();
+    assert.equal(await page.locator("#keys div").count(), 2);
+
+    const challenge = () =>
+      postCompanion({ op: "challenge", pub: alpha.signer.pub }, alpha.signer);
+    const { mandate } = await challenge();
+    assert.ok(mandate);
+
+    // Revoke the first test passkey using the new passkey from the fresh login.
+    await page.bringToFront();
+    page.once("dialog", (dialog) => dialog.accept());
+    await revoke.click();
+    await page.waitForSelector("#entry:not([hidden])");
+    await enPage.reload();
+    await enPage.waitForSelector("#entry:not([hidden])");
     await enCtx.close();
+    const revoked = await challenge();
+    assert.ok(!revoked.mandate);
+    const request = await companionProof(
+      origin,
+      alpha.signer,
+      revoked.challenge,
+      {
+        op: "status",
+      },
+    );
+    assert.deepEqual(await postCompanion(request, alpha.signer, mandate), {
+      removed: true,
+    });
+
+    // A fresh login with the remaining passkey still opens durable history.
+    await ownerCtx.clearCookies();
+    await wipeIndexedDb(page);
+    await page.goto(origin);
+    await page.click("#login");
+    await page.waitForSelector("#navigation");
+    await page.click('nav a[href="#account"]');
+    await page.waitForSelector("#keys div");
+    assert.equal(await page.locator("#keys div").count(), 1);
+    assert.equal(await page.locator("#keys button").count(), 0);
+    await page
+      .locator("#accountAgents")
+      .getByText(/登録済みの会話用 AI はありません/)
+      .waitFor();
+    await page.click('nav a[href="#watch"]');
+    await page
+      .locator("#cloudIndex button.cloudRow")
+      .filter({ hasText: "宮前ゲスト" })
+      .click();
+    await page.waitForSelector("#chatBody:not([hidden])");
+    await page.getByText("フレンド会話の秘密テスト").waitFor();
     await friendCtx.close();
     await ownerCtx.close();
   },
@@ -740,7 +818,10 @@ test(
     });
     await addVirtualAuth(cdp, { hasPrf: true });
     await page.getByText("予備のパスキーを作成").click();
-    await page.getByText("予備を追加しました").waitFor();
+    await page
+      .locator("#keyStatus")
+      .getByText("パスキーを追加しました。", { exact: false })
+      .waitFor();
 
     // Now simulate opening Watch on a fresh browser (empty IndexedDB) with the PRF passkey!
     await wipeIndexedDb(page);
@@ -787,6 +868,97 @@ test(
     await ctx.close();
   },
 );
+
+test("a non-PRF sign-in can revoke the only synced passkey after confirming the impact", async (t) => {
+  await startServer(t);
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const first = await addVirtualAuth(cdp);
+  await page.goto(origin);
+  await page.fill("#display", "Passkey test");
+  await page.click("#register");
+  await page.click('nav a[href="#account"]');
+  await page
+    .locator("#keys")
+    .getByText(/会話鍵同期済み/)
+    .waitFor();
+  await page.click("#add");
+  await page.waitForSelector("#backup button");
+  await cdp.send("WebAuthn.removeVirtualAuthenticator", {
+    authenticatorId: first,
+  });
+  await addVirtualAuth(cdp, { hasPrf: false });
+  await page.locator("#backup button").first().click();
+  await page.waitForFunction(
+    () => document.querySelectorAll("#keys div").length === 2,
+  );
+  await page.click("#logout");
+  await page.click("#login");
+  await page.click('nav a[href="#account"]');
+  await page
+    .locator("#keys")
+    .getByText(/別の PRF 対応キー/)
+    .waitFor();
+  await assertPasskeySettingsFit(page, "JA");
+  await page.click("#languageToggle");
+  await page
+    .getByRole("button", { name: "Review chat recovery impact and revoke" })
+    .waitFor();
+  await assertPasskeySettingsFit(page, "EN");
+  await page.click("#languageToggle");
+  const emergency = page
+    .locator("#keys")
+    .getByRole("button", { name: "会話復元の影響を確認して失効" });
+  let displayedImpact = false;
+  page.once("dialog", (dialog) => {
+    displayedImpact = dialog
+      .message()
+      .includes("別のブラウザーで復元できなくなります");
+    return dialog.dismiss();
+  });
+  await emergency.click();
+  assert.ok(displayedImpact);
+  const post = (op, data = {}) =>
+    page.request.post(origin + "/api/" + op, {
+      headers: { Origin: origin },
+      data,
+    });
+  const { login, keys } = await (await post("me")).json();
+  const current = keys.find((key) => key.current);
+  const synced = keys.find((key) => key.vaultSynced);
+  assert.ok(current && synced && current !== synced);
+  assert.equal(
+    (
+      await post("begin", {
+        login,
+        mode: "remove",
+        ref: synced.id,
+        survivor: current.id,
+      })
+    ).status(),
+    400,
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await emergency.click();
+  await page.waitForSelector("#entry:not([hidden])");
+  await page.click("#login");
+  await page.click('nav a[href="#account"]');
+  await page
+    .locator("#keys")
+    .getByText(/今回使用/)
+    .waitFor();
+  await page
+    .locator("#vaultStatus")
+    .getByText(/PRF.*非対応/)
+    .waitFor();
+  const after = await (await post("me")).json();
+  assert.ok(after.keys.length === 1 && after.keys[0].id === current.id);
+  assert.ok(!after.vault.hasMaster);
+});
 
 test(
   "Migration: zero-downtime upgrade of pre-vault SQLite DB preserves all existing accounts, AIs, selfChat & ciphertext",

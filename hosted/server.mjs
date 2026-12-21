@@ -302,6 +302,13 @@ function accountTransaction(change) {
   }
 }
 
+function canRevokePasskeyWithChatKeys(owner, target) {
+  return !sql(
+    `select 1 from vault_masters where owner=? and credential=?
+     and not exists(select 1 from vault_masters where owner=? and credential<>?)`,
+  ).get(owner, target, owner, target);
+}
+
 async function beginPasskey(b, s, sid, ip) {
   const owner = s?.owner;
   limit("auth" + ip, 20);
@@ -357,6 +364,17 @@ async function beginPasskey(b, s, sid, ip) {
     if (mode === "unregister")
       check(typeof b.ref === "string" && !!agents.device(owner, b.ref));
   }
+  const survivor =
+    mode === "remove" && b.survivor !== undefined ? b.survivor : null;
+  const acceptLossOfChatRecovery =
+    survivor !== null && b.acceptLossOfChatRecovery === true;
+  if (mode === "remove" && b.survivor !== undefined)
+    check(
+      survivor === s.credential &&
+        survivor !== b.ref &&
+        (acceptLossOfChatRecovery ||
+          canRevokePasskeyWithChatKeys(owner, b.ref)),
+    );
   const confirming = managing || ["delete", "logoutall", "lost"].includes(mode);
   const target =
     mode === "rekeySelf"
@@ -393,7 +411,11 @@ async function beginPasskey(b, s, sid, ip) {
             ? mode === "unlock" && target
               ? [{ id: target }]
               : list(owner)
-                  .filter((k) => mode !== "remove" || k.id !== target)
+                  .filter(
+                    (k) =>
+                      mode !== "remove" ||
+                      (k.id !== target && (!survivor || k.id === survivor)),
+                  )
                   .map(({ id }) => ({ id }))
             : undefined,
           rpID,
@@ -409,6 +431,8 @@ async function beginPasskey(b, s, sid, ip) {
     confirming,
     keySet: managing ? JSON.stringify(keys) : null,
     target,
+    survivor,
+    acceptLossOfChatRecovery,
     enrollment,
     reconnect: b.reconnect === true,
     user,
@@ -502,6 +526,8 @@ async function confirmAccountChange(
   if (p.mode === "remove") {
     check(list(owner).length > 1);
     accountTransaction(() => {
+      if (p.survivor && !p.acceptLossOfChatRecovery)
+        check(canRevokePasskeyWithChatKeys(owner, p.target));
       sql("delete from vault_masters where credential=? and owner=?").run(
         p.target,
         owner,
@@ -598,7 +624,8 @@ async function finishPasskey(b, s, sid, res) {
     check(
       k &&
         (!p.confirming || k.owner === p.user) &&
-        (p.mode !== "remove" || k.id !== p.target) &&
+        (p.mode !== "remove" ||
+          (k.id !== p.target && (!p.survivor || k.id === p.survivor))) &&
         (p.mode !== "unlock" || !p.target || k.id === p.target) &&
         (b.response.response.userHandle ===
           Buffer.from(k.owner).toString("base64url") ||

@@ -2117,6 +2117,8 @@ function resetKeys() {
 function drawKeys(keys) {
   $("keys").replaceChildren();
   $("add").disabled = !!keyOperation || keys.length >= 8;
+  const current = keys.find((k) => k.current);
+  const syncedCount = keys.filter((k) => k.vaultSynced).length;
   for (const k of keys) {
     const label = tr(
       "パスキー {0}{1}{2} · 登録 {3}",
@@ -2127,10 +2129,28 @@ function drawKeys(keys) {
       dateLabel(k.created, "toLocaleString", { hour12: false }),
     );
     const row = element($("keys"), "div", tr("{0} ", "{0} ", label));
-    if (keys.length > 1)
-      button(row, tr("本人確認して失効", "Verify and revoke"), () =>
-        manageKey(k.id, label),
+    if (keys.length > 1 && current && !k.current) {
+      const onlySynced = k.vaultSynced && syncedCount === 1;
+      if (onlySynced)
+        element(
+          row,
+          "p",
+          tr(
+            "このキーだけに会話の鍵が同期されています。会話を復元できるよう、先に別の PRF 対応キーに同期してください。急ぐ場合は影響を確認して失効できます。",
+            "Only this passkey has synced chat keys. To keep chat recovery, sync the keys to another PRF-capable passkey first. If revocation is urgent, you can review the impact and proceed.",
+          ),
+        );
+      button(
+        row,
+        onlySynced
+          ? tr(
+              "会話復元の影響を確認して失効",
+              "Review chat recovery impact and revoke",
+            )
+          : tr("本人確認して失効", "Verify and revoke"),
+        () => manageKey(k.id, label, current, onlySynced),
       );
+    }
   }
   if (keys.length === 8)
     element(
@@ -2139,16 +2159,24 @@ function drawKeys(keys) {
       tr("登録上限の8本です。", "You’ve reached the limit of 8 passkeys."),
     );
 }
-async function manageKey(ref, label) {
+async function manageKey(ref, label, current, onlySynced) {
   if (keyOperation || !login || panel !== "account") return;
   if (
     ref &&
     !confirm(
       tr(
-        "{0} を失効しますか？ 残すパスキーで確認すると全端末からログアウトし、接続と自動返信用の AI の登録を解除します。",
-        "Revoke {0}? Confirming with another passkey will sign you out everywhere, disconnect all devices and unregister your chat AI.",
+        "{0} を失効しますか？ 今回のログインに使ったパスキー {1} で本人確認します。全ブラウザーからログアウトし、セッションに紐づく接続を終了して会話用 AI の登録と委任を解除します。残すキーでのログインと、必要な会話を開けることを先に確認してください。",
+        "Revoke {0}? Verify with passkey {1}, which you used to sign in. All browsers will be signed out, connections linked to those sessions will end, and chat AIs and their delegations will lose access. First confirm you can sign in with the passkey you’re keeping and open any chats you need.",
         label,
-      ),
+        current.mark,
+      ) +
+        (onlySynced
+          ? "\n\n" +
+            tr(
+              "このキーを失効すると、残るパスキーから会話の鍵を別のブラウザーで復元できなくなります。復元を維持するにはキャンセルし、別の PRF 対応キーに同期してください。",
+              "After you revoke this passkey, the remaining passkeys cannot restore these chat keys in another browser. To keep chat recovery, cancel and sync to another PRF-capable passkey.",
+            )
+          : ""),
     )
   )
     return;
@@ -2160,12 +2188,30 @@ async function manageKey(ref, label) {
   ui(
     status,
     ref
-      ? tr("残すパスキーを選んでください。", "Choose a passkey you’ll keep.")
+      ? tr(
+          "今回のログインに使ったパスキーで本人確認してください。",
+          "Verify with the passkey you used to sign in.",
+        )
       : tr("今のパスキーを選んでください。", "Choose your current passkey."),
   );
-  const failed = () => {
+  const failed = (error) => {
     if (!active()) return;
     resetKeys();
+    if (
+      error?.code === "ERROR_CEREMONY_ABORTED" ||
+      ["NotAllowedError", "AbortError"].includes(
+        error?.cause?.name ?? error?.name,
+      )
+    ) {
+      ui(
+        status,
+        tr(
+          "パスキーの確認を完了できませんでした。指定のキーを選び、もう一度試せます。",
+          "Verification didn’t complete. Select the requested passkey and try again.",
+        ),
+      );
+      return;
+    }
     ui(
       status,
       tr(
@@ -2178,6 +2224,8 @@ async function manageKey(ref, label) {
     const { id, options } = await api("begin", {
       mode: ref ? "remove" : "backup",
       ref,
+      survivor: current?.id,
+      acceptLossOfChatRecovery: onlySynced || undefined,
     });
     if (!active()) return;
     const { response, prf } = await runPasskeyGet(options);
@@ -2216,8 +2264,8 @@ async function manageKey(ref, label) {
     ui(
       status,
       tr(
-        "本人確認の開始から2分以内に、今のキーとは別の保存先を選んでください。",
-        "Choose a different place to store your backup within 2 minutes of starting verification.",
+        "本人確認の開始から2分以内に、新しいキーを作成してください。ブラウザーの画面で、自分だけが使える保存先を選べます。",
+        "Create the new passkey within 2 minutes of starting verification. Choose a place only you can access in your browser’s prompt.",
       ),
     );
     button(
@@ -2345,13 +2393,13 @@ async function manageKey(ref, label) {
                   "Backup added and chat keys synced. Try signing in on another device.",
                 )
               : tr(
-                  "予備を追加しました。別の端末でログインを試してください。",
-                  "Backup added. Try signing in on another device.",
+                  "パスキーを追加しました。新しいキーでログインし、設定で「今回使用」の目印を確認してください。会話の鍵の同期状況も確認できます。",
+                  "Passkey added. Sign in with it and check its “Used this time” identifier in Settings. You can also check chat key sync there.",
                 ),
           );
           $("add").focus();
-        } catch {
-          failed();
+        } catch (error) {
+          failed(error);
         }
       },
     ).focus();
@@ -2361,8 +2409,8 @@ async function manageKey(ref, label) {
       ui(status, tr("追加を取り消しました。", "Setup canceled."));
       $("add").focus();
     });
-  } catch {
-    failed();
+  } catch (error) {
+    failed(error);
   }
 }
 $("add").onclick = run(() => manageKey());

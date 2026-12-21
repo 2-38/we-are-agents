@@ -487,6 +487,24 @@ async function keyRaces(browser, allow, reject, anon, data, advance) {
   const other = keys.find((k) => !k.current);
   await reject(a, "remove", { login, id: other.id });
   await reject(a, "begin", { login, mode: "remove", ref: "unknown" });
+  for (const survivor of [other.id, first.id]) {
+    await reject(a, "begin", {
+      login,
+      mode: "remove",
+      ref: first.id,
+      survivor,
+    });
+  }
+  const watchRemoval = await allow(a, "begin", {
+    login,
+    mode: "remove",
+    ref: other.id,
+    survivor: first.id,
+  });
+  assert.deepEqual(
+    watchRemoval.options.allowCredentials.map(({ id }) => id),
+    [first.id],
+  );
   const wrongTarget = await begin(a, "remove", first.id);
   // A client cannot override the server's list by requesting the lost key.
   wrongTarget.options.allowCredentials = [{ type: "public-key", id: first.id }];
