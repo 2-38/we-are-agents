@@ -3413,6 +3413,15 @@ main > section:is(.page, .chat-view) {
 #entry .hint {
   margin-top: 12px;
 }
+#entry #login:not(:disabled) {
+  color: var(--kan-accent-ink);
+  background: var(--kan-surface);
+  border: 1px solid var(--kan-accent);
+  box-shadow: none;
+}
+#entry #login:hover:not(:disabled) {
+  background: var(--kan-accent-soft);
+}
 .entry-registration .hint {
   margin-bottom: 0;
 }

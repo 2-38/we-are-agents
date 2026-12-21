@@ -2215,7 +2215,15 @@ test("entry fields and quiet buttons are flat, without a stray glow", async (t) 
     const look = (selector) =>
       page.locator(selector).evaluate((el) => {
         const s = getComputedStyle(el);
-        return { image: s.backgroundImage, shadow: s.boxShadow };
+        return {
+          fill: s.backgroundColor,
+          image: s.backgroundImage,
+          shadow: s.boxShadow,
+          text: s.color,
+          border: s.borderTopColor,
+          borderStyle: s.borderTopStyle,
+          borderWidth: s.borderTopWidth,
+        };
       });
     for (const width of [375, 1280]) {
       await page.setViewportSize({ width, height: 568 });
@@ -2233,7 +2241,10 @@ test("entry fields and quiet buttons are flat, without a stray glow", async (t) 
         );
         assert.ok(nameBox.y + nameBox.height <= registerBox.y);
         assert.ok(registerBox.y + registerBox.height <= loginBox.y);
-        assert.ok(registerBox.height >= 48 && loginBox.height >= 48);
+        assert.equal(registerBox.width, loginBox.width);
+        assert.equal(registerBox.height, loginBox.height);
+        assert.ok(loginBox.width >= 48 && loginBox.height >= 48);
+        assert.ok(registerBox.y >= 0);
         assert.ok(loginBox.y + loginBox.height <= 568);
         assert.equal(
           await page.evaluate(
@@ -2242,10 +2253,18 @@ test("entry fields and quiet buttons are flat, without a stray glow", async (t) 
           0,
         );
 
-        assert.match((await look("#register")).image, /^linear-gradient/);
+        const primary = await look("#register");
         const secondary = await look("#login");
+        assert.match(primary.image, /^linear-gradient/);
         assert.equal(secondary.image, "none");
-        assert.match(secondary.shadow, /0px 0px 0px 1px/);
+        assert.equal(secondary.shadow, "none");
+        assert.notEqual(primary.fill, secondary.fill);
+        assert.equal(secondary.borderWidth, "1px");
+        assert.equal(secondary.borderStyle, "solid");
+        for (const color of [secondary.text, secondary.border]) {
+          const [red, green, blue] = color.match(/\d+/g).map(Number);
+          assert.ok(blue > green && green > red, color);
+        }
         await display.focus();
         await page.keyboard.press("Tab");
         assert.ok(await page.locator("#register:focus").count());
