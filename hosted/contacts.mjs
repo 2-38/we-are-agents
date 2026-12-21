@@ -3016,7 +3016,7 @@ function continuousChats({
     return x;
   }
   function addGroupAgents(s, x) {
-    return batch(() => {
+    const result = batch(() => {
       prepareGroupAddAgents(s, x);
       space();
       const { g, m } = requireActiveGroupMember(s.owner, x.groupId);
@@ -3039,6 +3039,20 @@ function continuousChats({
       audit("group-add-agents", s.owner);
       return { groupId: g.id, added: x.agents.length };
     });
+    groupChanged(result.groupId);
+    return result;
+  }
+  function activeOwners(id) {
+    return sql(
+      "select owner from group_members where group_id=? and status='active' and hidden=0",
+    ).all(id);
+  }
+  // Membership changes also invalidate the current send context. Wake
+  // existing Watch reads only after commit, including the departing owner's
+  // other tabs for that final transition. A hint never resubmits a send.
+  function groupChanged(id, departed) {
+    for (const { owner } of activeOwners(id)) changed(owner, id);
+    if (departed) changed(departed, id);
   }
   // Snapshot the recipients in the same transaction, but publish only
   // after commit. Stale leases and rejected writes must not signal a send.
@@ -3046,10 +3060,7 @@ function continuousChats({
     let recipients = [];
     const result = batch(() => {
       const value = write();
-      if (value.seq)
-        recipients = sql(
-          "select owner from group_members where group_id=? and status='active' and hidden=0",
-        ).all(id);
+      if (value.seq) recipients = activeOwners(id);
       return value;
     });
     for (const { owner } of recipients) changed(owner, id);
@@ -3425,7 +3436,7 @@ function continuousChats({
         audit("group-approve", s.owner);
         return { ok: true, keyEpoch: b.epoch };
       });
-      changed(target.owner, g.id);
+      groupChanged(g.id);
       return result;
     }
     if (b.op === "decline") {
@@ -3477,7 +3488,7 @@ function continuousChats({
       validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
       space();
       const ms = now();
-      return batch(() => {
+      const result = batch(() => {
         const freshG = sql(
           "select key_epoch,closed from chat_groups where id=?",
         ).get(g.id);
@@ -3505,6 +3516,8 @@ function continuousChats({
         audit("group-remove-agent", s.owner);
         return { ok: true, keyEpoch: b.epoch };
       });
+      groupChanged(g.id);
+      return result;
     }
     if (b.op === "removeMember") {
       only(
@@ -3539,7 +3552,7 @@ function continuousChats({
       validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
       space();
       const ms = now();
-      return batch(() => {
+      const result = batch(() => {
         const freshG = sql(
           "select key_epoch,closed from chat_groups where id=?",
         ).get(g.id);
@@ -3574,6 +3587,8 @@ function continuousChats({
         audit("group-remove-member", s.owner);
         return { ok: true, keyEpoch: b.epoch };
       });
+      groupChanged(g.id, target.owner);
+      return result;
     }
     if (b.op === "rotate") {
       only(b, "op", "login", "id", "epoch", "memberKeys", "agentKeys");
@@ -3592,7 +3607,7 @@ function continuousChats({
       validateEpochKeySets(nextMembers, nextAgents, b.memberKeys, b.agentKeys);
       space();
       const ms = now();
-      return batch(() => {
+      const result = batch(() => {
         const freshG = sql(
           "select key_epoch,closed from chat_groups where id=?",
         ).get(g.id);
@@ -3613,6 +3628,8 @@ function continuousChats({
         audit("group-rotate", s.owner);
         return { ok: true, keyEpoch: b.epoch };
       });
+      groupChanged(g.id);
+      return result;
     }
     if (b.op === "leave") {
       only(b, "op", "login", "id");
@@ -3639,6 +3656,7 @@ function continuousChats({
         ).run(ms, g.id);
         audit("group-leave", s.owner);
       });
+      groupChanged(g.id, s.owner);
       return { ok: true };
     }
     if (b.op === "end") {
@@ -3657,6 +3675,7 @@ function continuousChats({
         sql("update group_invites set slots=0 where group_id=?").run(g.id);
         audit("group-end", s.owner);
       });
+      groupChanged(g.id);
       return { ok: true };
     }
     if (b.op === "forget") {

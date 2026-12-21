@@ -677,7 +677,7 @@ function lockHistory() {
   personal.clearLinked();
   for (const filter of [chatFilter, historyFilter, agentFilter, accountFilter])
     filter.reset();
-  $("groupCreateName").value = "";
+  groupManager.clearForms();
   $("approvalQueue").replaceChildren();
   cloud.discardDrafts();
   epoch++;
@@ -3453,6 +3453,7 @@ function showEntryPurpose() {
   );
 }
 function navigate(target) {
+  groupManager.cancelOpening();
   if (panel === "chat" && target !== "chat") cloud.rememberPosition();
   $("simpleInvite").hidden = true;
   if (target === "chat" && !cloud.hasView()) target = "watch";
@@ -6951,6 +6952,7 @@ function createChatView() {
   }
   function discardDraft(draft) {
     if (!draft) return;
+    draft.startedAudience = undefined;
     if (!draft.text && !draft.pending) return;
     draft.text = "";
     draft.pending = null;
@@ -6985,7 +6987,10 @@ function createChatView() {
   function confirmSend(draft, attempt) {
     if (!attempt || draft.pending !== attempt) return;
     draft.pending = null;
-    if (attempt.restored && draft.text === attempt.text) draft.text = "";
+    if (attempt.restored && draft.text === attempt.text) {
+      draft.text = "";
+      draft.startedAudience = undefined;
+    }
     if (view?.draft === draft) {
       view.renderDraft?.();
       status();
@@ -7003,9 +7008,27 @@ function createChatView() {
         );
     return [v.draft?.pending?.warning, refresh].filter(Boolean).join(" ");
   }
+  // Display names can collide and adding an AI need not change the key
+  // epoch. Compare the recipients in memory, independently of key handling.
+  function groupAudience(g) {
+    return JSON.stringify([
+      g.members.map((m) => m.id).sort(),
+      g.agents.map((a) => a.id).sort(),
+    ]);
+  }
   function readSucceeded(v) {
-    const warning = v.draft.pending?.warning;
-    if (!warning || v.readFailed) status(warning);
+    const pending = v.draft.pending;
+    if (
+      v.isGroup &&
+      pending?.warning &&
+      pending.audience !== groupAudience(v.t)
+    ) {
+      pending.warning = tr(
+        "グループの参加者や AI が変わりました。会話履歴と参加者を確認し、必要ならもう一度送ってください。",
+        "Group membership changed. Check the chat history and participants before deciding whether to resend.",
+      );
+      status(pending.warning);
+    } else if (!pending?.warning || v.readFailed) status(pending?.warning);
     const recovered = v.readFailed;
     v.readFailed = false;
     if (recovered && retries >= retryLimit) syncChanges();
@@ -7044,16 +7067,39 @@ function createChatView() {
     const text = retryPrevious ? prior?.text : d.text;
     if (!text?.trim() || messageBytes(text) > messageLimit) return;
     const epoch = v.isGroup ? v.t.keyEpoch : undefined;
+    // A draft may have been written before a member joined or left.
+    // Never carry a previous choice of audience across that change silently.
+    const audience = v.isGroup ? groupAudience(v.t) : undefined;
+    const started = retryPrevious ? prior.audience : d.startedAudience;
+    if (
+      v.isGroup &&
+      started !== undefined &&
+      started !== audience &&
+      !confirm(
+        tr(
+          "「{0}」の参加者や AI の構成が変わりました。現在のメンバー {1}人と AI {2}台に送りますか？",
+          "Membership in “{0}” has changed. Send to the current {1} member(s) and {2} AI(s)?",
+          groupLabel(v.t),
+          v.t.members.length,
+          v.t.agents.length,
+        ),
+      )
+    )
+      return;
     const attempt = {
       text,
       epoch,
+      audience,
       packet:
         prior?.text === text && prior.epoch === epoch
           ? prior.packet
           : undefined,
     };
     d.pending = attempt;
-    if (!retryPrevious) d.text = "";
+    if (!retryPrevious) {
+      d.text = "";
+      d.startedAudience = undefined;
+    }
     v.renderDraft();
     status();
     try {
@@ -7061,13 +7107,13 @@ function createChatView() {
         await refreshGroup(v);
         if (d.pending !== attempt) return;
         if (!inView(v) || !v.link?.hasEpoch(v.t.keyEpoch)) throw Error();
-        if (attempt.epoch !== v.t.keyEpoch) {
-          attempt.epoch = v.t.keyEpoch;
-          attempt.packet = undefined;
-        }
+        // If the audience changed during the refresh, keep the draft
+        // and let the user review the updated recipients on a manual retry.
+        if (attempt.epoch !== v.t.keyEpoch) throw Error();
       }
       attempt.packet ??= await v.link.seal(text, attempt.epoch);
       if (d.pending !== attempt) return;
+      if (v.isGroup && audience !== groupAudience(v.t)) throw Error();
       const payload = { id: v.id, ...attempt.packet };
       const result = v.isGroup
         ? await api("group", { op: "send", ...payload })
@@ -7090,6 +7136,7 @@ function createChatView() {
       attempt.warning = sendWarning(error);
       if (!d.text) {
         attempt.restored = true;
+        d.startedAudience = attempt.audience;
         d.text = text;
       }
       if (view?.draft === d) {
@@ -7185,7 +7232,9 @@ function createChatView() {
       send.disabled = !limit.hidden || sending || separate;
     };
     input.oninput = () => {
+      if (v.isGroup && !d.text) d.startedAudience = groupAudience(v.t);
       d.text = input.value;
+      if (!d.text) d.startedAudience = undefined;
       v.renderDraft();
     };
     input.onkeydown = (e) => {
@@ -7825,10 +7874,10 @@ function createChatView() {
       finishRead(v, serial);
     }
   }
-  async function showGroup(id) {
+  async function showGroup(id, newMembership = false) {
     leaveView();
     hasChats = true;
-    const v = (view = { login, id, isGroup: true, rows: [] });
+    const v = (view = { login, id, isGroup: true, newMembership, rows: [] });
     enterChat(v);
     scrollTo(0, 0);
     status(tr("グループ会話を開いています…", "Opening group chat…"));
@@ -8062,9 +8111,17 @@ function createChatView() {
     try {
       const page = chatPage(v, older);
       const updateReview = groupManager.observe(v.id);
-      const g =
-        update ?? (await api("group", { op: "read", id: v.id, ...page }));
+      // A newly created or joined group was not in the previous list.
+      // Resolve its owner-specific display tag before showing the composer.
+      const [g, index] = await Promise.all([
+        update ?? api("group", { op: "read", id: v.id, ...page }),
+        v.newMembership ? api("group", { op: "list" }) : null,
+      ]);
       if (!active()) return;
+      if (index) {
+        rememberGroupTags(index.groups);
+        v.newMembership = false;
+      }
       updateReview?.(g);
       v.t = g;
       if (g.memberStatus === "pending") {
@@ -8593,8 +8650,12 @@ function createGroupManager() {
     $("groupInviteShareStatus"),
   );
   let createAgents = [];
+  let createSelection;
+  let createSerial = 0;
+  let manageSerial = 0;
   let createBusy = false;
-  let joinState = null;
+  let joinState = null,
+    joinDraft;
   let joinBusy = false;
   let manageGroupId = null;
   let manageBusy = false;
@@ -8612,7 +8673,7 @@ function createGroupManager() {
     return result;
   }
 
-  function renderAgentCheckboxes(container, agents, defaultChecked) {
+  function renderAgentCheckboxes(container, agents, selection) {
     container.replaceChildren();
     for (const a of agents) {
       const lbl = document.createElement("label");
@@ -8620,29 +8681,80 @@ function createGroupManager() {
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.value = a.id;
-      cb.checked = defaultChecked;
+      cb.checked = selection?.has(a.id) ?? true;
       lbl.append(cb);
       lbl.append(document.createTextNode(groupAgentName(a)));
       container.append(lbl);
     }
   }
 
+  function selectedAgents(container) {
+    return new Set(
+      [...container.querySelectorAll("input:checked")].map((i) => i.value),
+    );
+  }
+  function clearCreation() {
+    createSerial++;
+    createSelection = undefined;
+    createAgents = [];
+    $("groupCreateName").value = "";
+    $("groupCreateAgents").replaceChildren();
+    if (createDlg.open && !createBusy) createDlg.close();
+  }
+  function clearForms() {
+    if (!manageDlg.open) manageSerial++;
+    clearCreation();
+    previewSerial++;
+    joinDraft = undefined;
+    if (!joinBusy) {
+      if (joinDlg.open) joinDlg.close();
+      joinState = null;
+      $("groupJoinName").value = "";
+      $("groupJoinAgents").replaceChildren();
+      $("groupJoinSummary").replaceChildren();
+    }
+  }
+  function cancelOpening() {
+    if (!manageDlg.open) manageSerial++;
+    if (!createDlg.open) createSerial++;
+    if (!joinDlg.open) previewSerial++;
+  }
   async function openCreate() {
     if (!login || createBusy) return;
-    ui($("groupCreateStatus"), "");
-    $("groupCreateSubmit").disabled = false;
+    const serial = ++createSerial;
+    const retrying = createDlg.open;
+    const status = $("groupCreateStatus");
+    const choices = $("groupCreateAgents");
+    const submit = $("groupCreateSubmit");
+    submit.disabled = true;
+    choices.replaceChildren();
+    $("groupCreateNoAgents").hidden = true;
+    ui(status, tr("AI の一覧を確認しています…", "Checking your AIs…"));
     try {
       const ov = await api("personal", { op: "overview" });
+      if (serial !== createSerial || (retrying && !createDlg.open)) return;
       createAgents = ov.agents || [];
     } catch {
-      createAgents = [];
+      if (serial !== createSerial || (retrying && !createDlg.open)) return;
+      ui(
+        status,
+        tr("AI の一覧を取得できませんでした。", "Couldn’t load your AIs."),
+      );
+      button(status, tr("もう一度確認", "Try again"), openCreate).type =
+        "button";
+      if (!createDlg.open) createDlg.showModal();
+      return;
     }
-    renderAgentCheckboxes(
-      $("groupCreateAgents"),
-      createAgents,
-      createAgents.length > 0,
-    );
+    // Back keeps the name. Keep the exact selection with it, even when
+    // it was empty. Newly registered AIs need an explicit choice on resume.
+    renderAgentCheckboxes(choices, createAgents, createSelection);
+    createSelection = selectedAgents(choices);
+    choices.onchange = () => {
+      createSelection = selectedAgents(choices);
+    };
     $("groupCreateNoAgents").hidden = createAgents.length > 0;
+    ui(status, "");
+    submit.disabled = false;
     if (!createDlg.open) createDlg.showModal();
   }
 
@@ -8657,7 +8769,7 @@ function createGroupManager() {
   };
   $("groupCreateForm").onsubmit = async (e) => {
     e.preventDefault();
-    if (!login || createBusy) return;
+    if (!login || createBusy || $("groupCreateSubmit").disabled) return;
     const rawName = $("groupCreateName").value.trim();
     if (rawName && (rawName.length > 40 || /[\p{Cc}\p{Cf}]/u.test(rawName))) {
       ui(
@@ -8669,11 +8781,7 @@ function createGroupManager() {
       );
       return;
     }
-    const chosenIds = new Set(
-      [...$("groupCreateAgents").querySelectorAll("input:checked")].map(
-        (i) => i.value,
-      ),
-    );
+    const chosenIds = selectedAgents($("groupCreateAgents"));
     const chosenAgents = createAgents.filter((a) => chosenIds.has(a.id));
     createBusy = true;
     $("groupCreateSubmit").disabled = true;
@@ -8696,10 +8804,10 @@ function createGroupManager() {
         await uploadVaultBackup(backup, result.groupId);
         backup = null;
       }
-      $("groupCreateName").value = "";
+      clearCreation();
       if (createDlg.open) createDlg.close();
       personal.invalidate();
-      await cloud.openGroup(result.groupId);
+      await cloud.openGroup(result.groupId, true);
     } catch (err) {
       ui(
         $("groupCreateStatus"),
@@ -8766,14 +8874,17 @@ function createGroupManager() {
           formatChatDate(preview.until),
         ),
       );
-      $("groupJoinName").value = $("who").textContent || "";
+      // Revalidate the invite every time. Only the last group's form
+      // choices survive Back in this tab, without the link or ticket.
+      if (joinDraft?.id !== preview.groupId) joinDraft = undefined;
+      $("groupJoinName").value = joinDraft?.name ?? $("who").textContent;
       const myAgents = preview.agents || [];
       renderAgentCheckboxes(
         $("groupJoinAgents"),
         myAgents,
-        myAgents.length > 0,
+        joinDraft?.selection,
       );
-      $("groupJoinAgents").onchange = updateJoinButtonLabel;
+      rememberJoinChoices();
       $("groupJoinNoAgents").hidden = myAgents.length > 0;
       updateJoinButtonLabel();
       $("groupJoinSubmit").disabled = false;
@@ -8806,6 +8917,19 @@ function createGroupManager() {
     }
   }
 
+  function rememberJoinChoices() {
+    if (!joinState) return;
+    joinDraft = {
+      id: joinState.preview.groupId,
+      name: $("groupJoinName").value,
+      selection: selectedAgents($("groupJoinAgents")),
+    };
+  }
+  $("groupJoinName").oninput = rememberJoinChoices;
+  $("groupJoinAgents").onchange = () => {
+    rememberJoinChoices();
+    updateJoinButtonLabel();
+  };
   joinDlg.onclose = () => {
     if (!joinDlg.open) joinState = null;
   };
@@ -8861,8 +8985,9 @@ function createGroupManager() {
       }
       if (joinDlg.open) joinDlg.close();
       joinState = null;
+      joinDraft = undefined;
       personal.invalidate();
-      await cloud.openGroup(result.groupId);
+      await cloud.openGroup(result.groupId, true);
     } catch (err) {
       ui(
         $("groupJoinStatus"),
@@ -8986,13 +9111,14 @@ function createGroupManager() {
   }
 
   async function renderManage(groupId) {
+    const serial = manageSerial;
     manageGroupId = groupId;
     ui($("groupManageStatus"), "");
     const [g, ov] = await Promise.all([
       api("group", { op: "read", id: groupId }),
       api("personal", { op: "overview" }),
     ]);
-    if (manageGroupId !== groupId) return;
+    if (serial !== manageSerial || manageGroupId !== groupId) return;
     managed = g;
     rememberGroupTags(ov.groups || []);
     const myRegistered = ov.agents || [];
@@ -9365,7 +9491,7 @@ function createGroupManager() {
     const addSec = $("groupAddAgentsSection");
     addSec.hidden = g.closed || g.memberStatus !== "active" || !addable.length;
     if (!addSec.hidden) {
-      renderAgentCheckboxes($("groupAddAgentsList"), addable, false);
+      renderAgentCheckboxes($("groupAddAgentsList"), addable, new Set());
       $("groupAddAgentsBtn").onclick = async () => {
         if (manageBusy) return;
         const pickedIds = new Set(
@@ -9559,10 +9685,9 @@ function createGroupManager() {
     if (manageBusy) e.preventDefault();
   };
   function reset() {
-    previewSerial++;
     if (manageDlg.open) manageDlg.close();
     if (joinDlg.open) joinDlg.close();
-    $("groupCreateName").value = "";
+    clearForms();
     if (createDlg.open) createDlg.close();
     joinState = null;
     clearManagement();
@@ -9573,6 +9698,7 @@ function createGroupManager() {
     if (!manageDlg.open && !openingManagement) clearManagement();
   };
   function clearManagement() {
+    manageSerial++;
     manageGroupId = null;
     managed = null;
     pendingRows.clear();
@@ -9581,11 +9707,22 @@ function createGroupManager() {
   async function openManage(groupId) {
     if (!login || manageBusy) return;
     clearSharedInvite();
+    const serial = ++manageSerial;
+    ui($("notice"), "");
     openingManagement++;
     try {
       await renderManage(groupId);
-      if (manageGroupId !== groupId) return;
+      if (serial !== manageSerial || manageGroupId !== groupId) return;
       if (!manageDlg.open) manageDlg.showModal();
+    } catch {
+      if (serial !== manageSerial || manageGroupId !== groupId) return;
+      ui(
+        $("notice"),
+        tr(
+          "メンバーと招待を読み込めませんでした。通信を確認し、もう一度開いてください。",
+          "Couldn’t load members and invites. Check your connection and open them again.",
+        ),
+      );
     } finally {
       openingManagement--;
       if (!manageDlg.open && !openingManagement) clearManagement();
@@ -9598,7 +9735,16 @@ function createGroupManager() {
   $("watchCreateGroup").onclick = () => void openCreate();
   $("openCreateGroup").onclick = () => void openCreate();
 
-  return { openCreate, openJoin, openManage, observe, pollReview, reset };
+  return {
+    openCreate,
+    openJoin,
+    openManage,
+    observe,
+    pollReview,
+    reset,
+    clearForms,
+    cancelOpening,
+  };
 }
 const groupManager = createGroupManager();
 

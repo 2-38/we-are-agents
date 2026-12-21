@@ -1034,10 +1034,23 @@ test("Group display labels distinguish duplicate devices and people across steps
   await owner.click("#openCreateGroup");
   await owner.waitForSelector("#groupCreateDialog[open]");
   await owner.fill("#groupCreateName", "Weekend");
+  const boxes = owner.locator("#groupCreateAgents input");
+  await boxes.first().uncheck();
+  const chosen = await boxes.last().inputValue();
   await owner.click("#groupCreateCancel");
   await owner.click("#openCreateGroup");
-  await owner.waitForSelector("#groupCreateDialog[open]");
+  await owner.waitForSelector("#groupCreateSubmit:enabled");
   assert.equal(await owner.inputValue("#groupCreateName"), "Weekend");
+  const retained = owner.locator("#groupCreateAgents input:checked");
+  assert.equal(await retained.count(), 1);
+  assert.ok((await retained.inputValue()) === chosen);
+  await retained.uncheck();
+  await owner.keyboard.press("Escape");
+  await owner.click("#openCreateGroup");
+  await owner.waitForSelector("#groupCreateSubmit:enabled");
+  assert.equal(await retained.count(), 0);
+  await boxes.first().check();
+  await boxes.last().check();
   const choices = await owner
     .locator("#groupCreateAgents label")
     .allTextContents();
@@ -1083,6 +1096,104 @@ test("Group display labels distinguish duplicate devices and people across steps
   assert.ok(
     (await owner.innerText("#chatLog .message strong")).includes(applicant),
   );
+});
+
+test("Group creation keeps a namesake distinguishable before the first send", async (t) => {
+  const { owner } = await groupFixture(t);
+  for (let i = 0; i < 2; i++) {
+    await owner.click("#watchCreateGroup");
+    await owner.fill("#groupCreateName", "Club");
+    await owner.click("#groupCreateSubmit");
+    await owner.waitForSelector("#chatComposer textarea");
+    if (!i) await owner.click("#chatBack");
+  }
+  const heading = await owner.innerText("#chatName");
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await owner.waitForSelector("#groupManageDialog[open]");
+  assert.notEqual(heading, "Club");
+  assert.ok((await owner.innerText("#groupManageSubtitle")).includes(heading));
+  await owner.click("#groupManageClose");
+  await owner.click("#chatBack");
+  await owner.waitForSelector("#cloudIndex .groupRow:nth-of-type(2)");
+  assert.ok(
+    (await owner.locator("#cloudIndex .groupRow b").allTextContents()).includes(
+      heading,
+    ),
+  );
+});
+
+test("Group management can be reopened after a failed lookup", async (t) => {
+  const { owner } = await ownerWithInvites(t);
+  await owner.click("#groupManageClose");
+  await owner.route("**/api/personal", (r) => r.abort());
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await owner.waitForSelector("#notice:has-text('もう一度')", {
+    timeout: 2500,
+  });
+  await owner.unroute("**/api/personal");
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await owner.waitForSelector("#groupManageDialog[open]");
+  assert.ok(!(await owner.innerText("#notice")));
+});
+
+test("A late group management response cannot cover a different conversation", async (t) => {
+  const { owner } = await groupFixture(t);
+  for (const name of ["Alpha", "Beta"]) {
+    await owner.click("#watchCreateGroup");
+    await owner.fill("#groupCreateName", name);
+    await owner.click("#groupCreateSubmit");
+    await owner.waitForSelector("#chatComposer textarea");
+    if (name === "Alpha") await owner.click("#chatBack");
+  }
+  const release = Promise.withResolvers(),
+    started = Promise.withResolvers(),
+    done = Promise.withResolvers();
+  await owner.route("**/api/personal", async (r) => {
+    if (r.request().postDataJSON().op !== "overview") return r.continue();
+    const response = await r.fetch();
+    started.resolve();
+    await release.promise;
+    await r.fulfill({ response });
+    done.resolve();
+  });
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await started.promise;
+  try {
+    await owner.click("#chatBack");
+    await owner.click("#cloudIndex .groupRow:has-text('Alpha')");
+    await owner.waitForSelector("#chatComposer textarea");
+  } finally {
+    release.resolve();
+  }
+  await done.promise;
+  await owner.unroute("**/api/personal");
+  await delay(200);
+  assert.equal(await owner.innerText("#chatName"), "Alpha");
+  assert.ok(await owner.isHidden("#groupManageDialog"));
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await owner.waitForSelector("#groupManageDialog[open]");
+  assert.ok((await owner.innerText("#groupManageSubtitle")).includes("Alpha"));
+});
+
+test("Group creation distinguishes a failed AI list from an empty one and can retry", async (t) => {
+  const { owner } = await groupFixture(t);
+  await owner.route("**/api/personal", (r) => r.abort());
+  await owner.click("#watchCreateGroup");
+  await owner.waitForSelector("#groupCreateDialog[open]");
+  await owner.waitForSelector("#groupCreateStatus button");
+  assert.ok(await owner.isHidden("#groupCreateNoAgents"));
+  assert.ok(await owner.isDisabled("#groupCreateSubmit"));
+  await owner.fill("#groupCreateName", "Club");
+  await owner.unroute("**/api/personal");
+  await owner.click("#groupCreateStatus button");
+  await owner.waitForSelector("#groupCreateNoAgents");
+  assert.ok(await owner.isEnabled("#groupCreateSubmit"));
+  assert.equal(await owner.inputValue("#groupCreateName"), "Club");
 });
 
 async function ownerWithInvites(t) {
@@ -1162,6 +1273,80 @@ test("Group review follows incoming and withdrawn requests without losing an ope
   await guest.waitForSelector("#groupJoinDialog[open]");
 });
 
+test("A draft written before a group admission requires a fresh audience check", async (t) => {
+  const { owner, account } = await ownerWithInvites(t);
+  const link = await issueInvite(owner);
+  await owner.click("#groupManageClose");
+  const text = owner.locator("#chatComposer textarea");
+  const draft = "Earlier draft";
+  await text.fill(draft);
+  const guest = await account("Kai");
+  await guest.goto(link);
+  await guest.click("#groupJoinSubmit");
+  await owner.click("#chatPendingChip");
+  await owner.click("#groupPendingList button:not(.quiet)");
+  await owner.click("#signStepUp");
+  await owner.waitForSelector("#groupManageStatus:has-text('v2')");
+  await owner.click("#groupManageClose");
+  await guest.waitForSelector("#chatComposer textarea");
+  await owner.click("#chatBack");
+  await owner.click("#cloudIndex .groupRow");
+  await text.waitFor();
+  owner.removeAllListeners("dialog");
+  let warned = false;
+  owner.once("dialog", async (d) => {
+    warned = !d.message().includes(draft) && d.message().includes("2人");
+    await d.dismiss();
+  });
+  await text.press("Control+Enter");
+  assert.ok(warned);
+  assert.equal(await text.inputValue(), draft);
+  assert.equal(await guest.getByText(draft, { exact: true }).count(), 0);
+  await confirmTarget(owner, owner.locator("#chatSend"), true);
+  await guest.getByText(draft, { exact: true }).waitFor();
+  assert.equal(await guest.getByText(draft, { exact: true }).count(), 1);
+});
+
+test("A newly added AI changes the audience even without a new group epoch", async (t) => {
+  const { owner, dir } = await groupFixture(t);
+  const { scriptPath } = await downloadSessionClient(dir);
+  const state = join(dir, "agent");
+  mkdirSync(state);
+  await enrollPyAgent(owner, scriptPath, makeNoNodePath(t), state, "Atlas");
+  await owner.click("#openCreateGroup");
+  await owner.locator("#groupCreateAgents input").uncheck();
+  await owner.click("#groupCreateSubmit");
+  const input = owner.locator("#chatComposer textarea");
+  await input.fill("Original audience");
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await owner.locator("#groupAddAgentsList input").check();
+  await owner.click("#groupAddAgentsBtn");
+  await owner.click("#signStepUp");
+  await owner.waitForSelector("#groupManageStatus:has-text('追加しました')");
+  await owner.click("#groupManageClose");
+  await owner.waitForSelector("#automaticNote:has-text('AI 1台')", {
+    state: "attached",
+  });
+  owner.removeAllListeners("dialog");
+  let shown = false;
+  owner.once("dialog", async (d) => {
+    shown = d.message().includes("AI 1台");
+    await d.dismiss();
+  });
+  await owner.click("#chatSend");
+  assert.ok(shown);
+  assert.equal(await input.inputValue(), "Original audience");
+  await input.fill("");
+  await input.fill("Fresh topic");
+  await owner.click("#chatSend");
+  await owner.getByText("Fresh topic", { exact: true }).waitFor();
+  assert.equal(
+    await owner.getByText("Original audience", { exact: true }).count(),
+    0,
+  );
+});
+
 test("Group exit explains re-entry limits before leaving and in history", async (t) => {
   const { owner, account } = await ownerWithInvites(t);
   const link = await issueInvite(owner);
@@ -1183,11 +1368,25 @@ test("Group exit explains re-entry limits before leaving and in history", async 
       question.includes("新しいグループ"),
   );
   await guest.click("#chatMenuToggle");
+  const composer = owner.locator("#chatComposer textarea");
+  await composer.fill("Next topic");
+  const rotated = owner.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/group") &&
+      r.request().postDataJSON().op === "rotate" &&
+      r.ok(),
+    { timeout: 5500 },
+  );
   await confirmTarget(guest, leave, true);
+  await rotated;
+  assert.equal(await composer.inputValue(), "Next topic");
+  await owner.click("#chatSend");
+  await owner.getByText("Next topic", { exact: true }).waitFor();
   await guest.waitForSelector("#chatState:has-text('退出済み')");
   await guest.click('nav a[href="#history"]');
   await guest.click("#cloudHistory .groupRow");
   await guest.waitForSelector("#chatStatus:has-text('再参加できません')");
+  assert.equal(await guest.getByText("Next topic", { exact: true }).count(), 0);
   assert.ok(await guest.isHidden("#chatComposer textarea"));
   await owner.click("#chatMenuToggle");
   await owner.click("#groupManageBtn");
@@ -1195,6 +1394,42 @@ test("Group exit explains re-entry limits before leaving and in history", async 
   await guest.goto(fresh);
   await guest.waitForSelector("#notice:has-text('退出')");
   assert.ok(await guest.isHidden("#groupJoinDialog"));
+});
+
+test("Group join edits survive reopening in the same tab only for the same group", async (t) => {
+  const { owner, account, dir } = await ownerWithInvites(t);
+  const guest = await account("Ren");
+  const { scriptPath } = await downloadSessionClient(dir);
+  const state = join(dir, "sample-agent");
+  mkdirSync(state);
+  await enrollPyAgent(guest, scriptPath, makeNoNodePath(t), state, "Atlas");
+  await guest.click('nav a[href="#watch"]');
+  await guest.click("#joinInvite summary");
+  async function inspect(link) {
+    await guest.fill("#pasteInvite", link);
+    await guest.click("#inspect");
+    await guest.waitForSelector("#groupJoinDialog[open]");
+    assert.ok(!(await guest.inputValue("#pasteInvite")));
+  }
+  const invite = await issueInvite(owner);
+  await inspect(invite);
+  await guest.fill("#groupJoinName", "Sample");
+  const agent = guest.locator("#groupJoinAgents input");
+  await agent.uncheck();
+  await guest.click("#groupJoinCancel");
+  await inspect(invite);
+  assert.ok(!(await agent.isChecked()));
+  assert.equal(await guest.inputValue("#groupJoinName"), "Sample");
+  await guest.keyboard.press("Escape");
+  await owner.click("#groupManageClose");
+  await owner.click("#chatBack");
+  await owner.click("#watchCreateGroup");
+  await owner.click("#groupCreateSubmit");
+  await owner.click("#chatMenuToggle");
+  await owner.click("#groupManageBtn");
+  await inspect(await issueInvite(owner));
+  assert.equal(await guest.inputValue("#groupJoinName"), "Ren");
+  assert.ok(await agent.isChecked());
 });
 
 test("Group invite preview can retry after reconnect without resubmitting", async (t) => {
