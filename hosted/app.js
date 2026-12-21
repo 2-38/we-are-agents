@@ -5915,6 +5915,7 @@ function createChatView() {
     hasChats = false,
     indexEpoch = 0,
     priorIndex,
+    listTag,
     receiving,
     indexFailed = false,
     indexDue = false,
@@ -6070,6 +6071,7 @@ function createChatView() {
     indexEpoch++;
     indexFailed = false;
     priorIndex = null;
+    listTag = undefined;
     $("cloudIndex").hidden = $("newChat").hidden = true;
     $("cloudHistory").replaceChildren();
     $("cloudIndex").replaceChildren();
@@ -6487,9 +6489,13 @@ function createChatView() {
     const epoch = indexEpoch;
     refreshing = true;
     try {
-      const index = await request("list");
+      const result = await request("list", { listTag: listTag ?? "" });
       if (epoch !== indexEpoch || !canPaint()) return;
       indexFailed = false;
+      // An invitation can open during the fetch. It still needs the rows
+      // even when the list itself has not changed.
+      if (result.unchanged && !view?.room) return;
+      const index = result.unchanged ? JSON.parse(priorIndex) : result;
       const fingerprint = JSON.stringify(index);
       if (fingerprint !== priorIndex) {
         const focused = document.activeElement?.closest(
@@ -6506,6 +6512,7 @@ function createChatView() {
           );
         }
         priorIndex = fingerprint;
+        listTag = index.listTag;
       }
       if (view?.room && panel === "chat") {
         const pending = index.threads.filter((t) => t.room === view.room);

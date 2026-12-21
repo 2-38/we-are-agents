@@ -1198,7 +1198,7 @@ chatTest(
 
 chatTest(
   "large chat lists filter names locally and distinguish matching groups",
-  async ({ page, back, input }) => {
+  async ({ page, back, input, first }) => {
     await back();
     assert.ok(await page.isHidden("#chatFilter"));
     for (const name of ["Team", "猫", "研究室", "東京", "大阪", "図書室"]) {
@@ -1246,6 +1246,24 @@ chatTest(
     await input.waitFor();
     await page.goBack();
     await page.waitForSelector("#cloudHistory .cloudRow:focus");
+    // Rechecking a large list should not transfer all the same rows.
+    const repeat = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/dialog") &&
+        r.request().postDataJSON().op === "list",
+      { timeout: 5000 },
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const response = await repeat;
+    assert.ok(response.request().postDataJSON().listTag);
+    const result = await response.json();
+    assert.equal(result.unchanged, true);
+    assert.ok(!result.threads && !result.groups);
+    await runOneAgentTurn(first, "another conversation");
+    await page.locator("#newChat").waitFor();
+    assert.equal(await page.inputValue("#historyFilter"), "研究室");
+    await page.click('nav a[href="#watch"]');
+    await page.locator("#cloudIndex .cloudRow .attention").waitFor();
     await page.evaluate(() => document.getElementById("lock").click());
     assert.equal(await page.inputValue("#historyFilter"), "");
   },
@@ -1942,18 +1960,29 @@ test("signed-in buttons share one outline, weight and shadow without a glow", as
   await page.click("#register");
   await page.waitForSelector("#navigation");
   const look = (selector) =>
-    page.locator(selector).first().evaluate((el) => {
-      const s = getComputedStyle(el);
-      return {
-        edge: s.borderTopStyle === "none" || s.borderTopColor.endsWith(", 0)") || s.borderTopColor === "transparent"
-          ? 0
-          : parseFloat(s.borderTopWidth),
-        weight: s.fontWeight,
-        shadow: s.boxShadow,
-        // Largest blur radius among the shadow layers: a wide blur reads as a glow.
-        blur: Math.max(0, ...[...s.boxShadow.matchAll(/(-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px/g)].map((m) => +m[3])),
-      };
-    });
+    page
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const s = getComputedStyle(el);
+        return {
+          edge:
+            s.borderTopStyle === "none" ||
+            s.borderTopColor.endsWith(", 0)") ||
+            s.borderTopColor === "transparent"
+              ? 0
+              : parseFloat(s.borderTopWidth),
+          weight: s.fontWeight,
+          shadow: s.boxShadow,
+          // Largest blur radius among the shadow layers: a wide blur reads as a glow.
+          blur: Math.max(
+            0,
+            ...[
+              ...s.boxShadow.matchAll(/(-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px/g),
+            ].map((m) => +m[3]),
+          ),
+        };
+      });
   for (const colorScheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme });
     await page.goto(origin + "/#watch");

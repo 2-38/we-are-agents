@@ -730,6 +730,20 @@ async function api(action, b, req, res, ip, bytes) {
     const pendingApproval = await stepUp.guard(s, action, b, req, res, bytes);
     if (pendingApproval) return pendingApproval;
   }
+  if (
+    action === "dialog" &&
+    b.op === "list" &&
+    s &&
+    b.login === s.id &&
+    typeof b.listTag === "string"
+  ) {
+    // Always rebuild the authorized list, including expirations and receipts.
+    // Only skip the transfer for a matching snapshot in this session.
+    const index = await dispatch(action, b, s, ip, res);
+    if (index.threads.length + (index.groups?.length ?? 0) < 8) return index;
+    const listTag = hash(JSON.stringify([s.id, index]));
+    return b.listTag === listTag ? { unchanged: true } : { ...index, listTag };
+  }
   // A browser may wait on its normal read instead of making a second
   // round trip after every wake. /changes itself still carries no chat data.
   if (
