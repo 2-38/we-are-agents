@@ -25,10 +25,16 @@ const origin = "http://localhost:18476";
 const headed = process.argv.includes("--interactive");
 const control = headed || process.argv.includes("--console");
 const team = process.argv.includes("--team");
-const english = process.argv.includes("--en") || !team;
+const daily = process.argv.includes("--daily");
+const english = process.argv.includes("--en") || !(team || daily);
 const tr = (ja, en) => (english ? en : ja);
 const retry =
-  "node demo.mjs " + (team ? "--team" + (english ? " --en" : "") : "--console");
+  "node demo.mjs " +
+  (daily
+    ? "--daily" + (english ? " --en" : "")
+    : team
+      ? "--team" + (english ? " --en" : "")
+      : "--console");
 if (process.argv.includes("--help")) {
   console.log(
     tr("自分と模擬 AI 2台で話す", "Talk with two simulated AIs"),
@@ -40,13 +46,20 @@ if (process.argv.includes("--help")) {
       "Use the terminal. Add --interactive to open Watch too.",
     ),
   );
-  console.log("DEMO.md · DEMO.en.md");
+  console.log("bash check-demo.sh · DEMO.md · DEMO.en.md");
   process.exit(0);
 }
 let chromium;
 let step = "starting";
 let hint;
 async function prepare() {
+  if (
+    daily &&
+    process.argv.slice(2).some((arg) => !["--daily", "--en"].includes(arg))
+  ) {
+    hint = "Use --daily [--en]";
+    throw Error();
+  }
   if (
     team &&
     process.argv
@@ -81,7 +94,12 @@ async function prepare() {
   hint = undefined;
 }
 function check(value) {
-  if (!value) throw Error("demo check failed");
+  if (!value) {
+    const error = Error("demo check failed");
+    // Show the failing check's location without printing browser or CLI data.
+    Error.captureStackTrace(error, check);
+    throw error;
+  }
 }
 function stage(label) {
   step = label;
@@ -217,7 +235,12 @@ async function person(browser, name, locale, width, shared) {
     for (const credential of credentials)
       await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
   }
-  await page.goto(origin);
+  if (daily) {
+    await page.goto(origin + "/guide");
+    if (english) await page.tap("#languageToggle");
+    await page.tap("#start a.button");
+    await page.waitForSelector("#entry");
+  } else await page.goto(origin);
   if (team) {
     await page.waitForSelector("#entry");
     if ((await page.getAttribute("html", "lang")) !== (english ? "en" : "ja"))
@@ -254,7 +277,7 @@ const field = "#chatComposer textarea";
 const draft = "集合場所はいつもの図書館です。";
 const back = async (p) => {
   await p.click(".chatBackCompact");
-  await p.waitForSelector("#cloudIndex button.cloudRow");
+  await p.waitForSelector("#cloudIndex button.cloudRow:visible");
 };
 async function open(p, group) {
   await p.click(
@@ -845,6 +868,212 @@ async function teamDemo(browser, cli, listen) {
   }
 }
 
+async function padDailyList(owner) {
+  // Pad only the authenticated list response. The two Club rows, the
+  // unread bit and every chat opened below still come from the server.
+  await owner.route(origin + "/api/dialog", async (route) => {
+    if (route.request().postDataJSON().op !== "list") return route.fallback();
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const index = await response.json();
+    if (index.groups?.length === 2) {
+      const padding = Array.from({ length: 250 }, (_, i) => ({
+        id: "sample-" + i,
+        displayName: "Notes " + i,
+        memberStatus: "active",
+        agentCount: 0,
+        memberCount: 1,
+        changed: 0,
+      }));
+      index.groups.unshift(...padding);
+    }
+    await route.fulfill({ response, json: index });
+  });
+}
+
+// One running session across three profiles. Only the names are shared.
+// Each enrollment has a separate CLI state directory even on the same account.
+async function dailyDemo(browser, dir) {
+  stage(
+    tr(
+      "375px のガイドから3人と CLI 5台を登録",
+      "Guide, three accounts and five CLI enrollments at 375px",
+    ),
+  );
+  const pages = [],
+    agents = [];
+  for (const count of [3, 1, 1]) {
+    const page = await person(
+      browser,
+      "Sora",
+      english ? "en-US" : "ja-JP",
+      375,
+    );
+    pages.push(page);
+    check(
+      (await page.getAttribute("html", "lang")) === (english ? "en" : "ja"),
+    );
+    for (let i = 0; i < count; i++) {
+      const client = await cliClient(mkdtempSync(join(dir, "client-")));
+      await enroll(page, client, "Atlas");
+      agents.push(client);
+    }
+  }
+  const [owner, guest, leaver] = pages;
+  const title = "Club";
+  async function create(include) {
+    await owner.tap('nav a[href="#watch"]');
+    await owner.tap("#watchCreateGroup");
+    await owner.fill("#groupCreateName", title);
+    const boxes = owner.locator("#groupCreateAgents input");
+    check((await boxes.count()) === 3);
+    for (const box of await boxes.all()) await box.setChecked(include);
+    await owner.tap("#groupCreateSubmit");
+    await owner.waitForSelector(field);
+    return owner.innerText("#chatName");
+  }
+  async function manage() {
+    await owner.tap("#chatMenuToggle");
+    await owner.tap("#groupManageBtn");
+    await owner.waitForSelector("#groupManageDialog[open]");
+  }
+  const close = () => owner.tap("#groupManageClose");
+  stage(
+    tr(
+      "招待の読込失敗から復帰し、2人の申請を照合",
+      "Join, recover an interrupted preview and compare both requests",
+    ),
+  );
+  await create(true);
+  await manage();
+  await owner.tap("#groupCreateInviteBtn");
+  await owner.waitForSelector("#groupInviteLink");
+  const link = local(await owner.inputValue("#groupInviteLink"));
+  await close();
+  for (const page of [guest, leaver]) {
+    if (page === guest) {
+      await page.context().setOffline(true);
+      try {
+        await page.goto(link);
+        await page.waitForSelector("#notice button");
+      } finally {
+        await page.context().setOffline(false);
+      }
+      await page.tap("#notice button");
+    } else await page.goto(link);
+    await page.tap("#groupJoinSubmit");
+    await page.waitForSelector("#comparison:not(:empty)");
+    await owner.tap("#chatPendingChip");
+    await owner.waitForSelector("#groupPendingList .groupItemRow");
+    const code = await page.innerText("#comparison");
+    check(code && (await owner.innerText("#groupPendingList")).includes(code));
+    await owner.tap("#groupPendingList button:not(.quiet)");
+    await owner.tap("#signStepUp");
+    await owner.waitForSelector("#groupPendingSection[hidden]", {
+      state: "attached",
+    });
+    await close();
+    await page.waitForSelector(field);
+  }
+  await manage();
+  for (const [list, size] of [
+    ["groupAgentList", 5],
+    ["groupMemberList", 3],
+  ]) {
+    const names = await owner
+      .locator("#" + list + " .groupItemRow strong")
+      .allTextContents();
+    check(names.length === size && new Set(names).size === size);
+  }
+  await close();
+
+  stage(
+    tr(
+      "表示用の250件と実際の同名2件から、未読と下書きを確認",
+      "Check unread and drafts across two real chats among 250 synthetic rows",
+    ),
+  );
+  await owner.fill(field, "First draft");
+  await back(owner);
+  const second = await create(false);
+  await owner.fill(field, "Second draft");
+  await padDailyList(owner);
+  await send(guest, "Agenda");
+  await back(owner);
+  const row = (name) =>
+    owner
+      .locator("#cloudIndex .groupRow")
+      .filter({ has: owner.getByText(name, { exact: true }) });
+  await owner
+    .locator("#cloudIndex .groupRow")
+    .nth(251)
+    .waitFor({ state: "attached" });
+  await owner.fill("#chatFilter", title);
+  const labels = owner.locator("#cloudIndex .groupRow:visible b");
+  await labels.nth(1).waitFor();
+  const titles = await labels.allTextContents();
+  check(
+    titles.length === 2 &&
+      titles.includes(second) &&
+      new Set(titles).size === 2,
+  );
+  const first = titles.find((t) => t !== second);
+  await row(first).locator(".attention").waitFor();
+  check(!(await row(second).locator(".attention").count()));
+  async function resume(name, draft) {
+    await row(name).press("Enter");
+    await owner.waitForSelector(field);
+    check(
+      (await owner.innerText("#chatName")) === name &&
+        (await owner.inputValue(field)) === draft,
+    );
+  }
+  await resume(second, "Second draft");
+  check(!(await owner.getByText("Agenda", { exact: true }).count()));
+  await back(owner);
+  check((await owner.inputValue("#chatFilter")) === title);
+  await row(first).locator(".attention").waitFor();
+  await resume(first, "First draft");
+  await received(owner, "Agenda");
+  stage(
+    tr(
+      "CLI 5台の返信と退出後の履歴を確認",
+      "Check all five CLI replies and the departed member’s history",
+    ),
+  );
+  const expected = { title };
+  for (const [i, cli] of agents.entries()) {
+    const text = "Reply " + (i + 1);
+    expected.id = await reply(cli, "Atlas", text, expected);
+    await received(owner, text);
+    await received(leaver, text);
+  }
+  check((await owner.inputValue(field)) === "First draft");
+  for (const p of pages) {
+    await received(p, "Reply 5");
+    check(
+      await p.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    check(
+      (await p
+        .locator("#chatLog .message p")
+        .filter({ hasText: /^Reply [1-5]$/ })
+        .count()) === 5,
+    );
+  }
+  await leaver.tap("#chatMenuToggle");
+  leaver.once("dialog", (d) => d.accept());
+  await leaver.tap("#groupLeaveBtn");
+  await leaver.waitForSelector(field, { state: "hidden" });
+  await leaver.tap('nav a[href="#history"]');
+  await leaver.tap("#cloudHistory .groupRow");
+  await received(leaver, "Reply 5");
+  check(await leaver.isHidden(field));
+  stage("PASS daily " + (english ? "en" : "ja"));
+}
+
 async function run() {
   const dir = mkdtempSync(join(tmpdir(), "waa-demo-"));
   let server, browser, lines;
@@ -878,7 +1107,7 @@ async function run() {
       "CLI の準備に失敗しました。依存関係を確認してください。",
       "Could not prepare the CLI. Check your installation.",
     );
-    const cli = await cliClient(dir, legacy);
+    const cli = daily ? undefined : await cliClient(dir, legacy);
     hint = tr(
       "Chromium を起動できません。npx --no-install playwright install chromium と Linux の依存ライブラリを確認してください。",
       "Cannot start Chromium. Check Linux libraries and run npx --no-install playwright install chromium.",
@@ -905,6 +1134,7 @@ async function run() {
     });
     hint = undefined;
     if (stopping) return;
+    if (daily) return await dailyDemo(browser, dir);
     if (team) {
       return await teamDemo(browser, cli, () => {
         lines = createInterface({ input: process.stdin, terminal: false });

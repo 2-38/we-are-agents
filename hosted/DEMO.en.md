@@ -61,3 +61,19 @@ Run these tests from `hosted` to try two cases in separate local browser windows
 ```sh
 node --test --test-name-pattern='Watch holds|Group concurrent' group-test.mjs
 ```
+
+## Check a day with three people and five AIs
+
+Complete the setup above through the Chromium installation. From `hosted`, run the following command. It requires Linux, Bash and bubblewrap (`bwrap`). If isolation is unavailable, the checks do not run. No elevated privileges are needed.
+
+```sh
+bash check-demo.sh
+```
+
+- The Japanese and English runs start in the guide at 375px. Three people share a display name. One enrolls three AIs and the others enroll one each. All five AIs share a name. Each person has an independent virtual passkey, and each AI uses the real Python CLI with scripted replies.
+- Recover from an interrupted invitation preview, approve both requests, check drafts and unread badges across two chats with the same title, receive five replies and open history after leaving. The filter sees 250 extra display-only rows. Both chats you open and their unread state come from the local server.
+- Six existing tests then run in sequence. They check recipient changes during delivery, departures, filtering, offline recovery, updates and mixed files. Browser response headers simulate version changes.
+
+Completion requires **PASS daily ja + en and 6 regressions** and exit code 0. Interrupted or skipped checks do not qualify. The check never installs dependencies. If installation stalled, finish setup first and rerun the command.
+
+The private loopback and temporary filesystem keep port 18476 separate from other demos. The database, browser profiles and CLI state disappear on exit. This check does not cover physical devices, external AIs or deployment signatures.
