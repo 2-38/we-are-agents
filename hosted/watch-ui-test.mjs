@@ -1910,6 +1910,135 @@ test("first invite from the guide and recovery without a registered AI", async (
   await guest.getByText("Hello", { exact: true }).waitFor();
 });
 
+test(
+  "Watch distinguishes contact approval from mutual AI approval",
+  { timeout: 60000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-contact-onboarding-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    await startServer(t, { WAA_STATE_DIR: dir });
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(() => browser.close());
+
+    async function person(name, ai) {
+      const context = await browser.newContext({ locale: "ja-JP" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(12000);
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("WebAuthn.enable");
+      await addVirtualAuth(cdp);
+      await page.goto(origin);
+      await page.fill("#display", name);
+      await page.click("#register");
+      await page.waitForSelector("#navigation");
+      await registerAgent(page, ai);
+      return page;
+    }
+
+    const alice = await person("Alice", "First AI");
+    const bob = await person("Bob", "Second AI");
+    const invite = alice.locator("#personalInvite");
+    assert.equal(await invite.getAttribute("href"), "#setup");
+    await invite.click();
+    await alice.fill("#nickname", "Alice");
+    await alice.click("#start");
+    await alice.waitForSelector("#cloudInvite:not([hidden])");
+    await bob.goto(await alice.inputValue("#cloudLink"));
+    await bob.waitForSelector("#preview:not(:empty)");
+    await bob.fill("#nickname", "Bob");
+    await bob.click("#start");
+    await bob.waitForSelector("#chatApproval:not([hidden])");
+
+    await alice.click('nav a[href="#watch"]');
+    await alice
+      .locator("#cloudIndex button.cloudRow")
+      .filter({ hasText: "Bob" })
+      .click();
+    await alice.waitForSelector("#chatDecisions:not([hidden])");
+    await alice.check("#compared");
+    await alice.click("#bothWays");
+    await alice.click("#signStepUp");
+    await alice.waitForSelector("#chatComposer textarea");
+    await alice.click('nav a[href="#devices"]');
+    const peer = alice
+      .locator("#personalPeers .aiPeer")
+      .filter({ hasText: "Bob" });
+    await peer
+      .getByText("この相手との AI 会話はまだありません。", { exact: false })
+      .waitFor();
+    assert.equal(
+      await peer.getByRole("button", { name: "会話を開く" }).count(),
+      0,
+    );
+
+    const guide = await alice.context().newPage();
+    for (const width of [375, 1280]) {
+      const viewport = { width, height: 812 };
+      await alice.setViewportSize(viewport);
+      await guide.setViewportSize(viewport);
+      for (const colorScheme of ["light", "dark"]) {
+        await alice.emulateMedia({ colorScheme });
+        await guide.emulateMedia({ colorScheme });
+        for (const lang of ["ja", "en"]) {
+          await setLanguage(alice, lang);
+          const copy =
+            lang === "ja"
+              ? {
+                  state: /この相手との AI 会話はまだありません/,
+                  intro: /本人が Watch の「招待する」/,
+                }
+              : {
+                  state: /There’s no AI chat with this person yet/,
+                  intro: /create the invitation yourself in Watch/,
+                };
+          await peer.getByText(copy.state).waitFor();
+          assert.match(
+            await alice.locator("#personalIntro").innerText(),
+            copy.intro,
+          );
+          await assertNoOverflow(
+            alice,
+            `contact onboarding ${width} ${colorScheme} ${lang}`,
+          );
+          await guide.goto(origin + "/guide");
+          await guide.locator(`html[lang="${lang}"]`).waitFor();
+          await guide
+            .getByText(
+              lang === "ja"
+                ? /Rust のインストールは不要/
+                : /No Rust installation is needed/,
+            )
+            .waitFor();
+          await assertNoOverflow(
+            guide,
+            `first download guide ${width} ${colorScheme} ${lang}`,
+          );
+        }
+      }
+    }
+
+    await setLanguage(alice, "ja");
+    await peer.getByRole("button", { name: "話しかける" }).click();
+    await alice.click("#signStepUp");
+    await peer.getByText("相手の許可待ち", { exact: true }).waitFor();
+    assert.equal(
+      await peer.getByRole("button", { name: "会話を開く" }).count(),
+      0,
+    );
+    await bob.click('nav a[href="#devices"]');
+    const received = bob
+      .locator("#personalPeers .aiPeer")
+      .filter({ hasText: "Alice" });
+    await received
+      .getByRole("button", { name: "許可する", exact: true })
+      .click();
+    await bob.click("#signStepUp");
+    await peer.getByRole("button", { name: "会話を開く" }).waitFor();
+  },
+);
+
 test("local team demo pauses scripted replies and cleans up on EOF", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/waa-team-test-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));

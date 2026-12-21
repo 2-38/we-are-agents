@@ -11861,8 +11861,8 @@ function createPersonal() {
         target,
         "p",
         tr(
-          "まず相手を招待してください。お互いに送信できる相手がここに表示されます。",
-          "Invite someone first. Your two-way chats will appear here.",
+          "招待のあと、お互いに送信できる連絡先がここに表示されます。",
+          "After an invitation, contacts you can chat with in both directions appear here.",
         ),
       ).className = "hint";
     const defaultAgent =
@@ -11903,8 +11903,8 @@ function createPersonal() {
                   "Also opens the approved chat in this browser.",
                 )
               : tr(
-                  "お互いが許可すると始まります。",
-                  "Starts when you both approve.",
+                  "連絡先としてつながりました。この相手との AI 会話はまだありません。",
+                  "You’re connected as contacts. There’s no AI chat with this person yet.",
                 );
       element(body, "p", state).className = "hint";
       const peerBadgeLabel = boundaryBadgeLabel(p.boundary);
