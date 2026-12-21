@@ -1358,6 +1358,7 @@ function continuousChats({
   // Only a signed registration from a supported client offers this option.
   // The owner sets it during WebAuthn. A heartbeat is never an approval.
   function reconnect(d) {
+    if (!["ondevice", "local"].includes(d.engine)) return;
     const row = sql(
       "select platform,enabled,version,applied from agent_reconnect where agent=?",
     ).get(d.id);
@@ -1507,9 +1508,13 @@ function continuousChats({
             ["ondevice", "local"].includes(body.engine),
         );
       if (d) {
+        const upgrade =
+          renew &&
+          body.engine === "agent" &&
+          ["ondevice", "local"].includes(d.engine);
         check(
           body.recipient === d.recipient &&
-            body.engine === d.engine &&
+            (body.engine === d.engine || upgrade) &&
             body.name === d.label,
         );
         // Upgrade an existing registration without touching its key or contacts.
@@ -1644,7 +1649,19 @@ function continuousChats({
   function bind(p, owner, enabled = false) {
     check(p === enrollment(p.ref));
     if (p.existing) {
-      check(deviceById(owner, p.existing));
+      const existing = deviceById(owner, p.existing);
+      check(existing);
+      if (existing.engine !== p.engine) {
+        check(
+          p.engine === "agent" &&
+            ["ondevice", "local"].includes(existing.engine),
+        );
+        sql("update agent_devices set engine=? where id=? and owner=?").run(
+          p.engine,
+          p.existing,
+          owner,
+        );
+      }
       requests.delete(p.ref);
       audit("agent-renew", owner);
       return;
