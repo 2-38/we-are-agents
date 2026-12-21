@@ -36,9 +36,9 @@ class ReleaseTests(unittest.TestCase):
                 git("update-ref", "refs/remotes/origin/main", "HEAD")
                 return git("rev-parse", "HEAD")
 
-            def evaluate(tag, commit, draft=False):
+            def evaluate(tag, commit, draft=False, build_only=False):
                 with redirect_stdout(io.StringIO()) as log:
-                    release.candidate(tag, commit, draft)
+                    release.candidate(tag, commit, draft, build_only)
                 return log.getvalue().strip()
 
             old = save("0.4.0")
@@ -50,6 +50,15 @@ class ReleaseTests(unittest.TestCase):
                 evaluate("v0.5.0", first, True)
             git("tag", "-a", "v0.5.0", "-m", "test")
             self.assertEqual(evaluate("v0.5.0", first, True), "changed=true")
+            Path("README.md").write_text("# Another commit with the published workspace version\n")
+            later = save("0.5.0")
+            with self.assertRaisesRegex(ValueError, "Tag mismatch"):
+                evaluate("v0.5.0", later)
+            self.assertEqual(evaluate("v0.5.0", later, build_only=True), "changed=true")
+            with self.assertRaisesRegex(ValueError, "cannot create a draft"):
+                evaluate("v0.5.0", later, draft=True, build_only=True)
+            with self.assertRaisesRegex(ValueError, "Workspace version mismatch"):
+                evaluate("v0.5.1", later, build_only=True)
             second = save("0.5.1")
             self.assertEqual(evaluate("v0.5.1", second), "changed=false")
             with self.assertRaises(ValueError):
@@ -90,6 +99,15 @@ class ReleaseTests(unittest.TestCase):
             for target in release.TARGETS:
                 (out / f"waa-{tag}-{target}.tar.gz").write_bytes(
                     release.archive("waa-" + tag, target.encode(), desc))
+                (out / f"waa-passgrant-{tag}-{target}").write_bytes(target.encode())
+            passgrant = out / f"waa-passgrant-{tag}-{release.TARGETS[0]}"
+            passgrant.unlink()
+            with self.assertRaisesRegex(ValueError, "Wrong targets"):
+                release.assemble(out, tag, commit)
+            passgrant.touch()
+            with self.assertRaisesRegex(ValueError, "Invalid Passgrant executable"):
+                release.assemble(out, tag, commit)
+            passgrant.write_bytes(b"fixture")
             release.assemble(out, tag, commit)
             index = json.loads((out / "session-manifest.json").read_bytes())
             manifest = json.loads((out / release.MANIFEST).read_bytes())
@@ -101,7 +119,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(set(manifest["assets"]), set(release.TARGETS))
             self.assertEqual(index["sha256"], release.digest((out / release.CLIENT).read_bytes()))
             lines = (out / "SHA256SUMS").read_text().splitlines()
-            self.assertEqual(len(lines), 7)
+            self.assertEqual(len(lines), 11)
+            self.assertIn(f"{release.digest(passgrant.read_bytes())}  {passgrant.name}", lines)
             for line in lines:
                 sha, name = line.split("  ")
                 self.assertEqual(sha, release.digest((out / name).read_bytes()))

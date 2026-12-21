@@ -38,13 +38,19 @@ def semver(tag):
     return numbers
 
 
-def candidate(tag, commit, draft):
+def candidate(tag, commit, draft, build_only=False):
     import tomllib
 
     version = semver(tag)
     require(version >= (0, 5, 0), "Pre-migration release number")
     require(git("rev-parse", "HEAD") == commit, "Candidate SHA mismatch")
     git("merge-base", "--is-ancestor", commit, "origin/main")
+    if build_only:
+        require(not draft, "Build verification cannot create a draft")
+        require(tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+                == tag[1:], "Workspace version mismatch")
+        print("changed=true")
+        return
     tags = git("tag", "--list").splitlines()
     if tag in tags:
         require(git("rev-parse", f"refs/tags/{tag}^{{commit}}") == commit, "Tag mismatch")
@@ -56,7 +62,8 @@ def candidate(tag, commit, draft):
         ref = f"refs/tags/{last}"
         git("merge-base", "--is-ancestor", ref, commit)
         changed = git("diff", "--name-only", ref, commit, "--", "crates", "upstream.lock.json",
-                      "hosted/client.mjs", "hosted/channel.js", "hosted/download.mjs")
+                      "hosted/client.mjs", "hosted/channel.js", "hosted/download.mjs",
+                      "scripts/release.py", ".github/workflows/release.yml")
         if not changed:
             for name in ("Cargo.toml", "Cargo.lock"):
                 before = tomllib.loads(git("show", f"{ref}:{name}"))
@@ -137,7 +144,11 @@ def check_client(path):
 
 def assemble(out, tag, commit):
     names = {t: f"waa-{tag}-{t}.tar.gz" for t in TARGETS}
-    require(sorted(p.name for p in out.iterdir()) == sorted(names.values()), "Wrong targets")
+    passgrant = [f"waa-passgrant-{tag}-{t}" for t in TARGETS]
+    require(sorted(p.name for p in out.iterdir()) == sorted([*names.values(), *passgrant]),
+            "Wrong targets")
+    require(all((out / name).is_file() and (out / name).stat().st_size > 0 for name in passgrant),
+            "Invalid Passgrant executable")
     desc = json.loads(descriptor(tag[1:], commit))
     assets = {}
     for target, name in names.items():
@@ -166,13 +177,14 @@ def main():
     parser.add_argument("tag")
     parser.add_argument("commit")
     parser.add_argument("--draft", action="store_true")
+    parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
     require(semver(args.tag) >= (0, 5, 0), "Pre-migration release number")
     require(git("rev-parse", "HEAD") == args.commit, "Wrong checkout")
     if args.action == "candidate":
-        candidate(args.tag, args.commit, args.draft)
+        candidate(args.tag, args.commit, args.draft, args.build_only)
     elif args.action == "pack":
         require(set(json.loads(Path("upstream.lock.json").read_bytes())["tools"]) == {"iroh-relay"},
                 "Expected relay-only upstream lock")

@@ -1,6 +1,6 @@
 # 安定版の配布と更新
 
-[変更履歴](../CHANGELOG.md)の候補は、[GitHub Releases](https://github.com/kandotrun/we-are-agents/releases) で Immutable release として公開されるまで未配布です。初回候補は `v0.5.0`。公開日は未定です。
+[変更履歴](../CHANGELOG.md)の候補は、[GitHub Releases](https://github.com/kandotrun/we-are-agents/releases) で Immutable release として公開されるまで未配布です。Passgrant の4バイナリは次回以降の配布候補です。GitHub Releases で添付と署名を確認できた版から利用できます。
 
 ## v0.4.0 以前からの移行
 
@@ -25,7 +25,8 @@
 | `release-manifest.json` | Rust の schema 2。version、tag、repository、source_commit、compatibility と assets[target] の archive、size、sha256 |
 | `waa-session.mjs` | Watch と Python 3 単発コマンドの共通ファイル |
 | `session-manifest.json` | セッション更新用 schema 1。下記の固定フィールド |
-| `SHA256SUMS` | 上記7ファイルの SHA-256 とファイル名。自身を除く |
+| `waa-passgrant-vX.Y.Z-<target>` × 4 | 次回配布候補の Passgrant CLI 実行ファイル。公開後に対象ファイルを検証し、実行権限を付ける |
+| `SHA256SUMS` | 添付ファイルの SHA-256 とファイル名。自身を除く。Passgrant を含む版は11件 |
 
 対象は x86_64-unknown-linux-musl、aarch64-unknown-linux-musl、aarch64-apple-darwin、x86_64-apple-darwin。GitHub 自動生成の Source code は更新対象外です。
 
@@ -43,6 +44,8 @@ for file in *; do gh release verify-asset "$TAG" "$file"; done
 sha256sum --check SHA256SUMS
 ```
 
+[GitHub の Immutable Release 検証手順](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity)に従い、Passgrant を含む版も添付を全件検証します。
+
 更新側は該当マニフェストと対象ファイルをそれぞれ verify-asset で検証し、版・コミット・配布先・互換条件・サイズ・ダイジェストを照合してから展開します。未知の形式、検証失敗、通常更新での降格は拒否し、現行版を保ちます。チェックサム単独で署名を代用しません。自動更新クライアントの実装は別作業です。
 
 ## 版の適用と復帰
@@ -53,7 +56,7 @@ sha256sum --check SHA256SUMS
 
 ## リリース担当者の手順
 
-1. 配布間隔は未定です。定期確認は担当者が手動で行います。前回の最大安定タグから crates、依存関係、upstream.lock.json、hosted の client.mjs、channel.js、download.mjs に変更がなければ終了します。文書、版番号だけの更新やサーバーだけの変更は対象外です。未公開のタグがあればまず障害と下書きの状況を確認します。
+1. 配布間隔は未定です。定期確認は担当者が手動で行います。前回の最大安定タグから crates、依存関係、upstream.lock.json、hosted の client.mjs、channel.js、download.mjs、release.yml、release.py に変更がなければ終了します。文書、版番号だけの更新やサーバーだけの変更は対象外です。未公開のタグがあればまず障害と下書きの状況を確認します。
 2. 変更があれば SemVer を決め、workspace 版とロック、CHANGELOG.md の `## vX.Y.Z` に変更点・互換性・復帰条件を記録します。初回は 187 の改善と 189 の依存除去を含み CI と Hosted が成功した main の完全な SHA を担当者間で確認します。以降も検査済みの SHA を記録し、作業中に main が進んでも対象を自動で差し替えません。
 3. 以下の読み取り専用 dry run を実行します。タグはまだ不要です。既存タグがあれば同一 SHA が必須です。変更なしなら changed=false でビルドを省略します。
 
@@ -61,6 +64,12 @@ sha256sum --check SHA256SUMS
 TAG=v0.5.0
 SHA=$(git rev-parse origin/main)
 gh workflow run release.yml --ref main -f tag="$TAG" -f commit="$SHA" -f draft=false
+```
+
+既存タグと異なる main の検査済みコミットでビルドだけを確認する場合は、`tag` にそのコミットの workspace 版を指定し、`build_only=true`、`draft=false` で実行します。4環境のビルド、起動、アーカイブ比較と SHA256SUMS の照合を同じジョブで行い、結果は Actions の `verification-assets` に保存します。このモードの配布物は Immutable Release の署名を持ちません。タグ、下書き、公開リリースは作成しません。
+
+```sh
+gh workflow run release.yml --ref main -f tag="$TAG" -f commit="$SHA" -f build_only=true -f draft=false
 ```
 
 4. Prepare release の各 OS の結果と stable-assets を確認します。Rust 1.100.1、Cargo.lock、固定 SHA を使い、各対象上でクリーンビルドを2回実行し、時刻・所有者・順序・モードを固定したアーカイブをバイト比較します。別時点の runner イメージや SDK をまたぐ同一性は保証しません。ローカル検証は Python 3.11 以上、Node 22、release ビルド後の `python3 tests/test_release.py` と `bash tests/draft_release.sh`。実アーカイブはリレーのみの固定情報と互換条件を要求し、189 の依存除去前は作成を拒否します。合成バイナリの試験と実機ビルドは区別します。
@@ -77,7 +86,7 @@ bash scripts/draft-release.sh "$TAG" "$SHA" "$RUN_ID"
 
 RUN_ID は Prepare release の実行番号（URL の actions/runs/ 直後の数字）です。手動経路には gh、jq、GNU coreutils、git が必要です。管理者の既存ログインでリポジトリ設定の参照、Actions の読み取り、Release の作成ができる場合のみ使えます。承認後に実行し、専用の一時ディレクトリでダウンロード結果を照合します。設定変更・タグ作成・公開はスクリプトに含みません。既に Administration read のみの RELEASE_SETTINGS_TOKEN が Actions secret にある場合は、代わりにタグ作成後の workflow_dispatch で draft=true を選択できます。
 
-6. どちらの経路も下書きまでです。重複する下書き・公開版は上書きしません。ビルド失敗時は同一タグと SHA で全ジョブを再実行します。途中で作成された下書きは担当者が8点と stable-assets の一致、ソース、変更履歴を確認し、不完全なら公開を止めます。既存タグは移動・削除しません。修正には新しい版を使います。予約済みの版を飛ばす場合、前回公開からの変更も履歴に含めます。
+6. どちらの経路も下書きまでです。重複する下書き・公開版は上書きしません。ビルド失敗時は同一タグと SHA で全ジョブを再実行します。途中で作成された下書きは担当者が添付全点と stable-assets の一致、ソース、変更履歴を確認し、不完全なら公開を止めます。既存タグは移動・削除しません。修正には新しい版を使います。予約済みの版を飛ばす場合、前回公開からの変更も履歴に含めます。
 7. 担当者が下書きを確認して GitHub 上で公開し、上記の全件監査を実行します。公開後の検証失敗時は配布案内を止め、旧版への復帰を案内して修正版を別の版で準備します。配布、実際の導入、エージェント起動、リレー変更は個別に記録します。
 
 ## 社内リレーの更新

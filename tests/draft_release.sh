@@ -24,8 +24,9 @@ case "$1 $2" in
     printf '{"tag":"v0.5.0","version":"0.5.0","repository":"%s","source_commit":"%s"}' "$GH_REPO" "$SHA" > release-manifest.json
     cp release-manifest.json session-manifest.json
     touch waa-session.mjs waa-v0.5.0-{aarch64,x86_64}-{apple-darwin,unknown-linux-musl}.tar.gz
+    touch waa-passgrant-v0.5.0-{aarch64,x86_64}-{apple-darwin,unknown-linux-musl}
     LC_ALL=C sha256sum * > SHA256SUMS
-    if [[ $CASE == corrupt ]]; then echo tampered >> waa-session.mjs; fi ;;
+    if [[ $CASE == corrupt ]]; then echo tampered >> waa-passgrant-v0.5.0-aarch64-apple-darwin; fi ;;
   "api repos/$GH_REPO/immutable-releases")
     if [[ $CASE == disabled ]]; then echo '{"enabled":false}'; else echo '{"enabled":true}'; fi ;;
   "api --paginate")

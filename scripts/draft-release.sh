@@ -22,7 +22,8 @@ gh run download "$run" -n stable-assets -D assets
       '.tag==$tag and .source_commit==$sha and .repository==$repo and .version==$tag[1:]' "$file"
   done
   printf '%s\n' release-manifest.json session-manifest.json waa-session.mjs \
-    "waa-$tag-"{x86_64,aarch64}-{unknown-linux-musl,apple-darwin}.tar.gz |
+    "waa-$tag-"{x86_64,aarch64}-{unknown-linux-musl,apple-darwin}.tar.gz \
+    "waa-passgrant-$tag-"{x86_64,aarch64}-{unknown-linux-musl,apple-darwin} |
     LC_ALL=C sort > ../names
   { cat ../names; echo SHA256SUMS; } | LC_ALL=C sort > ../expected
   find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort | diff - ../expected
