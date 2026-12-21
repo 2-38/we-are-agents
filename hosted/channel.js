@@ -3200,7 +3200,12 @@ export async function cliIdentity(wrapper) {
     raw.fill(0);
   }
 }
-export async function unwrapIdentity(wrapper, pub, backup) {
+export async function unwrapIdentity(
+  wrapper,
+  pub,
+  backup,
+  extractable = false,
+) {
   if (!wrapper || backup.slice(0, 43) !== wrapper.tag) throw Error();
   const raw = await reveal(
     wrapper.key,
@@ -3210,7 +3215,7 @@ export async function unwrapIdentity(wrapper, pub, backup) {
   try {
     return {
       pub,
-      privateKey: await subtle.importKey("pkcs8", raw, curve, false, [
+      privateKey: await subtle.importKey("pkcs8", raw, curve, extractable, [
         "deriveBits",
       ]),
     };
@@ -3672,6 +3677,7 @@ export async function unwrapVaultKey(
   masterKey,
   wrapped,
   { origin, archiveScope, kind, keyId, threadId = "" },
+  extractable = false,
 ) {
   if (
     typeof origin !== "string" ||
@@ -3702,7 +3708,7 @@ export async function unwrapVaultKey(
     masterKey,
     { name: "AES-GCM", iv: data.subarray(0, 12), additionalData: aad },
     kind === "wrapper" ? { name: "AES-GCM", length: 256 } : curve,
-    false,
+    extractable,
     kind === "wrapper" ? ["encrypt", "decrypt"] : ["deriveBits"],
   );
 }

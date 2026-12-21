@@ -451,7 +451,9 @@ export function dialogStore({
       const keyId = response.backup
         ? response.backup.slice(0, 43)
         : response.pub;
-      const vk = vaultKeyLookup?.(s.owner, keyId);
+      const vk =
+        vaultKeyLookup?.(s.owner, keyId) ??
+        (response.backup ? vaultKeyLookup?.(s.owner, response.pub) : null);
       if (vk) response.vaultKey = vk;
       if (t.owner === t.guest && !t.closed && t.origin === "agents" && agents) {
         const pairAgents = agents.selfEndpoints(s.owner, t.id);

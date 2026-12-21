@@ -944,6 +944,7 @@ async function api(action, b, req, res, ip, bytes) {
       check(
         sql("select 1 from vault_masters where owner=? limit 1").get(owner),
       );
+      if (vaultKeyLookup(owner, b.keyId)) return { ok: true };
       limit("vault-put:" + owner, 60);
       vaultSpace();
       check(

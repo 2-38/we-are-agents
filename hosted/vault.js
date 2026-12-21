@@ -341,6 +341,7 @@ import {
   dialogChannel,
   grantAgent,
   chatToken,
+  createVaultMasterKey,
   unwrapMasterKey,
   wrapVaultKey,
   unwrapVaultKey,
@@ -432,7 +433,7 @@ export async function clearVaultKeks(scope) {
     /* best effort */
   }
 }
-export async function tryUnlockCachedVault(scope, vaultInfo) {
+export async function tryUnlockCachedVault(scope, vaultInfo, current) {
   if (!scope || !vaultInfo?.salt || !vaultInfo?.wrappedMasters) return false;
   if (getActiveMaster(scope)) return true;
   const order = [];
@@ -455,6 +456,7 @@ export async function tryUnlockCachedVault(scope, vaultInfo) {
         vaultInfo.salt,
         false,
       );
+      if (!current()) return false;
       setActiveMaster(scope, mk);
       return true;
     } catch {
@@ -463,35 +465,126 @@ export async function tryUnlockCachedVault(scope, vaultInfo) {
   }
   return false;
 }
-function makeBackupHandle(scope, kind, keyId, exportableKey) {
-  let key = exportableKey;
-  return {
-    keyId,
+async function makeBackupHandle(scope, kind, keyId, exportableKey) {
+  const slot = index(scope, "prepared:" + keyId);
+  const local = await localBackupKey(scope);
+  const wrapped = await wrapVaultKey(local, exportableKey, {
+    origin: location.origin,
+    archiveScope: scope,
     kind,
-    async wrap(threadId = "") {
-      const mk = getActiveMaster(scope);
-      if (!mk || !key) return null;
-      const wrapped = await wrapVaultKey(mk, key, {
-        origin: location.origin,
-        archiveScope: scope,
-        kind,
-        keyId,
-        threadId,
-      });
-      const verified = await unwrapVaultKey(mk, wrapped, {
-        origin: location.origin,
-        archiveScope: scope,
-        kind,
-        keyId,
-        threadId,
-      });
-      if (!verified || verified.extractable) throw Error();
-      return { keyId, kind, threadId, wrapped };
+    keyId,
+  });
+  await keyStore("readwrite", (s) => s.add({ keyId, kind, wrapped }, slot));
+  let active = true;
+  return {
+    async save(threadId = "") {
+      if (active) await confirmDialogBackup(scope, keyId, threadId);
     },
+    // Keep the encrypted preparation when the server response may be lost.
     discard() {
-      key = null;
+      active = false;
     },
   };
+}
+async function confirmDialogBackup(scope, keyId, threadId) {
+  const slot = index(scope, "prepared:" + keyId);
+  await keyStore("readwrite", (s) => {
+    const found = s.get(slot);
+    found.onsuccess = () => {
+      if (!found.result) return;
+      const target = index(scope, "pending:" + keyId);
+      const pending = s.getKey(target);
+      pending.onsuccess = () => {
+        if (pending.result === undefined)
+          s.add({ ...found.result, threadId }, target);
+        s.delete(slot);
+      };
+    };
+    return found;
+  });
+}
+export async function confirmVisibleDialogBackups(
+  scope,
+  { threads, invites, groups = [] },
+) {
+  const range = IDBKeyRange.bound(
+    [scope, "prepared:"],
+    [scope, "prepared;"],
+    false,
+    true,
+  );
+  const prepared = await keyStore("readonly", (s) => s.getAll(range));
+  if (!prepared.length) return;
+  const confirmed = new Map();
+  for (const t of threads)
+    if (t.pub) confirmed.set(t.pub, t.host ? t.room : t.id);
+  for (const i of invites) confirmed.set(i.pub, i.room);
+  for (const g of groups) confirmed.set(g.memberPub, g.id);
+  for (const entry of prepared) {
+    const threadId = confirmed.get(entry?.keyId);
+    if (threadId) await confirmDialogBackup(scope, entry.keyId, threadId);
+  }
+}
+async function localBackupKey(scope) {
+  const slot = index(scope, "backup-local-v1");
+  const existing = await keyStore("readonly", (s) => s.get(slot));
+  if (existing) return existing;
+  const fresh = await createVaultMasterKey(false);
+  return keyStore("readwrite", (s) => {
+    const found = s.get(slot);
+    found.onsuccess = () => {
+      if (!found.result) s.add(fresh, slot);
+    };
+    return found;
+  }).then((winner) => winner ?? fresh);
+}
+export async function syncDialogBackups(scope, upload) {
+  const master = getActiveMaster(scope);
+  if (!master) return;
+  const pending = await keyStore("readonly", (s) =>
+    s.getAll(
+      IDBKeyRange.bound([scope, "pending:"], [scope, "pending;"], false, true),
+    ),
+  );
+  if (!pending.length) return;
+  const local = await keyStore("readonly", (s) =>
+    s.get(index(scope, "backup-local-v1")),
+  );
+  let attempted = 0;
+  for (const entry of pending) {
+    if (getActiveMaster(scope) !== master) return;
+    if (!entry || typeof entry !== "object") continue;
+    const { keyId, kind, threadId, wrapped } = entry;
+    const context = {
+      origin: location.origin,
+      archiveScope: scope,
+      kind,
+      keyId,
+      threadId,
+    };
+    let portable;
+    try {
+      const key = await unwrapVaultKey(
+        local,
+        wrapped,
+        { ...context, threadId: "" },
+        true,
+      );
+      portable = await wrapVaultKey(master, key, context);
+    } catch {
+      continue;
+    }
+    if (getActiveMaster(scope) !== master || attempted++ === 4) return;
+    if (!(await upload({ keyId, kind, threadId, wrapped: portable }))) continue;
+    await keyStore("readwrite", (s) =>
+      s.delete(index(scope, "pending:" + keyId)),
+    );
+  }
+}
+export async function hasPendingDialogBackup(scope, keyId) {
+  return !!(await keyStore("readonly", (s) =>
+    s.get(index(scope, "pending:" + keyId)),
+  ));
 }
 export async function prepareDialog(scope, options) {
   if (!options?.withBackup) {
@@ -513,7 +606,7 @@ export async function prepareDialog(scope, options) {
   await remember(scope, pub, nonExt);
   return {
     pub,
-    backup: makeBackupHandle(scope, "ecdh", pub, pair.privateKey),
+    backup: await makeBackupHandle(scope, "ecdh", pub, pair.privateKey),
   };
 }
 export async function prepareTerminal(scope, options) {
@@ -534,17 +627,25 @@ export async function prepareTerminal(scope, options) {
   return {
     secret,
     tag,
-    backup: makeBackupHandle(scope, "wrapper", tag, exportable),
+    backup: await makeBackupHandle(scope, "wrapper", tag, exportable),
   };
 }
 export async function openDialog(scope, t) {
-  const id = t.backup ? t.backup.slice(0, 43) : t.pub;
-  let key = await keyStore("readonly", (s) => s.get(index(scope, id)));
+  const wrapperTag = t.backup?.slice(0, 43);
+  const localWrapper = wrapperTag
+    ? await keyStore("readonly", (s) => s.get(index(scope, wrapperTag)))
+    : null;
+  const useWrapper =
+    wrapperTag && (localWrapper || t.vaultKey?.kind !== "ecdh");
+  const id = useWrapper ? wrapperTag : t.pub;
+  let key =
+    localWrapper ??
+    (await keyStore("readonly", (s) => s.get(index(scope, id))));
   if (!key || key.extractable) {
     if (key?.extractable) throw Error();
     const vk = t.vaultKey;
     if (vk && typeof vk.wrapped === "string") {
-      const expectedKind = t.backup ? "wrapper" : "ecdh";
+      const expectedKind = useWrapper ? "wrapper" : "ecdh";
       if (
         vk.keyId !== id ||
         vk.kind !== expectedKind ||
@@ -570,7 +671,7 @@ export async function openDialog(scope, t) {
       throw Object.assign(Error("chat key missing"), { code: "KEY_MISSING" });
     }
   }
-  const self = t.backup
+  const self = useWrapper
     ? await unwrapIdentity({ key, tag: id }, t.pub, t.backup)
     : { pub: t.pub, privateKey: key };
   const link = await dialogChannel(self, t);
@@ -585,7 +686,33 @@ export async function openDialog(scope, t) {
     return found;
   });
   if (pinned !== undefined && pinned !== binding) throw Error();
+  if (!t.vaultKey) {
+    await confirmDialogBackup(scope, id, t.id).catch(() => {});
+    if (
+      useWrapper &&
+      !(await hasPendingDialogBackup(scope, id).catch(() => false))
+    )
+      await queueLegacyCliIdentity(scope, t, key, wrapperTag).catch(() => {});
+  }
   return link;
+}
+async function queueLegacyCliIdentity(scope, t, wrapperKey, tag) {
+  // A CLI conversation already has a private identity sealed to its device
+  // wrapper. Migrate that authenticated identity without extracting the wrapper.
+  if (!getActiveMaster(scope) || (await hasPendingDialogBackup(scope, t.pub)))
+    return;
+  const { privateKey } = await unwrapIdentity(
+    { key: wrapperKey, tag },
+    t.pub,
+    t.backup,
+    true,
+  );
+  try {
+    await makeBackupHandle(scope, "ecdh", t.pub, privateKey);
+  } catch (error) {
+    if (error?.name !== "ConstraintError") throw error;
+  }
+  await confirmDialogBackup(scope, t.pub, t.id);
 }
 export async function clearDialogKeys(scope) {
   const prefix = index(scope, "keys")[0];
@@ -612,7 +739,7 @@ export async function prepareAgent(scope, agent, peer, options) {
   if (!options?.withBackup) return payload;
   return {
     payload,
-    backup: makeBackupHandle(scope, "ecdh", pub, exportableKey),
+    backup: await makeBackupHandle(scope, "ecdh", pub, exportableKey),
   };
 }
 export async function prepareSelfChat(scope, first, second, options) {
@@ -637,7 +764,7 @@ export async function prepareSelfChat(scope, first, second, options) {
   if (!options?.withBackup) return payload;
   return {
     payload,
-    backup: makeBackupHandle(scope, "ecdh", a.pub, a.exportableKey),
+    backup: await makeBackupHandle(scope, "ecdh", a.pub, a.exportableKey),
   };
 }
 async function loadLocalBoundaryKey(scope) {
@@ -779,6 +906,7 @@ export async function openGroupMemberPrivateKey(scope, g) {
       throw Object.assign(Error("chat key missing"), { code: "KEY_MISSING" });
     }
   }
+  if (!g.vaultKey) await confirmDialogBackup(scope, id, g.id).catch(() => {});
   return key;
 }
 

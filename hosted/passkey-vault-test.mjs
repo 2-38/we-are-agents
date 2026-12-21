@@ -23,6 +23,9 @@ import {
   companionHeaders,
   openAgent,
   grantAgent,
+  cliIdentity,
+  deviceWrapper,
+  ticketHash,
 } from "./channel.js";
 
 const origin = "http://localhost:18476";
@@ -1163,5 +1166,316 @@ test(
       "CIPHERTEXT_SELFCHAT_PAYLOAD_0000000000000000",
     );
     migrated.close();
+  },
+);
+test(
+  "Watch retries encrypted individual and group backups and restores them in a separate browser profile",
+  { timeout: 75000 },
+  async (t) => {
+    const dir = mkdtempSync(tmpdir() + "/waa-vault-retry-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    await startServer(t, { WAA_DB: dir + "/watch.sqlite" });
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROME,
+    });
+    t.after(() => browser.close());
+
+    // CDP can copy the virtual credential but does not serialize its PRF
+    // state. Model that part of authenticator sync with one in-memory result.
+    const syncedPrf = [...crypto.getRandomValues(new Uint8Array(32))];
+    async function profile(syncPrf = false, credential = null) {
+      const ctx = await browser.newContext({
+        locale: "ja-JP",
+        viewport: { width: 375, height: 812 },
+      });
+      if (syncPrf)
+        await ctx.addInitScript((bytes) => {
+          for (const method of ["create", "get"]) {
+            const original = navigator.credentials[method].bind(
+              navigator.credentials,
+            );
+            navigator.credentials[method] = async (options) => {
+              const result = await original(options);
+              if (result && options.publicKey?.extensions?.prf)
+                result.getClientExtensionResults = () => ({
+                  prf: {
+                    enabled: true,
+                    results: { first: Uint8Array.from(bytes).buffer },
+                  },
+                });
+              return result;
+            };
+          }
+        }, syncedPrf);
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(12000);
+      const cdp = await ctx.newCDPSession(page);
+      await cdp.send("WebAuthn.enable");
+      const authenticatorId = await addVirtualAuth(cdp, {
+        hasPrf: !syncPrf && !credential,
+      });
+      if (credential)
+        await cdp.send("WebAuthn.addCredential", {
+          authenticatorId,
+          credential,
+        });
+      await page.goto(origin);
+      if (credential) {
+        await page.click("#login");
+      } else {
+        await page.fill("#display", syncPrf ? "Owner" : "Guest");
+        await page.click("#register");
+      }
+      await page.waitForSelector("#navigation");
+      return { page, cdp, authenticatorId };
+    }
+    const { page, cdp, authenticatorId } = await profile(true);
+    const { page: guest } = await profile();
+    let blocked = true;
+    let failedBackups = 0;
+    await page.context().route("**/api/vault", (route) => {
+      if (blocked && route.request().postDataJSON().op === "putKey") {
+        failedBackups++;
+        return route.fulfill({ status: 503 });
+      }
+      return route.continue();
+    });
+
+    async function send(sender, text, receiver) {
+      sender.once("dialog", (dialog) => dialog.accept());
+      try {
+        await sender.fill("#chatComposer textarea", text);
+        await sender.click("#chatSend");
+        await sender.getByText(text, { exact: true }).waitFor();
+        if (receiver) await receiver.getByText(text, { exact: true }).waitFor();
+      } finally {
+        sender.removeAllListeners("dialog");
+      }
+    }
+    async function open(watch, group, label) {
+      await watch.click('nav a[href="#watch"]');
+      const rows = watch.locator(
+        group
+          ? "#cloudIndex .groupRow"
+          : "#cloudIndex .cloudRow:not(.groupRow)",
+      );
+      await (label ? rows.filter({ hasText: label }) : rows).first().click();
+    }
+
+    await page.click('nav a[href="#setup"]');
+    await page.fill("#nickname", "Owner");
+    await page.click("#start");
+    await page.waitForSelector("#cloudInvite:not([hidden])");
+    await guest.goto(await page.inputValue("#cloudLink")).catch(() => {
+      throw Error("Could not open the test chat invitation");
+    });
+    await guest.waitForSelector("#preview:not(:empty)");
+    await guest.fill("#nickname", "Guest");
+    await guest.click("#start");
+    await guest.waitForSelector("#chatApproval:not([hidden])");
+    await open(page, false);
+    await page.check("#compared");
+    await page.click("#bothWays");
+    await page.click("#signStepUp");
+    await send(page, "Individual before sync", guest);
+
+    await page.click('nav a[href="#devices"]');
+    await page.click("nav a[href='#watch']");
+    await page.click("#watchCreateGroup");
+    await page.fill("#groupCreateName", "Portable group");
+    const committed = Promise.withResolvers();
+    await page.route(
+      "**/api/finish",
+      async (route) => {
+        const response = await route.fetch();
+        committed.resolve(response.ok());
+        await route.abort();
+      },
+      { times: 1 },
+    );
+    await page.click("#groupCreateSubmit");
+    assert.ok(await committed.promise);
+    await page.reload();
+    await page.waitForSelector("#navigation");
+    await open(page, true);
+    await page.waitForSelector("#chatComposer textarea");
+    await send(page, "Group epoch one");
+    await page.click("#chatMenuToggle");
+    await page.click("#groupManageBtn");
+    await page.click("#groupCreateInviteBtn");
+    await page.waitForSelector("#groupInviteBox:not([hidden])");
+    await guest.goto(await page.inputValue("#groupInviteLink")).catch(() => {
+      throw Error("Could not open the test group invitation");
+    });
+    await page.click("#groupManageClose");
+    await guest.click("#groupJoinSubmit");
+    await page.click("#chatPendingChip");
+    await page.click("#groupPendingList button:not(.quiet)");
+    await page.click("#signStepUp");
+    await page.waitForSelector("#groupManageStatus:has-text('v2')");
+    await page.click("#groupManageClose");
+    await send(page, "Group epoch two", guest);
+    assert.ok(failedBackups >= 1);
+
+    // Simulate a pre-fix CLI grant with only a non-extractable local wrapper
+    // and the original sealed CLI identity attached to the conversation.
+    const legacy = await page.evaluate(async () => {
+      const { prepareTerminal } = await import("/vault.js");
+      const post = async (action, body) => {
+        const response = await fetch("/api/" + action, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!response.ok) throw Error("CLI setup failed");
+        return response.json();
+      };
+      const { archiveScope, login } = await post("me", {});
+      const { secret, tag } = await prepareTerminal(archiveScope);
+      const { code } = await post("device", {
+        role: "create",
+        cloud: tag,
+        login,
+        watch: false,
+      });
+      return { code, secret };
+    });
+    const { pub, backup } = await cliIdentity(
+      await deviceWrapper(legacy.secret),
+    );
+    const inviteSecret = chatToken();
+    const reply = await fetch(origin + "/api/dialog", {
+      method: "POST",
+      headers: { Origin: origin, "content-type": "application/json" },
+      body: JSON.stringify({
+        device: legacy.code,
+        op: "create",
+        pub,
+        backup,
+        name: "CLI Host",
+        ticket: await ticketHash(inviteSecret),
+        retain: true,
+        max: 1,
+      }),
+    });
+    assert.equal(reply.status, 200);
+    const { room } = await reply.json();
+    await guest
+      .goto(origin + "/#chat1." + [room, inviteSecret, pub].join("."))
+      .catch(() => {
+        throw Error("Could not open the test CLI invitation");
+      });
+    await guest.waitForSelector("#preview:not(:empty)");
+    await guest.fill("#nickname", "CLI-linked Guest");
+    await guest.click("#start");
+    await guest.waitForSelector("#chatApproval:not([hidden])");
+    await open(page, false, "CLI-linked Guest");
+    await page.check("#compared");
+    await page.click("#bothWays");
+    await page.click("#signStepUp");
+    await send(page, "Legacy CLI before sync", guest);
+
+    await page.evaluate(async () => {
+      const { archiveScope } = await (
+        await fetch("/api/me", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).json();
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open("waa-dialog-v1");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction("keys", "readwrite");
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onabort = () => {
+            db.close();
+            reject(tx.error);
+          };
+          tx.objectStore("keys").add(
+            { keyId: "broken", kind: "ecdh", threadId: "", wrapped: "broken" },
+            [archiveScope, "pending:!broken"],
+          );
+        };
+      });
+    });
+    await page.reload();
+    await page.waitForSelector("#navigation");
+    const otherTab = await page.context().newPage();
+    await otherTab.goto(origin);
+    await otherTab.waitForSelector("#navigation");
+
+    const {
+      credentials: [credential],
+    } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+    const fresh = await profile(true, credential);
+    const { page: restored } = fresh;
+    await open(restored, true);
+    await restored.waitForSelector("#chatStatus:has-text('鍵')");
+    blocked = false;
+    await restored.getByText("Group epoch one", { exact: true }).waitFor();
+    await restored.getByText("Group epoch two", { exact: true }).waitFor();
+    for (const language of ["ja", "en"]) {
+      if ((await restored.locator("html").getAttribute("lang")) !== language)
+        await restored.click("#languageToggle");
+      await restored.waitForSelector(`html[lang="${language}"]`);
+      for (const colorScheme of ["light", "dark"]) {
+        await restored.emulateMedia({ colorScheme });
+        for (const width of [375, 1280]) {
+          await restored.setViewportSize({ width, height: 812 });
+          assert.ok(
+            await restored.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth,
+            ),
+          );
+        }
+      }
+    }
+    await open(guest, true);
+    await send(restored, "Group from separate profile", guest);
+    await open(restored, false, "CLI-linked Guest");
+    await restored
+      .getByText("Legacy CLI before sync", { exact: true })
+      .waitFor();
+    await open(guest, false, "CLI Host");
+    await send(restored, "Legacy CLI from separate profile", guest);
+    await open(restored, false, /^Guest/);
+    await restored
+      .getByText("Individual before sync", { exact: true })
+      .waitFor();
+    await open(guest, false, /^Owner/);
+    await send(restored, "Individual from separate profile", guest);
+    const isolated = await guest.evaluate(async (keyId) => {
+      const post = (action, body) =>
+        fetch("/api/" + action, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const { login } = await (await post("me", {})).json();
+      const response = await post("vault", { op: "getKey", keyId, login });
+      return response.ok && (await response.json()).key === null;
+    }, pub);
+    assert.ok(isolated);
+
+    const {
+      credentials: [noPrfCredential],
+    } = await fresh.cdp.send("WebAuthn.getCredentials", {
+      authenticatorId: fresh.authenticatorId,
+    });
+    const { page: noPrf } = await profile(false, noPrfCredential);
+    await noPrf.click('nav a[href="#account"]');
+    assert.match(
+      await noPrf.textContent("#vaultStatus"),
+      /PRF.*利用できませんでした/,
+    );
+    await open(noPrf, true);
+    await noPrf.waitForSelector("#chatKeyAction:visible");
+    assert.ok(await noPrf.isHidden("#chatComposer"));
   },
 );

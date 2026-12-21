@@ -400,7 +400,7 @@ test(
     await missing.click("#cloudIndex button.cloudRow");
     await missing
       .locator("#chatStatus")
-      .filter({ hasText: "鍵がありません" })
+      .filter({ hasText: "同期済みの鍵が見つかりません" })
       .waitFor();
     assert.ok(await missing.isHidden("#chatLog"));
     assert.ok(await missing.isHidden("#chatComposer"));

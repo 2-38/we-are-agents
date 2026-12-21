@@ -1060,6 +1060,7 @@
         <span data-en="Cloud chat" class="chatKind">クラウド会話</span>
       </div>
       <p id="chatStatus" role="status"></p>
+      <p id="chatBackupStatus" class="hint" role="status" hidden></p>
       <a id="chatRecovery" href="#watch" hidden data-en="Check Chats"
         >会話一覧で確認する</a
       >
@@ -1415,11 +1416,11 @@
       <div id="chatHistory">
         <h2 data-en="Cloud chats">クラウド会話</h2>
         <p
-          data-en="Messages are kept indefinitely. Open them in the browser where you started the chat."
+          data-en="Messages are kept indefinitely. Synced chats can also open in another browser with a compatible passkey."
           class="hint"
           id="cloudHistoryHint"
         >
-          本文を期限なしで保存します。会話を始めたブラウザで開けます。
+          本文を期限なしで保存します。同期済みの会話は、対応するパスキーで別のブラウザからも開けます。
         </p>
         <div id="cloudHistory" class="cloudIndex"></div>
       </div>
