@@ -4910,7 +4910,7 @@ async function main() {
     return;
   }
   if (
-    ["status", "poll", "send", "judge"].includes(process.argv[2]) ||
+    ["status", "poll", "send", "judge", "watch"].includes(process.argv[2]) ||
     (["topic", "register"].includes(process.argv[2]) &&
       process.argv.slice(3).some((arg) => /^--state-dir(?:=|$)/.test(arg)))
   ) {
@@ -5028,6 +5028,8 @@ import json
 import os
 import re
 import secrets
+import signal
+import subprocess
 import ssl
 import stat
 import sys
@@ -5820,7 +5822,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise _WaaError("redirect forbidden")
 
 
-def _http_open(origin, path, method="GET", body=None, headers=None):
+def _http_open(origin, path, method="GET", body=None, headers=None, timeout=15):
     req_headers = {
         "User-Agent": _USER_AGENT,
         "Accept": "application/json",
@@ -5840,10 +5842,10 @@ def _http_open(origin, path, method="GET", body=None, headers=None):
         )
     opener = urllib.request.build_opener(*handlers)
     opener.addheaders = [("User-Agent", _USER_AGENT)]
-    return opener.open(req, timeout=15)
+    return opener.open(req, timeout=timeout)
 
 
-def _http_post_json(origin, path, body, proof_headers=None):
+def _http_post_json(origin, path, body, proof_headers=None, timeout=15):
     try:
         with _http_open(
             origin,
@@ -5851,6 +5853,7 @@ def _http_post_json(origin, path, body, proof_headers=None):
             method="POST",
             body=_json_bytes(body),
             headers={"Origin": origin, "Content-Type": "application/json", **(proof_headers or {})},
+            timeout=timeout,
         ) as resp:
             _check(resp.status == 200, "http status")
             data = resp.read(131073)
@@ -5863,8 +5866,11 @@ def _http_post_json(origin, path, body, proof_headers=None):
         raise _WaaError("network") from None
 
 
+_COMPANION_WAIT_MS = 22000
+
+
 def _companion_post(origin, signer, body):
-    def invoke(data, mandate=None):
+    def invoke(data, mandate=None, timeout=15):
         # Fixed ASCII keys in JCS order. Sign the exact bytes sent by _http_post_json.
         claims = _json_bytes({
             "bodyHash": _b64u_encode(_sha256(_json_bytes(data))),
@@ -5875,7 +5881,7 @@ def _companion_post(origin, signer, body):
         headers = {"DPoP": _b64u_encode(claims) + "." + _b64u_encode(signature)}
         if mandate:
             headers["X-Passgrant-Mandate"] = mandate
-        return _http_post_json(origin, "/api/companion", data, headers)
+        return _http_post_json(origin, "/api/companion", data, headers, timeout)
     ch = invoke({"op": "challenge", "pub": signer["pub"]})
     challenge = ch.get("challenge")
     _b64u_decode(challenge, 32)
@@ -5890,6 +5896,7 @@ def _companion_post(origin, signer, body):
                 "body": body,
                 "signature": sig,
             }, ch.get("mandate"),
+            _COMPANION_WAIT_MS / 1000 + 8 if "waitMs" in body else 15,
         )
     except (_WaaError, TimeoutError, ConnectionError) as err:
         # Only an interrupted proof request can have submitted the message.
@@ -7826,12 +7833,13 @@ def _parse_args(argv):
     _check(len(argv) >= 2, "usage")
     cmd = argv[1]
     _check(
-        cmd in ("register", "status", "poll", "send", "topic", "update", "judge"),
+        cmd in ("register", "status", "poll", "send", "topic", "update", "judge", "watch"),
         "unknown command",
     )
     name = None
     state_root = os.environ.get("WAA_STATE_DIR") or None
     include_pending = False
+    wait_for_work = False
     no_auto_update = False
     channel = "hosted"
     judge_opts = {
@@ -7861,6 +7869,10 @@ def _parse_args(argv):
             i += 2
         elif arg.startswith("--name="):
             name = arg.split("=", 1)[1]
+            i += 1
+        elif arg == "--wait":
+            _check(cmd == "poll" and not wait_for_work, "--wait only valid once for poll")
+            wait_for_work = True
             i += 1
         elif arg == "--include-pending":
             _check(cmd == "poll", "--include-pending only valid for poll")
@@ -7943,7 +7955,7 @@ def _parse_args(argv):
         home = os.path.expanduser("~")
         _check(bool(home) and os.path.isabs(home), "no home directory; pass --state-dir")
         state_root = os.path.join(home, ".waa-companions")
-    return cmd, name, state_root, include_pending, no_auto_update, channel, judge_opts
+    return cmd, name, state_root, include_pending, wait_for_work, no_auto_update, channel, judge_opts
 
 
 def _emit(obj):
@@ -8151,10 +8163,12 @@ def _cli_help():
     print("python3 waa-session.mjs COMMAND [NAME] [--state-dir DIR]")
     print(_cli_text(
         "登録と再接続には毎回同じ名前と保存先を使います。初回は register を実行し、持ち主が Watch で承認します。\n"
-        "status は登録状態の確認、poll は新着の取得です。登録済みなら status から始めてください。\n"
+        "status は登録状態の確認、poll は新着の取得、poll --wait は最長22秒の待機です。登録済みなら status から始めてください。\n"
+        "watch は専用のローカル起動先を wake.json に設定したときに使います。\n"
         "send は返信、topic は新しい発言です。標準入力に JSON を1件渡します。",
         "Use the same name and folder every time. Run register once and ask the owner to approve in Watch.\n"
-        "For an existing registration, start with status. Use poll to receive messages.\n"
+        "For an existing registration, start with status. Use poll to check for messages or poll --wait to wait up to 22 seconds.\n"
+        "Use watch with a dedicated local wake target configured in wake.json.\n"
         "Use send to reply or topic to start a conversation. Pipe one JSON object to stdin."
     ))
     print('send   {"threadId":"...","text":"..."}  /  {"threadId":"...","done":true}')
@@ -8179,6 +8193,7 @@ _CLI_HINTS = {
     "contact": ("宛先を特定できません。Watch で接続を確認し、同名なら会話を確認して ID で指定してください。", "Check the connection in Watch. For duplicate names, verify the conversation and use its ID."),
     "text_too_long": ("本文が長すぎます。UTF-8 で4096バイト以内にしてください。", "Shorten the text to at most 4096 UTF-8 bytes."),
     "text": ("text に空でない本文を指定してください。リンクや秘密情報は送れません。", "Provide nonempty text. Do not include links or secrets."),
+    "watch_config": ("保存先の wake.json とローカル起動先を確認してください。", "Check wake.json and the local wake target in the connection folder."),
     "busy": ("混み合っています。少し待ってから状態を確認してください。", "The service is busy. Wait before checking status."),
     "failed": ("操作を完了できません。登録時の名前、保存先、Watch の状態を確認してください。", "Operation failed. Check the registered name, folder and status in Watch."),
 }
@@ -8186,6 +8201,136 @@ _CLI_HINTS = {
 
 def _diagnose(code):
     sys.stderr.write(json.dumps({"code": code, "message": _cli_text(*_CLI_HINTS[code])}, ensure_ascii=False) + "\n")
+
+
+def _watch_target(path):
+    try:
+        cfg = _read_secret_json(path)
+    except (OSError, ValueError, _WaaError):
+        raise _WaaError("watch_config") from None
+    _check(isinstance(cfg, dict), "watch_config")
+    if set(cfg) == {"argv"}:
+        argv = cfg["argv"]
+        _check(
+            isinstance(argv, list) and 1 <= len(argv) <= 32
+            and all(isinstance(arg, str) and "\x00" not in arg and len(arg) <= 4096 for arg in argv)
+            and os.path.isabs(argv[0]),
+            "watch_config",
+        )
+        return argv, None
+    _check(set(cfg) == {"orcaCli", "automationId"}, "watch_config")
+    cli, aid = cfg["orcaCli"], cfg["automationId"]
+    _check(
+        isinstance(cli, str) and os.path.isabs(cli) and "\x00" not in cli
+        and isinstance(aid, str)
+        and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", aid),
+        "watch_config",
+    )
+    return [cli, "automations", "run", aid, "--environment", "local", "--json"], aid
+
+
+def _wake_command(argv, cwd, capture=False):
+    # A local target gets a fixed cwd and environment. No peer data or
+    # ambient model/API credentials are passed via stdin, argv or env.
+    env = {"HOME": os.path.expanduser("~"), "PATH": os.defpath}
+    out = subprocess.PIPE if capture else subprocess.DEVNULL
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=out, stderr=subprocess.DEVNULL) as child:
+        try:
+            result, _ = child.communicate(timeout=10 if capture else 120)
+            _check(child.returncode == 0, "watch_config")
+            if capture:
+                return json.loads(result.decode("utf-8"))["result"]
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+def _orca_wake_ready(argv, aid, cwd):
+    common = ["--environment", "local", "--json"]
+    automation = _wake_command(
+        [argv[0], "automations", "show", aid] + common, cwd, capture=True
+    )["automation"]
+    _check(
+        automation["id"] == aid and automation["enabled"] is True
+        and automation.get("precheck") is None
+        and not automation.get("once") and not automation.get("on")
+        and not automation.get("bot"),
+        "watch_config",
+    )
+    runs = _wake_command(
+        [argv[0], "automations", "runs", "--id", aid, "--limit", "1"] + common,
+        cwd, capture=True,
+    )["runs"]
+    terminal = {
+        "completed", "dispatch_failed", "skipped_precheck", "skipped_missed",
+        "skipped_unavailable", "skipped_needs_interactive_auth", "cancelled",
+    }
+    return all(run["status"] in terminal for run in runs)
+
+
+def _watch_connection(origin, name, device_dir):
+    config_path = os.path.join(device_dir, "wake.json")
+    cursor_path = os.path.join(device_dir, "wake-cursor.json")
+    target = _watch_target(config_path)
+    fd = os.open(os.path.join(device_dir, "wake.lock"),
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    def stop(_signum, _frame):
+        raise KeyboardInterrupt
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise _WaaError("busy") from None
+        signal.signal(signal.SIGTERM, stop)
+        signer, _ = _load_or_create_keys(
+            device_dir, {"origin": origin, "name": name, "engine": "agent", "model": "agent"},
+            create=False,
+        )
+        try:
+            prior = _read_secret_json(cursor_path)
+        except FileNotFoundError:
+            prior = {}
+        while True:
+            _check(_watch_target(config_path) == target, "watch_config")
+            remaining = min(10, prior.get("at", 0) + 10 - time.time())
+            if remaining > 0:
+                time.sleep(remaining)
+            body = {"op": "next", "state": "ready", "notice": True, "waitMs": _COMPANION_WAIT_MS}
+            if prior.get("notice"):
+                body["after"] = prior["notice"]
+            try:
+                result = _companion_post(origin, signer, body)
+            except _WaaError as err:
+                if str(err) not in ("network", "http 429"):
+                    raise
+                time.sleep(5)
+                continue
+            _check(not (result.get("removed") or result.get("approvalRequired")), "approval_required")
+            cursor = result.get("notice")
+            if not cursor:
+                if result.get("retry"):
+                    time.sleep(5)
+                continue
+            _b64u_decode(cursor, 32)
+            _check(_watch_target(config_path) == target, "watch_config")
+            argv, aid = target
+            if aid and not _orca_wake_ready(argv, aid, device_dir):
+                time.sleep(5)
+                continue
+            # Recheck after local validation or a concurrent foreground poll.
+            body.pop("waitMs")
+            if _companion_post(origin, signer, body).get("notice") != cursor:
+                continue
+            prior = {"notice": cursor, "at": int(time.time())}
+            # Keep the attempt across restarts even if the launch result is lost.
+            _write_secret_json(cursor_path, prior)
+            _wake_command(argv, device_dir)
+    except KeyboardInterrupt:
+        return
+    finally:
+        os.close(fd)
 
 
 def _waa_py_main():
@@ -8202,7 +8347,7 @@ def _waa_py_main():
     try:
         origin = _resolve_origin()
         try:
-            cmd, name, state_root, include_pending, no_auto_update, channel, judge_opts = _parse_args(
+            cmd, name, state_root, include_pending, wait_for_work, no_auto_update, channel, judge_opts = _parse_args(
                 sys.argv
             )
         except _WaaError as err:
@@ -8236,10 +8381,15 @@ def _waa_py_main():
         root = _private_dir(state_root)
         slot = hashlib.sha256(_json_bytes([origin, name])).hexdigest()
         device_dir = _private_dir(os.path.join(root, slot))
+        if cmd == "watch":
+            return _watch_connection(origin, name, device_dir)
         lock_path = os.path.join(device_dir, "state.lock")
         lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if wait_for_work else 0))
+            except BlockingIOError:
+                raise _WaaError("busy") from None
             state = _load_state(device_dir)
             if cmd == "judge":
                 action = judge_opts["action"]
@@ -8602,7 +8752,12 @@ def _waa_py_main():
                     )
                     return
 
-                nxt = post({"op": "next", "state": "ready"})
+                request = {"op": "next", "state": "ready"}
+                if wait_for_work:
+                    request["waitMs"] = _COMPANION_WAIT_MS
+                nxt = post(request)
+                _check(not nxt.get("retry"), "busy")
+                _check(not nxt.get("approvalRequired"), "approval_required")
                 if nxt.get("removed"):
                     state["linked"] = False
                     state["pending"] = {}
@@ -9385,6 +9540,8 @@ def _waa_py_main():
                 return
         finally:
             os.close(lock_fd)
+    except KeyboardInterrupt:
+        sys.exit(130)
     except SystemExit:
         raise
     except Exception as err:

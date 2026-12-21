@@ -36,7 +36,14 @@ export function rooms({
   // Hints are short lived and scoped to a signed-in owner. No message data,
   // participant IDs or database cursors travel on the wake-up channel.
   const activity = new Map();
+  // Share post-commit change hints with Watch while reserving sockets for writes.
+  const companionListeners = new Map();
+  let companionWaiting = 0;
+  function notifyCompanions(owner) {
+    for (const wake of companionListeners.get(owner)?.values() || []) wake();
+  }
   function changed(owner, id) {
+    if (id) notifyCompanions(owner);
     const state = activity.get(owner);
     if (!state) return;
     // A read in another tab only matters to a visible unread indicator.
@@ -97,8 +104,54 @@ export function rooms({
       list: !singleChat || b.id !== state.id,
     };
   }
+  async function waitCompanion(
+    owner,
+    signer,
+    res,
+    waitMs,
+    authorizationMs,
+    read,
+    nextDue,
+  ) {
+    const deadline = performance.now() + waitMs;
+    const listeners = companionListeners.get(owner) || new Map();
+    if (listeners.has(signer) || companionWaiting >= 48) return { retry: true };
+    companionWaiting++;
+    companionListeners.set(owner, listeners);
+    try {
+      while (!res.destroyed) {
+        const authorizedFor = authorizationMs();
+        if (authorizedFor <= 0) return { approvalRequired: true };
+        writable();
+        const ms = now();
+        const result = read(ms);
+        const remaining = deadline - performance.now();
+        if (result.job || result.notice || result.removed || remaining <= 0)
+          return result;
+        await new Promise((resolve) => {
+          const wake = () => {
+            clearTimeout(timer);
+            res.off("close", wake);
+            resolve();
+          };
+          const timer = setTimeout(
+            wake,
+            Math.min(remaining, authorizedFor, nextDue(ms)),
+          );
+          listeners.set(signer, wake);
+          res.once("close", wake);
+        });
+      }
+      return {};
+    } finally {
+      listeners.delete(signer);
+      if (!listeners.size) companionListeners.delete(owner);
+      companionWaiting--;
+    }
+  }
   const dialogs = dialogStore({
     changed,
+    waitCompanion,
     origin,
     clientSha256,
     audit,
@@ -1206,6 +1259,7 @@ export function rooms({
     return d;
   };
   execute.dialogs = dialogs;
+  execute.notifyCompanions = notifyCompanions;
   execute.phone = phone;
   execute.key = key;
   execute.count = () =>

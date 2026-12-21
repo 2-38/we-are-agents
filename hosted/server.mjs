@@ -472,6 +472,7 @@ async function confirmAccountChange(
   if (p.mode === "unregister") {
     check(!!agents.device(owner, p.target));
     accountTransaction(() => agents.unlink(owner, p.target));
+    dispatch.notifyCompanions(owner);
     return { retained: true };
   }
   if (p.mode === "backup") {
@@ -783,7 +784,21 @@ async function api(action, b, req, res, ip, bytes) {
     check(!s && b.login === undefined);
     const verified = await grants.authenticate(req, b, bytes);
     writable();
-    const result = agents.request(b, ip, verified, !grants.active(b.pub));
+    const result = await agents.request(
+      b,
+      ip,
+      verified,
+      !grants.active(b.pub),
+      {
+        res,
+        authorizationMs: () => {
+          const root = grants.active(b.pub);
+          return root?.root === verified?.rootMandateId && root
+            ? root.expires * 1000 - new Date().getTime()
+            : 0;
+        },
+      },
+    );
     if (b.op === "challenge") result.mandate = grants.header(b.pub);
     if (result.ref) {
       const offer = await grants.offer(agents.enrollment(result.ref));
@@ -822,7 +837,11 @@ async function api(action, b, req, res, ip, bytes) {
     if (b.op === "autochat") return agents.grant(s, b.target);
     if (b.op === "selfchat") return agents.grantSelf(s, b.target);
     if (b.op === "groupAddAgents") return agents.addGroupAgents(s, b.target);
-    if (b.op === "revokeRoot") return grants.revoke(owner, b.id);
+    if (b.op === "revokeRoot") {
+      const result = grants.revoke(owner, b.id);
+      dispatch.notifyCompanions(owner);
+      return result;
+    }
     if (b.op === "getBoundary") return agents.getBoundary(s, b);
     if (b.op === "saveBoundary") return agents.saveBoundary(s, b);
     if (b.op === "syncBoundaryEnvelopes")
@@ -1154,6 +1173,7 @@ const server = http.createServer(
         ip,
         bytes,
       );
+      if (res.destroyed) return;
       if (req.url === "/api/me") res.setHeader("Watch-UI", watchUI);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));

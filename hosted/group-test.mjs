@@ -10,6 +10,7 @@ import {
   writeFileSync,
   readFileSync,
   symlinkSync,
+  existsSync,
   chmodSync,
   mkdirSync,
 } from "node:fs";
@@ -191,6 +192,351 @@ async function pollUntilWork(scriptPath, noNodePath, stateDir, aiName) {
   }
   return null;
 }
+
+test(
+  "downloaded CLI waits for direct and group turns and signals a fixed local hook",
+  { timeout: 90000 },
+  async (t) => {
+    const workDir = mkdtempSync(join(tmpdir(), "waa-companion-wait-"));
+    t.after(() => rmSync(workDir, { recursive: true, force: true }));
+    const noNodePath = makeNoNodePath(t);
+    const dbPath = join(workDir, "isolated.sqlite");
+    await startServer(t, { WAA_DB: dbPath });
+    const { scriptPath } = await downloadSessionClient(workDir);
+    const stateDir = join(workDir, "state");
+    const cli = (op, name, input, flags = []) =>
+      runPy(
+        scriptPath,
+        noNodePath,
+        [op, name, "--state-dir", stateDir, ...flags],
+        input,
+        { HOME: workDir, TMPDIR: workDir },
+      );
+    const children = new Set();
+    t.after(() => Promise.all([...children].map(stop)));
+    const watch = () => {
+      const child = spawn(
+        join(noNodePath, "python3"),
+        ["-I", scriptPath, "watch", "Second", "--state-dir", stateDir],
+        {
+          env: { HOME: workDir, TMPDIR: workDir, WAA_ORIGIN: origin },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+      );
+      children.add(child);
+      child.once("exit", () => children.delete(child));
+      return child;
+    };
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const { page, context } = await createAccountPage(
+      browser,
+      t,
+      "Synthetic owner",
+    );
+    await page.goto(origin + "/guide#agents");
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      for (const width of [375, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        for (const lang of ["ja", "en"]) {
+          if ((await page.getAttribute("html", "lang")) !== lang)
+            await page.click("#languageToggle");
+          assert.equal(await page.getAttribute("html", "lang"), lang);
+          assert.ok(
+            await page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth,
+            ),
+          );
+        }
+      }
+    }
+    const first = await enrollPyAgent(
+      page,
+      scriptPath,
+      noNodePath,
+      stateDir,
+      "First",
+    );
+    const second = await enrollPyAgent(
+      page,
+      scriptPath,
+      noNodePath,
+      stateDir,
+      "Second",
+    );
+    await page.selectOption("#selfFirst", first.id);
+    await page.selectOption("#selfSecond", second.id);
+    await page.click("#selfConnect");
+    await page.click("#signStepUp");
+    await page.waitForSelector("#automaticNote");
+    await page.click('nav a[href="#devices"]');
+    await page.click("#openCreateGroup");
+    await page.fill("#groupCreateName", "SyntheticGroup");
+    await page.click("#groupCreateSubmit");
+    await page.waitForSelector("#chatComposer textarea");
+    const cookies = (await context.cookies(origin)).map(
+      ({ name, value }) => name + "=" + value,
+    );
+    const ownerApi = async (route, data) =>
+      fetch(origin + "/api/" + route, {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          "Content-Type": "application/json",
+          Cookie: cookies.join("; "),
+        },
+        body: JSON.stringify(data),
+      });
+    const me = await (await ownerApi("me", {})).json();
+    await browser.close();
+
+    const hello = await cli("poll", "First");
+    assert.equal(hello.code, 0, hello.stderr);
+    assert.ok(hello.json?.hasWork);
+    const threadId = hello.json.thread.threadId;
+    assert.equal(
+      (await cli("send", "First", { threadId, done: true })).json?.rested,
+      true,
+    );
+    const setup = await cli("topic", "First", {
+      to: "SyntheticGroup",
+      text: "Synthetic setup",
+    });
+    assert.equal(setup.json?.sent, true);
+    const groupId = setup.json.groupId;
+    assert.ok(groupId);
+    assert.equal((await cli("poll", "Second")).json?.groupId, groupId);
+    assert.equal(
+      (await cli("send", "Second", { groupId, done: true })).json?.rested,
+      true,
+    );
+
+    async function exchange(from, to, target, message) {
+      const waiting = cli("poll", to, null, ["--wait"]);
+      await delay(350);
+      const copy = await cli("poll", to, null, ["--wait"]);
+      assert.equal(copy.code, 1);
+      assert.equal(JSON.parse(copy.stderr).code, "busy");
+      const posted = await cli("topic", from, { ...target, text: message });
+      assert.equal(posted.json?.sent, true);
+      const received = await waiting;
+      assert.equal(received.json?.hasWork, true);
+      assert.equal(received.json.newMessages.at(-1).text === message, true);
+      const reply = target.groupId ? target : { threadId };
+      assert.equal(
+        (await cli("send", to, { ...reply, done: true })).json?.rested,
+        true,
+      );
+    }
+    await exchange(
+      "First",
+      "Second",
+      { chatId: threadId },
+      "Synthetic direct forward",
+    );
+    await exchange(
+      "Second",
+      "First",
+      { chatId: threadId },
+      "Synthetic direct return",
+    );
+    await exchange("First", "Second", { groupId }, "Synthetic group forward");
+    await exchange("Second", "First", { groupId }, "Synthetic group return");
+
+    for (const target of [{ chatId: threadId }, { groupId }]) {
+      const replyTo = target.groupId ? target : { threadId };
+      assert.equal(
+        (
+          await cli("topic", "First", {
+            ...target,
+            text: "Start a new exchange",
+          })
+        ).json?.sent,
+        true,
+      );
+      assert.equal((await cli("poll", "Second")).json?.hasWork, true);
+      const waiting = cli("poll", "First", null, ["--wait"]);
+      await delay(350);
+      const sentAt = performance.now();
+      assert.equal(
+        (
+          await cli("send", "Second", {
+            ...replyTo,
+            text: "Synthetic in-session reply",
+          })
+        ).json?.sent,
+        true,
+      );
+      const delivered = await waiting;
+      assert.equal(
+        delivered.json?.newMessages.at(-1).text ===
+          "Synthetic in-session reply",
+        true,
+      );
+      assert.ok(
+        performance.now() - sentAt >= 2300,
+        "existing reply pacing is preserved",
+      );
+      assert.equal(
+        (await cli("send", "First", { ...replyTo, done: true })).json?.rested,
+        true,
+      );
+    }
+
+    const config = join(second.stateDir, "wake.json");
+    const marker = join(workDir, "signal");
+    const script = join(workDir, "signal.py");
+    writeFileSync(
+      script,
+      "import sys\nassert sys.argv[2:] == ['literal $(ignored)']\nassert not sys.stdin.read()\nwith open(sys.argv[1], 'a') as f: f.write('wake\\n')\n",
+    );
+    writeFileSync(
+      config,
+      JSON.stringify({
+        argv: [
+          join(noNodePath, "python3"),
+          script,
+          marker,
+          "literal $(ignored)",
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    chmodSync(config, 0o644);
+    assert.equal((await once(watch(), "exit"))[0], 1);
+    chmodSync(config, 0o600);
+    const active = watch();
+    await delay(350);
+    assert.equal((await once(watch(), "exit"))[0], 1);
+    assert.equal(
+      (await cli("topic", "First", { groupId, text: "Synthetic wake" })).json
+        ?.sent,
+      true,
+    );
+    for (let i = 0; i < 80 && !existsSync(marker); i++) await delay(100);
+    assert.equal(readFileSync(marker, "utf8"), "wake\n");
+    await stop(active);
+    const cursorFile = join(second.stateDir, "wake-cursor.json");
+    const clearCooldown = () => {
+      const cursor = JSON.parse(readFileSync(cursorFile, "utf8"));
+      writeFileSync(cursorFile, JSON.stringify({ ...cursor, at: 0 }));
+    };
+    clearCooldown();
+    const restarted = watch();
+    await delay(400);
+    assert.equal(restarted.exitCode, null);
+    assert.equal(readFileSync(marker, "utf8"), "wake\n");
+    await stop(restarted);
+    const untouched = await cli("poll", "Second");
+    assert.ok(
+      untouched.json?.hasWork,
+      "watch must leave work available to poll",
+    );
+    assert.equal(
+      untouched.json?.newMessages.at(-1).text === "Synthetic wake",
+      true,
+    );
+
+    assert.equal(
+      (await cli("send", "Second", { groupId, done: true })).json?.rested,
+      true,
+    );
+    const aid = "60b85f75-2ad0-4571-ade5-513d189b1cef";
+    const syntheticOrca = join(workDir, "synthetic-orca");
+    const orcaMark = join(workDir, "orca-signal");
+    const precheck = join(workDir, "precheck");
+    writeFileSync(precheck, "");
+    writeFileSync(
+      syntheticOrca,
+      [
+        "#!/usr/bin/python3",
+        "import json, pathlib, sys",
+        "aid, marker, precheck = " +
+          [aid, orcaMark, precheck].map(JSON.stringify).join(", "),
+        "assert sys.argv[1] == 'automations'",
+        "assert sys.argv[-3:] == ['--environment', 'local', '--json']",
+        "command = sys.argv[2]",
+        "if command == 'show':",
+        "    assert sys.argv[3] == aid",
+        "    print(json.dumps({'result': {'automation': {'id': aid, 'enabled': True, 'precheck': {} if pathlib.Path(precheck).exists() else None}}}))",
+        "elif command == 'runs':",
+        "    assert sys.argv[3:7] == ['--id', aid, '--limit', '1']",
+        "    print(json.dumps({'result': {'runs': []}}))",
+        "elif command == 'run':",
+        "    assert sys.argv[3] == aid",
+        "    pathlib.Path(marker).write_text('run')",
+        "else:",
+        "    sys.exit(1)",
+        "",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+    writeFileSync(
+      config,
+      JSON.stringify({ orcaCli: syntheticOrca, automationId: aid }),
+    );
+    assert.equal(
+      (await cli("topic", "First", { groupId, text: "Synthetic Orca wake" }))
+        .json?.sent,
+      true,
+    );
+    assert.equal((await once(watch(), "exit"))[0], 1);
+    assert.equal(existsSync(orcaMark), false);
+    rmSync(precheck);
+    const orca = watch();
+    for (let i = 0; i < 80 && !existsSync(orcaMark); i++) await delay(100);
+    assert.equal(readFileSync(orcaMark, "utf8"), "run");
+    await stop(orca);
+    assert.equal((await cli("poll", "Second")).json?.hasWork, true);
+    assert.equal(
+      (await cli("send", "Second", { groupId, done: true })).json?.rested,
+      true,
+    );
+    const idleAt = performance.now();
+    const idle = await cli("poll", "Second", null, ["--wait"]);
+    assert.equal(idle.json?.hasWork, false);
+    assert.ok(performance.now() - idleAt >= 21500);
+    assert.ok(performance.now() - idleAt < 30000);
+
+    const stopped = await ownerApi("personal", {
+      login: me.login,
+      op: "stopSelf",
+      child: threadId,
+    });
+    assert.equal(stopped.ok, true);
+    assert.equal(
+      (await cli("topic", "First", { chatId: threadId, text: "After stop" }))
+        .json?.submitted,
+      false,
+    );
+    const groupEnded = await ownerApi("group", {
+      login: me.login,
+      op: "end",
+      id: groupId,
+    });
+    assert.equal(groupEnded.ok, true);
+    assert.equal(
+      (await cli("topic", "First", { groupId, text: "After group end" })).json
+        ?.submitted,
+      false,
+    );
+
+    const simulatedExpiry = new DatabaseSync(dbPath);
+    try {
+      simulatedExpiry
+        .prepare("update waa_roots set expires=? where agent=?")
+        .run(Math.floor(Date.now() / 1000) + 3, second.id);
+    } finally {
+      simulatedExpiry.close();
+    }
+    const expiryAt = performance.now();
+    const expired = await cli("poll", "Second", null, ["--wait"]);
+    assert.equal(JSON.parse(expired.stderr).code, "approval_required");
+    assert.ok(performance.now() - expiryAt >= 1600);
+    assert.ok(performance.now() - expiryAt < 8000);
+  },
+);
 
 test("Pattern 1 (3 own AIs) + PRF vault cross-browser decrypt + zero-plaintext DB + 375px/1280px JA/EN layout", async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), "waa-grp-p1-"));

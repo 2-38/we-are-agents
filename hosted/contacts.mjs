@@ -108,6 +108,7 @@ function historyReader(sql) {
 // is a reader, never the process responsible for keeping a transcript alive.
 export function dialogStore({
   changed = () => {},
+  waitCompanion,
   origin,
   clientSha256,
   audit,
@@ -521,6 +522,7 @@ export function dialogStore({
     origin &&
     continuousChats({
       changed,
+      waitCompanion,
       origin,
       clientSha256,
       audit,
@@ -1024,6 +1026,7 @@ function introductions({
 // Neither the AI nor the relay gets a key for the original human chat.
 function continuousChats({
   changed,
+  waitCompanion,
   origin,
   clientSha256,
   audit,
@@ -1481,7 +1484,7 @@ function continuousChats({
     );
     return b.body;
   }
-  function request(b, ip, mandate, renew = false) {
+  function request(b, ip, mandate, renew = false, waiting) {
     if (b.op === "challenge") {
       only(b, "op", "pub");
       limit("companion-challenge:" + ip, 300);
@@ -1611,14 +1614,51 @@ function continuousChats({
     if (body.op === "reconnect" || body.op === "reconnect-result")
       return reconnectReceipt(d, body);
     if (body.op === "next") {
-      only(body, "op", "state");
+      only(
+        body,
+        "op",
+        "state",
+        ...["waitMs", "notice", "after"].filter((key) =>
+          Object.hasOwn(body, key),
+        ),
+      );
       check(["ready", "loading", "error", "setup"].includes(body.state));
-      seen.set(d.id, { until: now() + 2 * minute, state: body.state });
-      const response = body.state === "ready" ? next(d) : {};
-      const setting = reconnect(d);
-      if (setting) response.reconnect = { id: d.id, ...setting };
-      if (clientSha256) response.clientSha256 = clientSha256;
-      return response;
+      const notice = body.notice === true;
+      check(body.notice === undefined || notice);
+      check(body.after === undefined || (notice && word(body.after)));
+      check(
+        body.waitMs === undefined ||
+          (Number.isInteger(body.waitMs) &&
+            body.waitMs > 0 &&
+            body.waitMs <= 22000),
+      );
+      if (notice || body.waitMs !== undefined)
+        check(body.state === "ready" && mandate && !mandate.depth && waiting);
+      const read = (ms) => {
+        const current = bySigner(b.pub);
+        if (!current || current.id !== d.id) return { removed: true };
+        if (notice) {
+          const cursor = next(current, true, ms);
+          return cursor && cursor !== body.after ? { notice: cursor } : {};
+        }
+        seen.set(d.id, { until: now() + 2 * minute, state: body.state });
+        const response = body.state === "ready" ? next(current, false, ms) : {};
+        const setting = reconnect(current);
+        if (setting) response.reconnect = { id: d.id, ...setting };
+        if (clientSha256) response.clientSha256 = clientSha256;
+        return response;
+      };
+      if (body.waitMs !== undefined)
+        return waitCompanion(
+          d.owner,
+          d.id + (notice ? ":notice" : ""),
+          waiting.res,
+          body.waitMs,
+          waiting.authorizationMs,
+          read,
+          (ms) => nextDue(d, ms),
+        );
+      return read(now());
     }
     if (
       body.op === "address" ||
@@ -2196,7 +2236,7 @@ function continuousChats({
     return x;
   }
   function grant(s, x) {
-    return batch(() => {
+    const result = batch(() => {
       prepare(s, x);
       space();
       const t = human(s, x.id),
@@ -2251,8 +2291,11 @@ function continuousChats({
         host.id,
         ms,
       );
-      return { child };
+      return { child, owners: [t.owner, t.guest] };
     });
+    if (result.waiting) return result;
+    for (const owner of result.owners) changed(owner, result.child);
+    return { child: result.child };
   }
   function validateSelfKeys(a, b, x, excludeChild = null) {
     check(!sql("select 1 from agent_self_grants where scope=?").get(x.scope));
@@ -2401,7 +2444,7 @@ function continuousChats({
     return child;
   }
   function grantSelf(s, x) {
-    return batch(() => {
+    const result = batch(() => {
       prepareSelf(s, x);
       const a = deviceById(s.owner, x.first),
         b = deviceById(s.owner, x.second);
@@ -2409,9 +2452,11 @@ function continuousChats({
       audit("agent-self-allow", s.owner);
       return { child };
     });
+    changed(s.owner, result.child);
+    return result;
   }
   function rekeySelf(s, x) {
-    return batch(() => {
+    const result = batch(() => {
       prepareRekeySelf(s, x);
       const a = deviceById(s.owner, x.first),
         b = deviceById(s.owner, x.second);
@@ -2420,6 +2465,8 @@ function continuousChats({
       audit("agent-self-rekey", s.owner);
       return { child };
     });
+    changed(s.owner, result.child);
+    return result;
   }
   function selfEndpoints(owner, childId) {
     const r = sql(
@@ -3803,7 +3850,7 @@ function continuousChats({
       },
     };
   }
-  function nextGroupJob(d, ms) {
+  function nextGroupJob(d, ms, notice) {
     const candidates = sql(
       `select ga.*, g.name as g_name, g.language as g_language, g.key_epoch as g_epoch,
               g.closed as g_closed, g.needs_rekey as g_rekey
@@ -3821,6 +3868,7 @@ function continuousChats({
     ).all(d.id, ms, ms);
     for (const ga of candidates) {
       if (ga.attempts >= 4) {
+        if (notice) continue;
         sql(
           "update group_agents set due=?,attempts=0,lease=null,lease_end=0 where group_id=? and agent_id=?",
         ).run(ms + 15 * minute, ga.group_id, d.id);
@@ -3832,6 +3880,30 @@ function continuousChats({
         "select envelope from group_agent_keys where group_id=? and epoch=? and agent_id=?",
       ).get(ga.group_id, ga.g_epoch, d.id);
       if (!curKey) continue;
+      if (notice) {
+        // Use the same candidate window and key availability as nextGroupJob.
+        const latest = sql(
+          `select max(seq) as seq from (
+             select seq,epoch,sender_agent from group_messages
+             where group_id=? and epoch>=? order by seq desc limit 16
+           ) m where seq>? and sender_agent<>? and exists (
+             select 1 from group_agent_keys k
+             where k.group_id=? and k.agent_id=? and k.epoch=m.epoch
+           )`,
+        ).get(
+          ga.group_id,
+          ga.joined_epoch,
+          ga.last_seen_seq,
+          d.id,
+          ga.group_id,
+          d.id,
+        );
+        if (latest.seq != null)
+          return {
+            notice: hash(JSON.stringify([d.id, ga.group_id, latest.seq])),
+          };
+        continue;
+      }
       const rawEntries = sql(
         `select msg.seq,msg.epoch,msg.sender_member as senderMember,
                 msg.sender_agent as senderAgent,msg.sender_agent_name as senderAgentName,
@@ -4271,8 +4343,22 @@ function continuousChats({
   }
   // At most one unfinished turn per conversation. The lease covers exactly
   // one head. Owner input supersedes it, as do closing and unlinking.
-  function next(d) {
-    const ms = now();
+  function nextDue(d, ms) {
+    const { at } = sql(
+      `select min(at) at from (
+         select max(due,lease_end) at from agent_runs where turn=?
+         union all
+         select max(ga.due,ga.lease_end) at
+         from group_agents ga join chat_groups g on g.id=ga.group_id
+         where ga.agent_id=? and ga.status='active' and g.closed=0 and g.needs_rekey=0
+           and exists(select 1 from group_messages m where m.group_id=ga.group_id
+             and m.seq>ga.last_seen_seq and m.sender_agent<>ga.agent_id
+             and m.epoch>=ga.joined_epoch)
+       ) where at>?`,
+    ).get(d.id, d.id, ms);
+    return at == null ? Infinity : Math.max(1, at - now());
+  }
+  function next(d, notice, ms) {
     const candidates =
       sql(`select * from agent_runs where turn=? and due<=? and lease_end<=?
         order by due,child limit 8`).all(d.id, ms, ms);
@@ -4280,16 +4366,19 @@ function continuousChats({
       chosenEp = null,
       chosenBoundary = null;
     for (const r of candidates) {
+      if (notice && r.attempts >= 4) continue;
       const ep = endpoint(d, r);
       const bTargetKind = ep.selfChat ? "self" : "peer";
       const bTargetId = ep.selfChat ? selfPairId(r.first, r.second) : r.parent;
       const bState = boundaryForAgent(d, bTargetKind, bTargetId);
       if (bState.missingEnvelope) continue;
+      if (notice) return hash(JSON.stringify([d.id, r.child, r.head]));
       chosen = r;
       chosenEp = ep;
       chosenBoundary = bState.boundary ?? null;
       break;
     }
+    if (notice) return nextGroupJob(d, ms, true)?.notice;
     if (!chosen) {
       const gJob = nextGroupJob(d, ms);
       return gJob ? { job: gJob.job } : {};
