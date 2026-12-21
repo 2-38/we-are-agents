@@ -88,9 +88,28 @@ async function publicScreen(p) {
   await p.waitForSelector("#start");
   await p.goForward();
   await p.waitForSelector("#entryCopy");
+  // A stylesheet from a previous deployment can finish after the Watch
+  // module starts. The existing session check should flag the mixed page.
+  await p.route(
+    "**/style.css",
+    async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      headers["server-timing"] = 'watchui;desc="0123456789abcdef"';
+      await route.fulfill({ response, headers });
+    },
+    { times: 1 },
+  );
   await p.reload();
   await p.waitForSelector("#entryCopy");
+  await p.waitForSelector("#watchUpdate");
   await fits(p);
+  p.once("dialog", (dialog) => dialog.accept());
+  const loaded = p.waitForEvent("load");
+  await p.tap("#reloadWatch");
+  await loaded;
+  await p.waitForSelector("#entry");
+  assert.ok(await p.isHidden("#watchUpdate"));
 }
 
 // Render only the static markup, stylesheet and language labels in a separate

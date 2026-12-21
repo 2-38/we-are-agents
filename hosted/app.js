@@ -110,7 +110,8 @@ async function api(action, body = {}, resume, localPolicy, signal) {
   if (!r.ok) throw Error();
   const value = await r.json();
   if (started !== generation) throw Error();
-  if (probe) checkWatchUI(probe, r.headers.get("Watch-UI"), value.updatePhase);
+  if (probe)
+    void checkWatchUI(probe, r.headers.get("Watch-UI"), value.updatePhase);
   if (value.error === "approval_required") {
     if (resume || owner !== login) throw Error();
     const digest = await computeActionDigest({
@@ -1166,25 +1167,35 @@ function clearDevices() {
 // Use the navigation and module responses already loaded by this tab.
 // If Server Timing is unavailable, compare subsequent successful session
 // checks to the first one. Never poll for versions or cache a user's work.
+// WebKit may publish the stylesheet timing after the module starts.
+// Wait for load without delaying sign-in or any other session work.
+const watchFilesReady = new Promise((resolve) => {
+  if (document.readyState === "complete") resolve();
+  else addEventListener("load", () => resolve(), { once: true });
+});
 const loadedUI = new Set();
 const isUI = (value) => /^[0-9a-f]{16}$/.test(value);
-for (const type of ["navigation", "resource"]) {
-  for (const entry of performance.getEntriesByType(type)) {
-    if (!entry.name.startsWith(location.origin + "/")) continue;
-    const version = entry.serverTiming?.find(
-      (t) => t.name === "watchui",
-    )?.description;
-    if (isUI(version)) loadedUI.add(version);
+function captureWatchFiles() {
+  for (const type of ["navigation", "resource"]) {
+    for (const entry of performance.getEntriesByType(type)) {
+      if (!entry.name.startsWith(location.origin + "/")) continue;
+      const version = entry.serverTiming?.find(
+        (t) => t.name === "watchui",
+      )?.description;
+      if (isUI(version)) loadedUI.add(version);
+    }
   }
 }
 let watchProbe = 0,
   lastWatchProbe = 0;
-function checkWatchUI(probe, version, phase) {
+async function checkWatchUI(probe, version, phase) {
+  await watchFilesReady;
   const notice = $("watchUpdate");
   // HTML from the preceding release may have loaded this script.
   if (!notice || probe < lastWatchProbe || !isUI(version)) return;
   lastWatchProbe = probe;
   reloadWatch.disabled = false;
+  if (!loadedUI.size) captureWatchFiles();
   if (!loadedUI.size) loadedUI.add(version);
   displayWatchNotice(
     notice,
