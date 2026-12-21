@@ -1926,6 +1926,58 @@ test("entry fields and quiet buttons are flat, without a stray glow", async (t) 
   }
 });
 
+test("signed-in buttons share one outline, weight and shadow without a glow", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-buttons-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const br = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => br.close());
+  const ctx = await br.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await addVirtualAuth(cdp);
+  await page.goto(origin);
+  await page.fill("#display", "見た目");
+  await page.click("#register");
+  await page.waitForSelector("#navigation");
+  const look = (selector) =>
+    page.locator(selector).first().evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        edge: s.borderTopStyle === "none" || s.borderTopColor.endsWith(", 0)") || s.borderTopColor === "transparent"
+          ? 0
+          : parseFloat(s.borderTopWidth),
+        weight: s.fontWeight,
+        shadow: s.boxShadow,
+        // Largest blur radius among the shadow layers: a wide blur reads as a glow.
+        blur: Math.max(0, ...[...s.boxShadow.matchAll(/(-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px/g)].map((m) => +m[3])),
+      };
+    });
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto(origin + "/#watch");
+    await page.locator("#watchCreateGroup").waitFor();
+    // A <button class="kan-btn"> and an <a class="button sub"> look the same:
+    // one 1px outline (no extra border) and one font weight.
+    const group = await look("#watchCreateGroup");
+    const link = await look("#watch a.button.sub");
+    assert.equal(group.edge, 0, colorScheme);
+    assert.equal(link.edge, 0, colorScheme);
+    assert.equal(group.weight, link.weight, colorScheme);
+    assert.equal(group.shadow, link.shadow, colorScheme);
+    // Primary buttons are lifted by a small shadow, not a wide colored blur.
+    assert.ok((await look("#watch a.button:not(.sub)")).blur <= 4, colorScheme);
+    await page.goto(origin + "/#setup");
+    await page.locator("#openLive").waitFor();
+    assert.ok((await look("#start")).blur <= 4, colorScheme);
+    // In the chat type switch, only the chosen half is raised.
+    assert.equal(await page.getAttribute("#openLive", "aria-pressed"), "false");
+    assert.equal((await look("#openLive")).shadow, "none", colorScheme);
+    assert.equal((await look("#openLive")).edge, 0, colorScheme);
+  }
+});
+
 test("manual request copy stays usable after changing languages", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/waa-copy-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));

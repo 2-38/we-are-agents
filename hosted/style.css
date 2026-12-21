@@ -2465,6 +2465,12 @@ main[tabindex="-1"]:focus {
   --logo-mark-dark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23EDEDED' d='M11 1.75V22.25A10.25 10.25 0 0 1 11 1.75Z'/%3E%3Cpath fill='%236E76FF' d='M13 2H23V22H13Z'/%3E%3C/svg%3E");
   --logo: var(--logo-light);
   --logo-mark: var(--logo-mark-light);
+  /* Buttons are lifted by a small shadow only. The kit's 10-28px colored blur reads as a glow. */
+  --kan-shadow-button: inset 0 1px 0 0 rgb(255 255 255 / 45%), 0 1px 2px rgb(0 0 0 / 18%);
+  --kan-shadow-button-hover: inset 0 1px 0 0 rgb(255 255 255 / 55%), 0 1px 3px rgb(0 0 0 / 22%);
+  --kan-shadow-button-small: var(--kan-shadow-button);
+  --kan-shadow-button-active: inset 0 0 0 1px rgb(0 0 0 / 26%), inset 0 2px 4px rgb(0 0 0 / 28%);
+  --kan-shadow-danger: inset 0 1px 0 0 rgb(255 255 255 / 40%), 0 1px 2px rgb(0 0 0 / 18%);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -2478,6 +2484,14 @@ main[tabindex="-1"]:focus {
     --accent-ring: rgb(148 154 255 / 26%);
     --logo: var(--logo-dark);
     --logo-mark: var(--logo-mark-dark);
+  }
+  /* The kit sets its dark tokens on this selector, so the overrides must match it to win. */
+  :root:not([data-theme="light"]) {
+    --kan-shadow-button: inset 0 1px 0 0 rgb(255 255 255 / 30%), 0 1px 2px rgb(0 0 0 / 50%);
+    --kan-shadow-button-hover: inset 0 1px 0 0 rgb(255 255 255 / 40%), 0 1px 3px rgb(0 0 0 / 55%);
+    --kan-shadow-button-small: var(--kan-shadow-button);
+    --kan-shadow-button-active: inset 0 0 0 1px rgb(0 0 0 / 30%), inset 0 2px 4px rgb(0 0 0 / 30%);
+    --kan-shadow-danger: inset 0 1px 0 0 rgb(255 255 255 / 30%), 0 1px 2px rgb(0 0 0 / 50%);
   }
 }
 
@@ -2646,6 +2660,22 @@ a.button.sub {
 .sub:hover,
 a.button.sub:hover {
   background: var(--gray-a-100);
+  box-shadow: var(--ring-hover);
+}
+/* Kit buttons (.kan-btn) carry their own 1px border and weight 700; here the ring above is the only
+   edge and every button uses one weight, so a <button> and an <a class="button"> look the same. */
+button,
+a.button,
+.download,
+.kan-btn {
+  font-weight: 600;
+}
+.sub.kan-btn,
+.sub.kan-btn:hover:not(:disabled),
+.sub.kan-btn:active:not(:disabled) {
+  border-color: transparent;
+}
+.sub.kan-btn:hover:not(:disabled) {
   box-shadow: var(--ring-hover);
 }
 .quiet {
@@ -4704,13 +4734,19 @@ main:has(> .chat-view:not([hidden])) {
   border-radius: 12px;
   background: var(--gray-a-100);
 }
-.modeChoice button {
+/* A segmented switch: the unchosen half is flat text on the track, only the chosen half is raised.
+   The buttons are .kan-btn-primary for the kit's sizing, so its edge, gloss and shadow are reset here. */
+.modeChoice button,
+.modeChoice button:hover:not(:disabled) {
   padding: 0 8px;
   min-height: 44px;
+  border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--gray-900);
 }
-.modeChoice button[aria-pressed="true"] {
+.modeChoice button[aria-pressed="true"],
+.modeChoice button[aria-pressed="true"]:hover:not(:disabled) {
   color: var(--gray-1000);
   background: var(--bg-100);
   box-shadow: var(--ring);
