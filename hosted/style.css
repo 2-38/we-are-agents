@@ -2637,9 +2637,11 @@ a.button:hover,
 .sub,
 a.button.sub {
   background-color: var(--kan-surface);
-  background-image: var(--kan-gloss);
+  background-image: none;
   color: var(--kan-ink);
-  box-shadow: var(--kan-shadow-outline);
+  box-shadow:
+    var(--ring),
+    0 1px 2px rgb(0 0 0 / 4%);
 }
 .sub:hover,
 a.button.sub:hover {
@@ -2649,6 +2651,8 @@ a.button.sub:hover {
 .quiet {
   background: transparent;
   color: var(--gray-900);
+  /* Tertiary: no shadow, or the primary button's colored drop shadow glows around transparent text. */
+  box-shadow: none;
 }
 .quiet:hover {
   background: var(--gray-a-200);
@@ -2701,10 +2705,11 @@ textarea {
   min-height: 40px;
   border: 0;
   border-radius: 6px;
+  /* One flat surface with a 1px outline. The kit's gloss darkens the bottom of a field into a gray bar. */
   background-color: var(--kan-surface);
-  background-image: var(--kan-gloss);
+  background-image: none;
   color: var(--kan-ink);
-  box-shadow: var(--kan-shadow-outline);
+  box-shadow: var(--ring);
   font: 400 14px/20px var(--font-sans);
   transition: box-shadow 0.15s;
 }

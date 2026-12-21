@@ -1898,6 +1898,34 @@ test("local team demo pauses scripted replies and cleans up on EOF", async (t) =
   assert.ok(!readdirSync(dir).some((name) => name.startsWith("waa-demo-")));
 });
 
+test("entry fields and quiet buttons are flat, without a stray glow", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/waa-flat-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await startServer(t, { WAA_STATE_DIR: dir });
+  const br = await chromium.launch({ executablePath: process.env.CHROME });
+  t.after(() => br.close());
+  for (const colorScheme of ["light", "dark"]) {
+    const page = await br.newPage({
+      viewport: { width: 1280, height: 800 },
+      colorScheme,
+    });
+    await page.goto(origin);
+    await page.locator("#display").waitFor();
+    const look = (selector) =>
+      page.locator(selector).evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { image: s.backgroundImage, shadow: s.boxShadow };
+      });
+    // A text field is one flat surface with a 1px outline, not a gradient bar.
+    const field = await look("#display");
+    assert.equal(field.image, "none", colorScheme);
+    assert.match(field.shadow, /^rgba?\([^)]*\) 0px 0px 0px 1px$/, colorScheme);
+    // A tertiary button has no shadow, so nothing glows around transparent text.
+    assert.equal((await look("#languageToggle")).shadow, "none", colorScheme);
+    await page.close();
+  }
+});
+
 test("manual request copy stays usable after changing languages", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/waa-copy-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
