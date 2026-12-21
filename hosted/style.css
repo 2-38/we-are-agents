@@ -2523,6 +2523,13 @@ main {
   width: 100%;
 }
 
+/* Emphasis uses the heading weight. The browser default, "bolder", climbs one step above the parent,
+   so a title in a 600-weight row button rendered at 900. */
+b,
+strong {
+  font-weight: 600;
+}
+
 /* Type scale (Geist heading / label / copy) */
 h1,
 h2,

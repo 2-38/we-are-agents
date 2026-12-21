@@ -713,6 +713,24 @@ async function chatPair(t) {
 }
 
 chatTest(
+  "conversation titles use the heading weight, not the heaviest one",
+  async ({ page, back }) => {
+    await back();
+    for (const width of [375, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForSelector("button.cloudRow b:visible");
+      // <b> is "bolder" than its parent: inside a 600-weight button it turned 900.
+      const heavy = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((e) => e.getBoundingClientRect().height > 0 && e.childElementCount === 0 && e.textContent.trim())
+          .filter((e) => +getComputedStyle(e).fontWeight > 600)
+          .map((e) => `${e.tagName} w${getComputedStyle(e).fontWeight} "${e.textContent.trim().slice(0, 20)}"`),
+      );
+      assert.deepEqual(heavy, [], `at ${width}px`);
+    }
+  },
+);
+chatTest(
   "drafts stay in their chat, and locking clears active and inactive drafts",
   async ({ page, input, open, back }) => {
     await input.fill("group\n🌱");
