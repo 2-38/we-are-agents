@@ -1,6 +1,6 @@
 use super::print_json;
 use clap::Subcommand;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use waa_policy::{
     CollectorServerConfig, DEFAULT_CLIENT_TIMEOUT_SECS, DEFAULT_RETENTION_MAX_AGE_DAYS,
@@ -158,35 +158,18 @@ pub(super) fn run(command: TelemetryCommands) -> Result<i32, String> {
             since_hours,
             format,
         } => {
-            let store = TelemetryStore::open(&db).map_err(|e| e.to_string())?;
             let now = waa_policy::telemetry::now_epoch_secs();
-            let (label, since) = if let Some(hours) = since_hours {
-                (
-                    format!("{hours}h"),
-                    Some(now.saturating_sub((hours * 3600) as i64)),
-                )
-            } else {
-                match period.as_str() {
-                    "day" | "24h" => ("day".to_string(), Some(now.saturating_sub(86_400))),
-                    "week" | "7d" => ("week".to_string(), Some(now.saturating_sub(7 * 86_400))),
-                    "month" | "30d" => ("month".to_string(), Some(now.saturating_sub(30 * 86_400))),
-                    "all" => ("all".to_string(), None),
-                    _ => {
-                        return Err(
-                            "Invalid --period; expected day, week, month, or all".to_string()
-                        );
-                    }
-                }
-            };
+            let (label, since) = resolve_summary_window(&period, since_hours, now)?;
+            let output_format = SummaryFormat::parse(&format)?;
+            let store = TelemetryStore::open(&db).map_err(|e| e.to_string())?;
             let summary = store.summarize(&label, since).map_err(|e| e.to_string())?;
-            match format.as_str() {
-                "json" => {
+            match output_format {
+                SummaryFormat::Json => {
                     return print_json(&summary);
                 }
-                "text" => {
+                SummaryFormat::Text => {
                     println!("{}", format_summary_text(&summary));
                 }
-                _ => return Err("Invalid --format; expected text or json".to_string()),
             }
             Ok(0)
         }
@@ -213,25 +196,7 @@ pub(super) fn run(command: TelemetryCommands) -> Result<i32, String> {
                 validate_loopback_metrics_url(&metrics_url).map_err(|e| e.to_string())?;
             let valid_collector =
                 validate_collector_url(&collector_url).map_err(|e| e.to_string())?;
-            let base_dir = token_file
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .to_path_buf();
-            let client = ResolvedTelemetryClient::from_config(
-                &base_dir,
-                &base_dir,
-                &TelemetryConfig {
-                    enabled: true,
-                    collector_url: Some(valid_collector),
-                    token_file: Some(token_file.to_string_lossy().into_owned()),
-                    spool_file: Some(spool.to_string_lossy().into_owned()),
-                    timeout_secs: DEFAULT_CLIENT_TIMEOUT_SECS,
-                    max_spool_events: DEFAULT_SPOOL_MAX_EVENTS,
-                },
-            )
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Telemetry client disabled".to_string())?;
+            let client = build_scrape_client(valid_collector, &token_file, &spool, Path::new("."))?;
 
             let rt = client_runtime()?;
             rt.block_on(scrape(client, valid_metrics, interval_secs, once))?;
@@ -268,6 +233,75 @@ pub(super) fn run(command: TelemetryCommands) -> Result<i32, String> {
             }))
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SummaryFormat {
+    Text,
+    Json,
+}
+
+impl SummaryFormat {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err("Invalid --format; expected text or json".to_string()),
+        }
+    }
+}
+
+fn resolve_summary_window(
+    period: &str,
+    since_hours: Option<u64>,
+    now_epoch_secs: i64,
+) -> Result<(String, Option<i64>), String> {
+    if let Some(hours) = since_hours {
+        let delta_secs = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
+        let since = now_epoch_secs.saturating_sub(delta_secs).max(0);
+        return Ok((format!("{hours}h"), Some(since)));
+    }
+    let (label, delta_secs) = match period {
+        "day" | "24h" => ("day", Some(86_400i64)),
+        "week" | "7d" => ("week", Some(7 * 86_400i64)),
+        "month" | "30d" => ("month", Some(30 * 86_400i64)),
+        "all" => ("all", None),
+        _ => {
+            return Err("Invalid --period; expected day, week, month, or all".to_string());
+        }
+    };
+    Ok((
+        label.to_string(),
+        delta_secs.map(|d| now_epoch_secs.saturating_sub(d).max(0)),
+    ))
+}
+
+fn build_scrape_client(
+    valid_collector: String,
+    token_file: &Path,
+    spool: &Path,
+    cwd: &Path,
+) -> Result<ResolvedTelemetryClient, String> {
+    let token_str = token_file
+        .to_str()
+        .ok_or_else(|| "Invalid --token-file path".to_string())?;
+    let spool_str = spool
+        .to_str()
+        .ok_or_else(|| "Invalid --spool path".to_string())?;
+    ResolvedTelemetryClient::from_config(
+        cwd,
+        cwd,
+        &TelemetryConfig {
+            enabled: true,
+            collector_url: Some(valid_collector),
+            token_file: Some(token_str.to_string()),
+            spool_file: Some(spool_str.to_string()),
+            timeout_secs: DEFAULT_CLIENT_TIMEOUT_SECS,
+            max_spool_events: DEFAULT_SPOOL_MAX_EVENTS,
+        },
+    )
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Telemetry client disabled".to_string())
 }
 
 fn client_runtime() -> Result<tokio::runtime::Runtime, String> {
@@ -325,5 +359,146 @@ async fn scrape(
             _ = tokio::signal::ctrl_c() => return Ok(()),
             _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_window_validates_period_and_clamps_large_since_hours() {
+        let now = 1_797_900_000i64;
+        assert_eq!(
+            resolve_summary_window("day", None, now).unwrap(),
+            ("day".to_string(), Some(now - 86_400))
+        );
+        assert_eq!(
+            resolve_summary_window("24h", None, now).unwrap(),
+            ("day".to_string(), Some(now - 86_400))
+        );
+        assert_eq!(
+            resolve_summary_window("week", None, now).unwrap(),
+            ("week".to_string(), Some(now - 7 * 86_400))
+        );
+        assert_eq!(
+            resolve_summary_window("7d", None, now).unwrap(),
+            ("week".to_string(), Some(now - 7 * 86_400))
+        );
+        assert_eq!(
+            resolve_summary_window("month", None, now).unwrap(),
+            ("month".to_string(), Some(now - 30 * 86_400))
+        );
+        assert_eq!(
+            resolve_summary_window("30d", None, now).unwrap(),
+            ("month".to_string(), Some(now - 30 * 86_400))
+        );
+        assert_eq!(
+            resolve_summary_window("all", None, now).unwrap(),
+            ("all".to_string(), None)
+        );
+        assert_eq!(
+            resolve_summary_window("yearly", None, now).unwrap_err(),
+            "Invalid --period; expected day, week, month, or all"
+        );
+
+        assert_eq!(
+            resolve_summary_window("week", Some(0), now).unwrap(),
+            ("0h".to_string(), Some(now))
+        );
+        assert_eq!(
+            resolve_summary_window("week", Some(6), now).unwrap(),
+            ("6h".to_string(), Some(now - 6 * 3600))
+        );
+        // --since-hours overrides --period, including extreme values that previously
+        // panicked on multiplication overflow or wrapped to negative i64 deltas.
+        for huge in [
+            1_000_000u64,
+            (i64::MAX as u64) / 3600 + 1,
+            3_000_000_000_000_000,
+            u64::MAX / 3600 + 1,
+            u64::MAX,
+        ] {
+            let (label, since) = resolve_summary_window("invalid", Some(huge), now).unwrap();
+            assert_eq!(label, format!("{huge}h"));
+            assert_eq!(since, Some(0), "hours={huge} must clamp cleanly to epoch 0");
+        }
+
+        assert_eq!(SummaryFormat::parse("text").unwrap(), SummaryFormat::Text);
+        assert_eq!(SummaryFormat::parse("json").unwrap(), SummaryFormat::Json);
+        assert_eq!(
+            SummaryFormat::parse("xml").unwrap_err(),
+            "Invalid --format; expected text or json"
+        );
+    }
+
+    #[test]
+    fn summary_validates_flags_before_creating_database() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let bad_period_db = dir.path().join("bad-period.sqlite3");
+        let err = run(TelemetryCommands::Summary {
+            db: bad_period_db.clone(),
+            period: "yearly".to_string(),
+            since_hours: None,
+            format: "text".to_string(),
+        })
+        .unwrap_err();
+        assert!(err.contains("Invalid --period"));
+        assert!(!bad_period_db.exists());
+
+        let bad_format_db = dir.path().join("bad-format.sqlite3");
+        let err = run(TelemetryCommands::Summary {
+            db: bad_format_db.clone(),
+            period: "week".to_string(),
+            since_hours: None,
+            format: "xml".to_string(),
+        })
+        .unwrap_err();
+        assert!(err.contains("Invalid --format"));
+        assert!(!bad_format_db.exists());
+
+        let both_bad_db = dir.path().join("both-bad.sqlite3");
+        let err = run(TelemetryCommands::Summary {
+            db: both_bad_db.clone(),
+            period: "yearly".to_string(),
+            since_hours: None,
+            format: "xml".to_string(),
+        })
+        .unwrap_err();
+        assert!(err.contains("Invalid --period"));
+        assert!(!both_bad_db.exists());
+    }
+
+    #[test]
+    fn scrape_cloudflared_resolves_relative_paths_against_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let rel_token = cwd.join("private").join("telemetry.token");
+        generate_token_file(&rel_token).unwrap();
+
+        // Relative --token-file and --spool inside subdirectories must resolve once from cwd.
+        let client = build_scrape_client(
+            "http://127.0.0.1:19420".to_string(),
+            Path::new("private/telemetry.token"),
+            Path::new("var/spool.sqlite3"),
+            &cwd,
+        )
+        .unwrap();
+        assert_eq!(client.spool_path(), cwd.join("var").join("spool.sqlite3"));
+
+        // Absolute --token-file with relative --spool must still resolve --spool from cwd,
+        // not inside the token file's parent directory.
+        let other_dir = tempfile::tempdir().unwrap();
+        let abs_token = other_dir.path().canonicalize().unwrap().join("auth.token");
+        generate_token_file(&abs_token).unwrap();
+        let mixed = build_scrape_client(
+            "http://127.0.0.1:19420".to_string(),
+            &abs_token,
+            Path::new("local/spool.sqlite3"),
+            &cwd,
+        )
+        .unwrap();
+        assert_eq!(mixed.spool_path(), cwd.join("local").join("spool.sqlite3"));
     }
 }
