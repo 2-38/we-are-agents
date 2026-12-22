@@ -185,10 +185,12 @@ fn scrape_cloudflared_resolves_relative_token_and_spool_paths_from_cwd() {
 
     let _ = metrics_handle.join().unwrap();
     let collector_headers = collector_handle.join().unwrap();
-    let expected_auth = format!("authorization: bearer {expected_token}");
-    let auth_matched = collector_headers
-        .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case(&expected_auth));
+    let expected_value = format!("Bearer {expected_token}");
+    let auth_matched = collector_headers.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("authorization") && value.trim() == expected_value
+        })
+    });
     assert!(
         auth_matched,
         "collector request must authenticate with token read from cwd/private/telemetry.token"
