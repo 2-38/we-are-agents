@@ -218,6 +218,37 @@ fn prepare_network_hardens_config_and_enforces_relay_pinning() {
 }
 
 #[test]
+fn prepare_network_rejects_unknown_commands_before_touching_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+
+    // Typos, flags, case variants and a bare separator must not create or pin any state.
+    for unknown in [
+        "whoo", "Who", "INIT", "--help", "-h", "--as", "--", "status", " who",
+    ] {
+        let err =
+            prepare_network(&state, "https://relay.internal", &[unknown.to_string()]).unwrap_err();
+        assert!(
+            err.to_string().contains("Unknown network command"),
+            "expected unknown-command error for {unknown:?}, got: {err}"
+        );
+        assert!(
+            !state.exists(),
+            "state directory must not be created for unknown command {unknown:?}"
+        );
+    }
+
+    // Every command the engine implements is still accepted and pins the relay.
+    for (idx, ok) in ["who", "team", "link", "daemon"].iter().enumerate() {
+        let state = dir.path().join(format!("state-{idx}"));
+        let prepared =
+            prepare_network(&state, "https://relay.internal", &[ok.to_string()]).unwrap();
+        assert_eq!(prepared[0], *ok);
+        assert!(state.join("waa-relay.json").is_file());
+    }
+}
+
+#[test]
 fn prepare_network_init_validates_every_relay_flag_and_keeps_flags_before_separator() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
