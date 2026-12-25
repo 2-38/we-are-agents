@@ -18,6 +18,11 @@ def main(command, *args):
         import activate
 
         activate.main()
+    elif command == "prune":
+        import activate
+
+        p.require(not args)
+        activate.prune_locked()
     elif command == "verify":
         p.verify(Path(args[0]), *args[1:])
     elif command == "unpack":

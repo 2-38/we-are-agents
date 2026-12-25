@@ -5,8 +5,11 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
+import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -19,6 +22,9 @@ RELEASES = INSTALL / "releases"
 DRAIN = p.PUBLIC / "drain"
 CHECKING = p.PUBLIC / "drain.checking"
 TRANSACTION = p.PUBLIC / "switch.json"
+RETENTION = 5
+RELEASE_NAME = re.compile(r"[a-f0-9]{12}")
+ARCHIVE_NAME = re.compile(r"[1-9][0-9]{0,19}-[1-9][0-9]{0,19}")
 
 
 def child(user, *args):
@@ -337,6 +343,187 @@ def switch(job, info, directory, release, hashes):
     reopen()
 
 
+def _read_json_regular(path, uid):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not (stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_size <= 65536):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(65537)
+        if len(data) != st.st_size:
+            return None
+        return json.loads(data)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def _result_for(job, uid):
+    if not ARCHIVE_NAME.fullmatch(job):
+        return None
+    data = _read_json_regular(p.PUBLIC / "results" / job, uid)
+    return data if isinstance(data, dict) else None
+
+
+def _release_rank(parent, name, st, uid):
+    info = _read_json_regular(parent / name / "waa-build.json", uid)
+    if not isinstance(info, dict):
+        return None
+    sha = info.get("sha256")
+    if not (isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{64}", sha) and sha[:12] == name):
+        return None
+    if info.get("signed") is True:
+        try:
+            job = p.identity(info["commit"], info["run"], info["attempt"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        result = _result_for(job, uid)
+        if result == {"status": "success", "commit": info["commit"], "sha256": sha}:
+            return (1, int(info["run"]), int(info["attempt"]))
+        return None
+    if info.get("signed") is False:
+        return (0, st.st_mtime_ns, 0)
+    return None
+
+
+def _archive_rank(name, uid):
+    result = _result_for(name, uid)
+    if (
+        isinstance(result, dict)
+        and result.get("status") == "success"
+        and isinstance(result.get("sha256"), str)
+        and re.fullmatch(r"[a-f0-9]{64}", result["sha256"])
+    ):
+        run, attempt = name.split("-")
+        return (int(run), int(attempt))
+    return None
+
+
+def _prune_managed_dirs(parent, pattern, active, rank_fn, keep, uid):
+    p.require(shutil.rmtree.avoids_symlink_attacks)
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        protected = set()
+        active_id = None
+        if active is not None:
+            resolved_st = active.lstat()
+            active_st = os.lstat(active.name, dir_fd=parent_fd)
+            p.require(
+                stat.S_ISDIR(active_st.st_mode)
+                and (active_st.st_dev, active_st.st_ino) == (resolved_st.st_dev, resolved_st.st_ino)
+            )
+            active_id = (active_st.st_dev, active_st.st_ino)
+            protected.add(active.name)
+        managed = []
+        ranked = []
+        for name in sorted(os.listdir(parent_fd)):
+            if not pattern.fullmatch(name):
+                continue
+            st = os.lstat(name, dir_fd=parent_fd)
+            if not (stat.S_ISDIR(st.st_mode) and st.st_uid == uid):
+                continue
+            managed.append(name)
+            if name in protected or (active_id is not None and (st.st_dev, st.st_ino) == active_id):
+                protected.add(name)
+                continue
+            rank = rank_fn(name, st)
+            if rank is not None:
+                ranked.append((rank, name))
+        keep_names = set(protected)
+        for _rank, name in sorted(ranked, reverse=True):
+            if len(keep_names) >= keep:
+                break
+            keep_names.add(name)
+        removed = []
+        for name in managed:
+            if name in keep_names:
+                continue
+            p.require(pattern.fullmatch(name))
+            cur_st = os.lstat(name, dir_fd=parent_fd)
+            p.require(stat.S_ISDIR(cur_st.st_mode) and cur_st.st_uid == uid)
+            p.require(active_id is None or (cur_st.st_dev, cur_st.st_ino) != active_id)
+            shutil.rmtree(name, dir_fd=parent_fd)
+            removed.append(name)
+        if removed:
+            os.fsync(parent_fd)
+        return removed, sorted(keep_names)
+    finally:
+        os.close(parent_fd)
+
+
+def prune(keep=RETENTION):
+    """Remove unreferenced old releases and archives beyond the retention window."""
+    p.require(type(keep) is int and keep >= 1)
+    p.require(not TRANSACTION.exists() and not TRANSACTION.is_symlink())
+    p.require(not DRAIN.exists() and not DRAIN.is_symlink())
+    p.require(not CHECKING.exists() and not CHECKING.is_symlink())
+    p.require(CURRENT.is_symlink())
+    p.require(not RELEASES.is_symlink() and stat.S_ISDIR(RELEASES.lstat().st_mode))
+    releases_root = RELEASES.resolve(strict=True)
+    active_release = CURRENT.resolve(strict=True)
+    p.require(active_release.parent == releases_root and stat.S_ISDIR(active_release.lstat().st_mode))
+
+    archives = p.PUBLIC / "archives"
+    public = p.PUBLIC / "current"
+    active_archive = None
+    if public.is_symlink():
+        p.require(not archives.is_symlink() and stat.S_ISDIR(archives.lstat().st_mode))
+        archives_root = archives.resolve(strict=True)
+        active_archive = public.resolve(strict=True)
+        p.require(active_archive.parent == archives_root and stat.S_ISDIR(active_archive.lstat().st_mode))
+    else:
+        p.require(not public.exists())
+
+    uid = os.getuid()
+    removed_releases, kept_releases = _prune_managed_dirs(
+        RELEASES,
+        RELEASE_NAME,
+        active_release,
+        lambda name, st: _release_rank(RELEASES, name, st, uid),
+        keep,
+        uid,
+    )
+    removed_archives, kept_archives = [], []
+    if active_archive is not None or archives.exists() or archives.is_symlink():
+        p.require(not archives.is_symlink() and stat.S_ISDIR(archives.lstat().st_mode))
+        removed_archives, kept_archives = _prune_managed_dirs(
+            archives,
+            ARCHIVE_NAME,
+            active_archive,
+            lambda name, _st: _archive_rank(name, uid),
+            keep,
+            uid,
+        )
+    if removed_releases or removed_archives:
+        print(
+            "Pruned",
+            len(removed_releases),
+            "releases and",
+            len(removed_archives),
+            "archives",
+            flush=True,
+        )
+    return {
+        "releases_removed": removed_releases,
+        "archives_removed": removed_archives,
+        "releases_kept": kept_releases,
+        "archives_kept": kept_archives,
+    }
+
+
+def prune_locked(keep=RETENTION):
+    os.umask(0o022)
+    with (p.PUBLIC / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        p.require(not (p.QUEUE / "request").exists() and not (p.QUEUE / "request").is_symlink())
+        return prune(keep=keep)
+
+
 def main():
     os.umask(0o022)
     with (p.PUBLIC / "lock").open("a") as lock:
@@ -369,3 +556,13 @@ def main():
             status.update(status="success", sha256=sha)
         finally:
             atomic(result, status)
+        if status["status"] == "success":
+            try:
+                prune()
+            except Exception as error:
+                print(
+                    "Post-activation prune failed",
+                    type(error).__name__,
+                    file=sys.stderr,
+                    flush=True,
+                )
