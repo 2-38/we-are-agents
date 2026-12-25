@@ -34,7 +34,7 @@ env:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main' && github.repository == 'kandotrun/we-are-agents'
+    if: github.ref == 'refs/heads/main' && github.repository == '2-38/we-are-agents'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:

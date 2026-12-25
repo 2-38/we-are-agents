@@ -21,6 +21,16 @@ sha256sum hosted/dist/waa-check.tar.gz
 
 6. root 専用の空の場所に展開して install-check.sh を実行します。公開側のサービスや署名設定には触れません。既に署名付き成功版があるときだけ、初回を systemctl start waa-trigger.service で実行できます。以降は results の変更で起動します。送信専用UIDが current と結果のrun、attempt、署名済み表示、コミット、ハッシュを検査してから固定コミットだけに軽量タグを作ります。エラー後は同一タグが同じコミットを指すかを照合し、上書きや再起動をしません。通信失敗時の再試行は制限されます。制限に達したら原因を修正し、サービスとpathの失敗状態を解除して再起動します。
 
+### 既存の private repo 名・ワークフローを変更する移行手順
+
+`install-check.sh` は `/opt/waa-check/` の検査コードと systemd unit だけを更新し、private repository の `.github/workflows/check.yml` と `/etc/waa-check/workflow-commit` は変更しません。リポジトリ名変更などで `private.yml.in` を更新する場合は、次の順序で移行します。
+
+1. `waa-trigger.path` と `waa-actions-runner.service` を停止し、実行中の `waa-trigger.service` とジョブが完了するまで待ちます。
+2. 新しい `private.yml.in` を private repository の `.github/workflows/check.yml` に配置し、レビュー済みコミットの40桁 SHA を確認します。
+3. `/etc/waa-check/workflow-commit` を新しい40桁 SHA（root 所有 0644）に更新してから、検証済みの運用バンドルで `install-check.sh` を実行し、`/opt/waa-check/` を更新します。
+4. `waa-actions-runner.service` を再開し、続けて `waa-trigger.path` を有効化します。
+5. 移行前に旧固定コミットで既に送信済みの軽量タグは不変であり、`/var/lib/waa-trigger/check-*` にはその旧コミットが記録されています。既存タグを上書き・削除したり送信記録を削除したりしないでください（同一タグが旧コミットを指したままでは新ピンと一致せず失敗します）。新しい署名付き配備が新しい `run`/`attempt` で完了すると新しいタグが発行され、更新後のワークフローで検査されます。
+
 ## 検査範囲と保守
 
 private の固定ジョブは checkout を行いません。管理者が別途設置した検証コードが公開署名・GitHub-hosted runner・ソースと実行を照合し、GitHub の同一コミットから許可したファイルだけを読みます。取得したアプリコードやビルドスクリプトを実行しません。固定レシピで npm ci --ignore-scripts を使い、再生成したアーカイブ、稼働ツリー、公開JS・CLIと署名を比較します。ファイル一覧、Nodeや依存の取得元、公開パスを変更する際は、事前に管理者用レシピと検査項目を更新してください。

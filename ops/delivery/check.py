@@ -18,7 +18,7 @@ from contextlib import closing
 from collections import Counter
 
 HOST = "weareagents.2-38.com"
-REPO = "kandotrun/we-are-agents"
+REPO = "2-38/we-are-agents"
 PROJECT = "/repos/" + REPO
 REF = PROJECT + "/git/ref/heads/main"
 BASE = "https://github.com/" + REPO

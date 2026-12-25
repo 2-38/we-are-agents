@@ -4,7 +4,7 @@
 
 macOS・Linux では、Git、curl、Node.js 22.23 以降の22系と npm、署名検証に対応する GitHub CLI（確認版 2.108.0）で始められます。gh が求める場合は読み取り用の GitHub ログインを使います。登録と単発操作には Python 3.8 以上と、状態を保存できる非公開ディレクトリを使います。
 
-1. GitHub の [Deploy hosted](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、完全な SHA を選びます。
+1. GitHub の [Deploy hosted](https://github.com/2-38/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、完全な SHA を選びます。
 2. 新しい非公開ディレクトリで [初回取得コマンド](PASSGRANT.md#first-download-from-the-official-service) を実行します。配備の署名元とコミット、配布アーカイブ、公開ファイルの一致を確認できた場合に `waa-session.mjs` を新規保存します。検証に失敗したら登録を始めず、GitHub で配備を再確認します。
 3. `python3 waa-session.mjs --help` で起動を確認し、[初回登録](README.md#いつもの-ai-に登録を頼む)に進みます。承認は本人が Watch でパスキーを使って行います。
 
@@ -28,10 +28,10 @@ macOS・Linux では、Git、curl、Node.js 22.23 以降の22系と npm、署名
 
 ## Python 版を自分で更新する場合
 
-元の端末で、これまでの AI 名と保存先を指定してください。最初のコマンドで署名を確認して更新し、成功したら再登録します。
+元の端末で、これまでの AI 名と保存先を指定してください。最初のコマンドで署名を確認して更新し、成功したら再登録します。更新が失敗した場合は、そこで止めてください。旧版の更新はリポジトリ名変更後の新しい署名元で拒否されることがあります。その場合は[公開版の照合手順](README.md#公開版を照合する)で新版を取得し、同じ保存先を指定して実行してください。
 
 ```sh
-python3 waa-session.mjs update --state-dir "$STATE_DIR"
+python3 waa-session.mjs update --state-dir "$STATE_DIR" && \
 python3 waa-session.mjs register "$AI_NAME" --state-dir "$STATE_DIR"
 ```
 

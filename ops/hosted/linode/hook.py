@@ -12,7 +12,7 @@ if __package__:
 else:
     import check
 
-REPO = "kandotrun/we-are-agents-linode"
+REPO = "2-38/we-are-agents-linode"
 
 
 def guard(env):

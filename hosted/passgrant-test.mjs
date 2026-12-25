@@ -504,7 +504,7 @@ test(
 
 test("reviewed build manifest requires exact bytes, content type and successful HTTPS responses", async () => {
   const manifest = await pg.generateReleaseManifest({
-    repository: "kandotrun/we-are-agents",
+    repository: "2-38/we-are-agents",
     commitSha: "a".repeat(40),
     tag: "test",
     files: [

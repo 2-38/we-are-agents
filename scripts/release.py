@@ -14,7 +14,7 @@ import tempfile
 
 TARGETS = ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",
            "aarch64-apple-darwin", "x86_64-apple-darwin")
-REPO = "kandotrun/we-are-agents"
+REPO = "2-38/we-are-agents"
 ORIGIN = "https://weareagents.2-38.com"
 CLIENT = "waa-session.mjs"
 MANIFEST = "release-manifest.json"

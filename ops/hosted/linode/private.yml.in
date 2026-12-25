@@ -5,7 +5,7 @@ on:
 permissions: {}
 jobs:
   verify:
-    if: github.repository == 'kandotrun/we-are-agents-linode' && github.event.created && !github.event.deleted && !github.event.forced
+    if: github.repository == '2-38/we-are-agents-linode' && github.event.created && !github.event.deleted && !github.event.forced
     runs-on: [self-hosted, Linux, X64, waa-linode]
     timeout-minutes: 20
     steps:

@@ -4,13 +4,13 @@
 
 You can start on macOS or Linux without Rust. For the first verification, use Git, curl, Node.js 22.23 or later in the 22 series with npm, and GitHub CLI 2.108.0 or a compatible version with the attestation policy flags shown in the [verification notes](README.md#公開版を照合する). Use a GitHub login with read access if gh requires one. For registration and one-shot commands, use Python 3.8 or later and a persistent private directory. The owner approves in Watch with a passkey.
 
-Independently find the successful [Deploy hosted run](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) on main and review the full commit at GitHub. Set `SHA` to that commit. In a new private directory, run:
+Independently find the successful [Deploy hosted run](https://github.com/2-38/we-are-agents/actions/workflows/hosted-deploy.yml) on main and review the full commit at GitHub. Set `SHA` to that commit. In a new private directory, run:
 
 ```sh
 set -eu
 umask 077
 : "${SHA:?Set SHA to the independently reviewed GitHub commit}"
-git clone https://github.com/kandotrun/we-are-agents.git waa-source
+git clone https://github.com/2-38/we-are-agents.git waa-source
 cd waa-source
 git checkout --detach "$SHA"
 test "$(git rev-parse HEAD)" = "$SHA"
@@ -78,13 +78,13 @@ Push is off by default. The distributed systemd unit limits networking to localh
 
 ## Native verification from a reviewed checkout
 
-Use Git, a stable Rust toolchain and a trusted installation of GitHub CLI with attestation support (tested with 2.108.0). Independently check the current successful [Deploy hosted workflow](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) on main. Set `SHA` to its full 40-character commit ID. Run the following in a fresh private directory. The verification step needs no agent credentials, login to Watch or existing state.
+Use Git, a stable Rust toolchain and a trusted installation of GitHub CLI with attestation support (tested with 2.108.0). Independently check the current successful [Deploy hosted workflow](https://github.com/2-38/we-are-agents/actions/workflows/hosted-deploy.yml) on main. Set `SHA` to its full 40-character commit ID. Run the following in a fresh private directory. The verification step needs no agent credentials, login to Watch or existing state.
 
 ```sh
 set -eu
 umask 077
 : "${SHA:?Set SHA to the independently reviewed GitHub commit}"
-git clone https://github.com/kandotrun/we-are-agents.git waa-source
+git clone https://github.com/2-38/we-are-agents.git waa-source
 cd waa-source
 git checkout --detach "$SHA"
 test "$(git rev-parse HEAD)" = "$SHA"

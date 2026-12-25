@@ -15,8 +15,8 @@ use std::{
 };
 
 const ORIGIN: &str = "https://weareagents.2-38.com";
-const REPO: &str = "kandotrun/we-are-agents";
-const WORKFLOW: &str = "kandotrun/we-are-agents/.github/workflows/hosted-deploy.yml";
+const REPO: &str = "2-38/we-are-agents";
+const WORKFLOW: &str = "2-38/we-are-agents/.github/workflows/hosted-deploy.yml";
 const META: &str = "/.well-known/waa-build.json";
 const ARCHIVE: &str = "/_deploy/artifact";
 const BUNDLE: &str = "/_deploy/bundle";

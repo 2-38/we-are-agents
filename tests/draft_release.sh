@@ -17,7 +17,7 @@ cat > "$dir/gh" <<'MOCK'
 set -eu
 case "$1 $2" in
   "api repos/$GH_REPO/actions/runs/42")
-    echo '{"repository":{"full_name":"kandotrun/we-are-agents"},"event":"workflow_dispatch","head_branch":"main","path":".github/workflows/release.yml","conclusion":"success"}' ;;
+    echo '{"repository":{"full_name":"2-38/we-are-agents"},"event":"workflow_dispatch","head_branch":"main","path":".github/workflows/release.yml","conclusion":"success"}' ;;
   "run download")
     mkdir assets
     cd assets

@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: github.repository == 'kandotrun/we-are-agents' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.repository == '2-38/we-are-agents' && github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:

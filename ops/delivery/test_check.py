@@ -267,7 +267,7 @@ class Latest(unittest.TestCase):
             self.assertEqual(https.call_args.args, ("api.github.com",))
             verb, path = conn.request.call_args.args
             self.assertEqual(verb, "GET")
-            self.assertRegex(path, r"^/repos/kandotrun/we-are-agents/git/ref/heads/main\?_waa=[0-9]+$")
+            self.assertRegex(path, r"^/repos/2-38/we-are-agents/git/ref/heads/main\?_waa=[0-9]+$")
             self.assertEqual(set(conn.request.call_args.kwargs["headers"]),
                              {"User-Agent", "Cache-Control", "Accept-Encoding"})
 

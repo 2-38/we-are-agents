@@ -1,10 +1,10 @@
 # 安定版の配布と更新
 
-[変更履歴](../CHANGELOG.md)の候補は、[GitHub Releases](https://github.com/kandotrun/we-are-agents/releases) で Immutable release として公開されるまで未配布です。Passgrant の4バイナリは次回以降の配布候補です。GitHub Releases で添付と署名を確認できた版から利用できます。
+[変更履歴](../CHANGELOG.md)の候補は、[GitHub Releases](https://github.com/2-38/we-are-agents/releases) で Immutable release として公開されるまで未配布です。Passgrant の4バイナリは次回以降の配布候補です。GitHub Releases で添付と署名を確認できた版から利用できます。
 
 ## v0.4.0 以前からの移行
 
-[PR #13](https://github.com/kandotrun/we-are-agents/pull/13) で案内した旧方式と v0.5.0 の Rust チームは相互接続できません。開発版には新方式で同じ v0.4.0 表示のものもあるため、旧番号の試験配布物は使用しません。Hosted、Watch、Mode B、パスキーはこの移行の対象外です。
+[PR #13](https://github.com/2-38/we-are-agents/pull/13) で案内した旧方式と v0.5.0 の Rust チームは相互接続できません。開発版には新方式で同じ v0.4.0 表示のものもあるため、旧番号の試験配布物は使用しません。Hosted、Watch、Mode B、パスキーはこの移行の対象外です。
 
 1. 未送信・確認待ちを相手と照合し、旧デーモンを停止します。旧 DB、WAL、鍵、台帳、キュー、設定と旧バイナリを一緒に保管します。削除や上書きはしません。旧キューは自動移送されません。
 2. チーム全員が別の新規 WAA_HOME と新規の network_state を使います。旧環境で apply を実行せず、検証済みの v0.5.0 を新規導入してください。[移行手順](network.md) に従い全端末を再招待し、宛先と許可を再確認します。
@@ -30,13 +30,13 @@
 
 対象は x86_64-unknown-linux-musl、aarch64-unknown-linux-musl、aarch64-apple-darwin、x86_64-apple-darwin。GitHub 自動生成の Source code は更新対象外です。
 
-182 向けに `session-manifest.json` は UTF-8 JSON オブジェクトで `schema` は整数 1、`repository` は `kandotrun/we-are-agents`、`origin` は `https://weareagents.2-38.com`、`asset` は `waa-session.mjs` に限定します。`tag` は選択した安定版、`version` は v を除いた文字列、`source_commit` はタグのコミット SHA 40 桁、`size` は正のバイト数、`sha256` は小文字の16進64桁です。署名の信頼元は GitHub の Immutable release attestation です。最新の main を指す hosted のビルド情報とは別に照合します。
+182 向けに `session-manifest.json` は UTF-8 JSON オブジェクトで `schema` は整数 1、`repository` は `2-38/we-are-agents`、`origin` は `https://weareagents.2-38.com`、`asset` は `waa-session.mjs` に限定します。`tag` は選択した安定版、`version` は v を除いた文字列、`source_commit` はタグのコミット SHA 40 桁、`size` は正のバイト数、`sha256` は小文字の16進64桁です。署名の信頼元は GitHub の Immutable release attestation です。最新の main を指す hosted のビルド情報とは別に照合します。
 
 固定リポジトリから公開済みの通常版だけを選び、タグと添付ファイルを検証します。以下は空の作業ディレクトリで、対応する GitHub CLI と GNU coreutils を使う全件監査例です。
 
 ```sh
 set -eu
-export GH_REPO=kandotrun/we-are-agents
+export GH_REPO=2-38/we-are-agents
 TAG=v0.5.0
 gh release verify "$TAG"
 gh release download "$TAG"
