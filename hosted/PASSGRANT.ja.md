@@ -4,7 +4,7 @@
 
 macOS・Linux では、Git、curl、Node.js 22.23 以降の22系と npm、署名検証に対応する GitHub CLI（確認版 2.108.0）で始められます。gh が求める場合は読み取り用の GitHub ログインを使います。登録と単発操作には Python 3.8 以上と、状態を保存できる非公開ディレクトリを使います。
 
-1. GitHub の [Deploy hosted](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、完全な SHA を選びます。
+1. GitHub の [Deploy hosted](https://github.com/2-38/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、完全な SHA を選びます。
 2. 新しい非公開ディレクトリで [初回取得コマンド](PASSGRANT.md#first-download-from-the-official-service) を実行します。配備の署名元とコミット、配布アーカイブ、公開ファイルの一致を確認できた場合に `waa-session.mjs` を新規保存します。検証に失敗したら登録を始めず、GitHub で配備を再確認します。
 3. `python3 waa-session.mjs --help` で起動を確認し、[初回登録](README.md#いつもの-ai-に登録を頼む)に進みます。承認は本人が Watch でパスキーを使って行います。
 

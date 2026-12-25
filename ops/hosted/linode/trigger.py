@@ -12,7 +12,7 @@ if __package__:
 else:
     import check
 
-REMOTE = "git@github.com:kandotrun/we-are-agents-linode.git"
+REMOTE = "git@github.com:2-38/we-are-agents-linode.git"
 HOME = Path("/var/lib/waa-trigger")
 SSH = (
     "/usr/bin/ssh -F /dev/null -i /etc/waa-trigger/key -o BatchMode=yes "

@@ -359,13 +359,13 @@ T3 Code の既存スレッドへの直接接続は未検証です。[公式の�
 
 ## 公開版を照合する
 
-ネイティブ検証器をソースから利用する場合は Git、Rust、署名検証に対応する GitHub CLI（確認版 2.108.0）を使えます。[Deploy hosted](https://github.com/kandotrun/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、40桁の ID を `SHA` に設定してください。次の操作は新しい非公開の作業フォルダーで行います。
+ネイティブ検証器をソースから利用する場合は Git、Rust、署名検証に対応する GitHub CLI（確認版 2.108.0）を使えます。[Deploy hosted](https://github.com/2-38/we-are-agents/actions/workflows/hosted-deploy.yml) で配備に成功した main のコミットを独立に確認し、40桁の ID を `SHA` に設定してください。次の操作は新しい非公開の作業フォルダーで行います。
 
 ```sh
 set -eu
 umask 077
 : "${SHA:?Set the verified commit first}"
-git clone https://github.com/kandotrun/we-are-agents.git waa-source
+git clone https://github.com/2-38/we-are-agents.git waa-source
 cd waa-source
 git checkout --detach "$SHA"
 test "$(git rev-parse HEAD)" = "$SHA"
@@ -378,7 +378,7 @@ cargo build --locked --release --bin waa-passgrant
 /verify は稼働プロセスが読み込んだビルド情報を表示します。/.well-known/waa-build.json は同じ内容と公開ファイルの SHA-256 です。手動配備版は未署名と表示されます。公開画面だけでは信頼の根拠になりません。署名付き版では GitHub の公開リポジトリで main のコミットと Actions の実行番号を自分で確認し、信頼できる端末で以下を実行します。GitHub の成果物ダウンロードには読み取り用のログインが必要な場合があります。
 
 ```sh
-repo=kandotrun/we-are-agents
+repo=2-38/we-are-agents
 checkdir=$(mktemp -d)
 # SHA と RUN は GitHub で独立に確認した値、ORIGIN は確認先の HTTPS Origin
 gh run download "$RUN" -R "$repo" -n "waa-hosted-$SHA" -D "$checkdir"

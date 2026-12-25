@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { clientSource } from "./download.mjs";
 
-export const repository = "kandotrun/we-are-agents";
+export const repository = "2-38/we-are-agents";
 export const shareCardPath = "/watch-share.png";
 const officialOrigin = "https://weareagents.2-38.com";
 export const paths = [

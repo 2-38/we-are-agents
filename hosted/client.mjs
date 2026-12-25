@@ -3480,13 +3480,13 @@ import { chmodSync } from "node:fs";
 import { createGunzip } from "node:zlib";
 
 const UPD_OFFICIAL_ORIGIN = "https://weareagents.2-38.com";
-const UPD_REPO = "kandotrun/we-are-agents";
+const UPD_REPO = "2-38/we-are-agents";
 const UPD_REPO_ID = "1459502498";
 const UPD_OWNER_ID = "79746996";
 const UPD_REF = "refs/heads/main";
 const UPD_WORKFLOW = ".github/workflows/hosted-deploy.yml";
 const UPD_SIGNER_URI =
-  "https://github.com/kandotrun/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main";
+  "https://github.com/2-38/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main";
 const UPD_ISSUER = "https://token.actions.githubusercontent.com";
 const UPD_FULCIO_INTER_SKI = "dfd3e9cf56241196f9a8d8e92855a2c62e18643f";
 const UPD_FULCIO_INTER_PUB =
@@ -5953,13 +5953,13 @@ def _companion_post(origin, signer, body):
 
 # --- Fail-Closed Signed Self-Update (Sigstore Fulcio P-384 + Rekor v1 P-256 + DSSE SLSA v1) ---
 _UPD_OFFICIAL_ORIGIN = "https://weareagents.2-38.com"
-_UPD_REPO = "kandotrun/we-are-agents"
+_UPD_REPO = "2-38/we-are-agents"
 _UPD_REPO_ID = "1459502498"
 _UPD_OWNER_ID = "79746996"
 _UPD_REF = "refs/heads/main"
 _UPD_WORKFLOW = ".github/workflows/hosted-deploy.yml"
 _UPD_SIGNER_URI = (
-    "https://github.com/kandotrun/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main"
+    "https://github.com/2-38/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main"
 )
 _UPD_ISSUER = "https://token.actions.githubusercontent.com"
 _UPD_FULCIO_INTER_SKI = "dfd3e9cf56241196f9a8d8e92855a2c62e18643f"

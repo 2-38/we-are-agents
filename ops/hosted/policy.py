@@ -8,7 +8,7 @@ import subprocess
 import time
 import urllib.request
 
-REPO = "kandotrun/we-are-agents"
+REPO = "2-38/we-are-agents"
 REPO_ID = "1459502498"
 OWNER_ID = "79746996"
 REF = "refs/heads/main"

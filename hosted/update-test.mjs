@@ -26,7 +26,7 @@ import { clientSource } from "./download.mjs";
 import { publicFiles } from "./public-build.mjs";
 
 const LOOPBACK_ORIGIN = "http://localhost:18476";
-const REPO = "kandotrun/we-are-agents";
+const REPO = "2-38/we-are-agents";
 const REPO_ID = "1459502498";
 const OWNER_ID = "79746996";
 const REF = "refs/heads/main";

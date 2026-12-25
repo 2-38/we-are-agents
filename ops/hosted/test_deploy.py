@@ -411,6 +411,10 @@ class Deployment(unittest.TestCase):
                 thread.join()
 
     def test_signed_run_binding(self):
+        self.assertEqual(p.REPO, "2-38/we-are-agents")
+        self.assertEqual(p.REPO_ID, "1459502498")
+        self.assertEqual(p.OWNER_ID, "79746996")
+        self.assertEqual(p.SIGNER, "2-38/we-are-agents/.github/workflows/hosted-deploy.yml@refs/heads/main")
         invocation = f"https://github.com/{p.REPO}/actions/runs/8/attempts/1"
         cert = dict(
             issuer=p.ISSUER,
