@@ -36,6 +36,8 @@ python3 -B ops/delivery/check.py --main "$MAIN" --sha256 "$SHA256" --db "$DB" --
 - `delivery.status=consistent` は取得した全ファイルと公開側のハッシュ一覧が一致したことを示す。
   `main_match=false` なら別版が配信中。対象コミットの CI、Hosted、Deploy hosted
   の提出とその後の確認結果を順に調べる。差だけでは原因や改ざんを断定できない。
+  リポジトリ名変更直後など、旧名の公開マニフェストが新名の配備に置き換わるまでの移行期間は
+  fail-closed で `invalid_manifest`（終了値 2）になる。旧名の受理は行わない。
 - `archive_claim_match` は公開側が申告した配布物のハッシュとの比較で、省略時は null。
   `signed_claim` も自己申告。配布物本体や署名は取得しない。
   [署名、再ビルド、verify-public.mjs による独立検証](../../hosted/README.md)

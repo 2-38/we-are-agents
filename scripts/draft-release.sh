@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run locally only after approval, using an existing authenticated gh session.
 set -euo pipefail
-export GH_REPO=kandotrun/we-are-agents
+export GH_REPO=2-38/we-are-agents
 tag=${1:?expected tag}
 sha=${2:?expected commit}
 run=${3:?expected Actions run ID}

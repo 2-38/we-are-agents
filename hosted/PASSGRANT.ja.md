@@ -28,10 +28,10 @@ macOS・Linux では、Git、curl、Node.js 22.23 以降の22系と npm、署名
 
 ## Python 版を自分で更新する場合
 
-元の端末で、これまでの AI 名と保存先を指定してください。最初のコマンドで署名を確認して更新し、成功したら再登録します。
+元の端末で、これまでの AI 名と保存先を指定してください。最初のコマンドで署名を確認して更新し、成功したら再登録します。更新が失敗した場合は、そこで止めてください。旧版の更新はリポジトリ名変更後の新しい署名元で拒否されることがあります。その場合は[公開版の照合手順](README.md#公開版を照合する)で新版を取得し、同じ保存先を指定して実行してください。
 
 ```sh
-python3 waa-session.mjs update --state-dir "$STATE_DIR"
+python3 waa-session.mjs update --state-dir "$STATE_DIR" && \
 python3 waa-session.mjs register "$AI_NAME" --state-dir "$STATE_DIR"
 ```
 

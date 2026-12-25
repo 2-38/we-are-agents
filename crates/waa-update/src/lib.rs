@@ -18,7 +18,7 @@ use uuid::Uuid;
 use waa_core::bootstrap::{EMBEDDED_UPSTREAM_LOCK, UpstreamLock, atomic_write, target};
 use waa_core::validation::{expand_tilde, resolve_path};
 
-pub const REPOSITORY: &str = "kandotrun/we-are-agents";
+pub const REPOSITORY: &str = "2-38/we-are-agents";
 pub const MANIFEST_FILENAME: &str = "release-manifest.json";
 pub const MANIFEST_SCHEMA: u32 = 2;
 pub const STATE_FORMAT_VERSION: u32 = 2;
