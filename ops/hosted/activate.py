@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -556,4 +557,12 @@ def main():
         finally:
             atomic(result, status)
         if status["status"] == "success":
-            prune()
+            try:
+                prune()
+            except Exception as error:
+                print(
+                    "Post-activation prune failed",
+                    type(error).__name__,
+                    file=sys.stderr,
+                    flush=True,
+                )

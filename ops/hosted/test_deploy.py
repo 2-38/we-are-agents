@@ -744,7 +744,20 @@ class Deployment(unittest.TestCase):
         for rel, arch, _, _ in gens[:-4]:
             self.assertFalse(rel.exists() or arch.exists())
 
-        # 3. entry.main("prune") runs under the lock and rejects extra arguments.
+        # 3. Post-activation prune failure must not fail a succeeded activation.
+        extra_payload = b"good-archive-2"
+        write_request("f" * 40, "612", "1", extra_payload)
+        with (
+            patch.object(a, "prepare", side_effect=lambda src, path: path.mkdir(exist_ok=True) or {}),
+            patch.object(a, "prune", side_effect=OSError("disk error")),
+            patch("sys.stderr"),
+        ):
+            a.main()
+        self.assertEqual(json.loads((self.home / "results/612-1").read_bytes())["status"], "success")
+
+        # 4. entry.main("prune") runs under the lock, propagates prune errors, and rejects extra arguments.
         entry.main("prune")
+        with patch.object(a, "prune", side_effect=OSError("disk error")), self.assertRaises(OSError):
+            entry.main("prune")
         with self.assertRaises(ValueError):
             entry.main("prune", "unexpected")
