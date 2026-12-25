@@ -1,5 +1,6 @@
 """Synthetic tests. Never contact service managers, public hosts or real state."""
 
+import fcntl
 import io
 import json
 import os
@@ -17,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 
 import activate as a
+import entry
 import policy as p
 import receiver as r
 import inspect_release as audit
@@ -478,3 +480,271 @@ class Deployment(unittest.TestCase):
             urls = [call.args[0] for call in fetch.call_args_list]
             self.assertNotEqual(urls[0], urls[1])
             self.assertTrue(urls[2].endswith("?event=push&_waa=3"))
+
+    def _seed_generation(self, run, attempt="1", tag=None, status="success", signed=True, with_build=True):
+        archives = self.home / "archives"
+        results = self.home / "results"
+        archives.mkdir(exist_ok=True)
+        results.mkdir(exist_ok=True)
+        job = f"{run}-{attempt}"
+        seed = (tag or job).encode()
+        sha = p.digest(seed)
+        commit = p.digest(b"commit-" + seed)[:40]
+        release = a.RELEASES / sha[:12]
+        release.mkdir(exist_ok=True)
+        (release / "server.mjs").write_bytes(b"server")
+        if with_build:
+            info = (
+                dict(signed=True, commit=commit, sha256=sha, run=str(run), attempt=str(attempt))
+                if signed
+                else dict(signed=False, commit=commit, sha256=sha)
+            )
+            a.atomic(release / "waa-build.json", info)
+        archive = archives / job
+        archive.mkdir(exist_ok=True)
+        (archive / "bundle.json").write_bytes(b"{}")
+        (archive / "waa-hosted.tar.gz").write_bytes(seed)
+        if status is not None:
+            record = {"status": status, "commit": commit}
+            if status == "success":
+                record["sha256"] = sha
+            a.atomic(results / job, record)
+        return release, archive, sha, commit
+
+    def test_prune_keeps_active_and_recent_successful_generations_idempotently(self):
+        gens = [self._seed_generation(100 + i) for i in range(1, 8)]
+        failed_rel, failed_arch, _, _ = self._seed_generation(199, status="failure")
+        orphan_rel, orphan_arch, _, _ = self._seed_generation(198, status=None, with_build=False)
+        unsigned_rel, _, _, _ = self._seed_generation(1, status=None, signed=True)
+        # Convert the extra entry to an old unsigned bootstrap release without an archive.
+        unsigned_sha = p.digest(b"bootstrap")
+        unsigned_dir = a.RELEASES / unsigned_sha[:12]
+        unsigned_dir.mkdir()
+        a.atomic(unsigned_dir / "waa-build.json", dict(signed=False, commit="c" * 40, sha256=unsigned_sha))
+
+        active_rel, active_arch, _, _ = gens[-1]
+        a.link(a.CURRENT, active_rel)
+        a.link(self.home / "current", active_arch)
+
+        summary = a.prune()
+        expected_rels = sorted(r.name for r, _, _, _ in gens[-a.RETENTION :])
+        expected_archs = sorted(ar.name for _, ar, _, _ in gens[-a.RETENTION :])
+        self.assertEqual(summary["releases_kept"], expected_rels)
+        self.assertEqual(summary["archives_kept"], expected_archs)
+        for rel, arch, _, _ in gens[-a.RETENTION :]:
+            self.assertTrue(rel.is_dir())
+            self.assertTrue(arch.is_dir())
+        for rel, arch, _, _ in gens[: -a.RETENTION]:
+            self.assertFalse(rel.exists())
+            self.assertFalse(arch.exists())
+        self.assertFalse(failed_rel.exists())
+        self.assertFalse(failed_arch.exists())
+        self.assertFalse(orphan_rel.exists())
+        self.assertFalse(orphan_arch.exists())
+        self.assertFalse(unsigned_rel.exists())
+        self.assertFalse(unsigned_dir.exists())
+        # Results audit/idempotency records are never deleted.
+        self.assertEqual(len(list((self.home / "results").iterdir())), 8)
+
+        second = a.prune()
+        self.assertEqual(second["releases_removed"], [])
+        self.assertEqual(second["archives_removed"], [])
+        self.assertEqual(second["releases_kept"], expected_rels)
+        self.assertEqual(second["archives_kept"], expected_archs)
+
+    def test_prune_protects_older_active_current_even_if_outside_top_n(self):
+        gens = [self._seed_generation(200 + i) for i in range(1, 8)]
+        oldest_rel, oldest_arch, _, _ = gens[0]
+        a.link(a.CURRENT, oldest_rel)
+        a.link(self.home / "current", oldest_arch)
+
+        summary = a.prune(keep=3)
+        expected_rels = sorted([oldest_rel.name, gens[-1][0].name, gens[-2][0].name])
+        expected_archs = sorted([oldest_arch.name, gens[-1][1].name, gens[-2][1].name])
+        self.assertEqual(summary["releases_kept"], expected_rels)
+        self.assertEqual(summary["archives_kept"], expected_archs)
+        self.assertTrue(oldest_rel.is_dir() and oldest_arch.is_dir())
+        for rel, arch, _, _ in gens[1:-2]:
+            self.assertFalse(rel.exists())
+            self.assertFalse(arch.exists())
+
+        only_current = a.prune(keep=1)
+        self.assertEqual(only_current["releases_kept"], [oldest_rel.name])
+        self.assertEqual(only_current["archives_kept"], [oldest_arch.name])
+        self.assertTrue(oldest_rel.is_dir() and oldest_arch.is_dir())
+        self.assertFalse(gens[-1][0].exists())
+        self.assertFalse(gens[-1][1].exists())
+
+    def test_prune_handles_same_bytes_releases(self):
+        gens = [self._seed_generation(300 + i, tag=f"v{i}") for i in range(1, 7)]
+        # Run 307 reuses the exact bytes of run 306.
+        same_rel, same_arch, _, _ = self._seed_generation(307, tag="v6")
+        self.assertEqual(same_rel, gens[-1][0])
+        a.link(a.CURRENT, same_rel)
+        a.link(self.home / "current", same_arch)
+
+        summary = a.prune(keep=5)
+        self.assertEqual(len(summary["releases_kept"]), 5)
+        self.assertEqual(len(summary["archives_kept"]), 5)
+        self.assertIn(same_rel.name, summary["releases_kept"])
+        self.assertIn(same_arch.name, summary["archives_kept"])
+        self.assertIn(gens[-1][1].name, summary["archives_kept"])
+        self.assertFalse(gens[0][0].exists())
+        self.assertFalse(gens[0][1].exists())
+        self.assertFalse(gens[1][1].exists())
+        self.assertTrue(gens[1][0].is_dir())
+
+    def test_prune_rejects_active_transaction_barrier_or_pending_request_and_respects_lock(self):
+        gens = [self._seed_generation(400 + i) for i in range(1, 8)]
+        a.link(a.CURRENT, gens[-1][0])
+        a.link(self.home / "current", gens[-1][1])
+
+        for bad_keep in (0, -1, True):
+            with self.assertRaises(ValueError):
+                a.prune(keep=bad_keep)
+
+        for guard in (a.TRANSACTION, a.DRAIN, a.CHECKING):
+            guard.write_text("{}")
+            with self.assertRaises(ValueError):
+                a.prune()
+            guard.unlink()
+            self.assertTrue(gens[0][0].is_dir() and gens[0][1].is_dir())
+
+        (self.home / "request").write_bytes(b"pending")
+        with self.assertRaises(ValueError):
+            a.prune_locked()
+        (self.home / "request").unlink()
+        self.assertTrue(gens[0][0].is_dir() and gens[0][1].is_dir())
+
+        # While another holder owns the deployment lock, prune_locked waits and deletes nothing.
+        started = threading.Event()
+        finished = threading.Event()
+        errors = []
+
+        def worker():
+            started.set()
+            try:
+                a.prune_locked()
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        with (self.home / "lock").open("a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            thread = threading.Thread(target=worker)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            self.assertFalse(finished.wait(0.15))
+            self.assertTrue(gens[0][0].is_dir() and gens[0][1].is_dir())
+            fcntl.flock(holder, fcntl.LOCK_UN)
+            thread.join(5)
+        self.assertTrue(finished.is_set())
+        self.assertEqual(errors, [])
+        self.assertFalse(gens[0][0].exists())
+        self.assertFalse(gens[0][1].exists())
+
+    def test_prune_ignores_symlinks_non_managed_names_and_nested_symlinks(self):
+        gens = [self._seed_generation(500 + i) for i in range(1, 7)]
+        a.link(a.CURRENT, gens[-1][0])
+        a.link(self.home / "current", gens[-1][1])
+
+        outside = self.home / "outside"
+        outside.mkdir()
+        secret = outside / "secret.txt"
+        secret.write_text("keep-me")
+
+        # Managed-looking symlinks inside releases/ and archives/ must not be deleted or followed.
+        rel_symlink = a.RELEASES / "deadbeef0000"
+        rel_symlink.symlink_to(outside)
+        arch_symlink = self.home / "archives" / "1-1"
+        arch_symlink.symlink_to(outside)
+
+        # Non-managed entries must be left untouched.
+        manual_rel = a.RELEASES / "manual-backup"
+        manual_rel.mkdir()
+        manual_arch = self.home / "archives" / "notes"
+        manual_arch.mkdir()
+
+        # Symlinks nested inside doomed old generations must not traverse outside.
+        (gens[0][0] / "escape").symlink_to(outside)
+        (gens[0][1] / "escape").symlink_to(outside)
+
+        a.prune(keep=5)
+
+        self.assertFalse(gens[0][0].exists())
+        self.assertFalse(gens[0][1].exists())
+        self.assertTrue(secret.is_file() and secret.read_text() == "keep-me")
+        self.assertTrue(rel_symlink.is_symlink())
+        self.assertTrue(arch_symlink.is_symlink())
+        self.assertTrue(manual_rel.is_dir())
+        self.assertTrue(manual_arch.is_dir())
+
+        # Fail closed if CURRENT points outside RELEASES.
+        a.link(a.CURRENT, outside)
+        with self.assertRaises(ValueError):
+            a.prune(keep=1)
+        self.assertTrue(secret.is_file())
+        a.link(a.CURRENT, gens[-1][0])
+
+        # Fail closed if RELEASES itself is a symlink.
+        real_releases = self.home / "real-releases"
+        a.RELEASES.rename(real_releases)
+        a.RELEASES.symlink_to(real_releases)
+        with self.assertRaises(ValueError):
+            a.prune(keep=1)
+        a.RELEASES.unlink()
+        real_releases.rename(a.RELEASES)
+
+    def test_main_prunes_only_after_success_and_entry_prune(self):
+        gens = [self._seed_generation(600 + i) for i in range(1, 7)]
+        a.link(a.CURRENT, gens[-1][0])
+        a.link(self.home / "current", gens[-1][1])
+
+        def write_request(commit, run, attempt, payload):
+            packet = (2).to_bytes(4, "big") + b"{}" + payload
+            (self.home / "request").write_bytes(f"{commit} {run} {attempt}\n".encode() + packet)
+
+        # 1. Failed activation must NEVER prune existing releases or archives.
+        write_request("d" * 40, "610", "1", b"failed-archive")
+        with (
+            patch.object(a, "prepare", side_effect=lambda src, path: path.mkdir(exist_ok=True) or {}),
+            patch.object(a, "check_health", side_effect=lambda path, ext: (_ for _ in ()).throw(ValueError()) if ext else None),
+            self.assertRaises(ValueError),
+        ):
+            a.main()
+        self.assertEqual(json.loads((self.home / "results/610-1").read_bytes())["status"], "failure")
+        for rel, arch, _, _ in gens:
+            self.assertTrue(rel.is_dir() and arch.is_dir())
+
+        # 2. Successful activation prunes old releases/archives and failed leftovers to RETENTION.
+        good_payload = b"good-archive"
+        good_sha = p.digest(good_payload)
+        write_request("e" * 40, "611", "1", good_payload)
+        with patch.object(a, "prepare", side_effect=lambda src, path: path.mkdir(exist_ok=True) or {}):
+            a.main()
+        self.assertEqual(json.loads((self.home / "results/611-1").read_bytes())["status"], "success")
+        self.assertEqual(a.CURRENT.resolve(), a.RELEASES / good_sha[:12])
+        self.assertEqual((self.home / "current").resolve(), self.home / "archives/611-1")
+
+        managed_rels = sorted(
+            d.name for d in a.RELEASES.iterdir() if a.RELEASE_NAME.fullmatch(d.name)
+        )
+        managed_archs = sorted(
+            d.name for d in (self.home / "archives").iterdir() if a.ARCHIVE_NAME.fullmatch(d.name)
+        )
+        self.assertEqual(len(managed_rels), a.RETENTION)
+        self.assertEqual(len(managed_archs), a.RETENTION)
+        self.assertIn(good_sha[:12], managed_rels)
+        self.assertIn("611-1", managed_archs)
+        self.assertFalse((self.home / "archives/610-1").exists())
+        self.assertFalse((a.RELEASES / p.digest(b"failed-archive")[:12]).exists())
+        for rel, arch, _, _ in gens[-4:]:
+            self.assertTrue(rel.is_dir() and arch.is_dir())
+        for rel, arch, _, _ in gens[:-4]:
+            self.assertFalse(rel.exists() or arch.exists())
+
+        # 3. entry.main("prune") runs under the lock and rejects extra arguments.
+        entry.main("prune")
+        with self.assertRaises(ValueError):
+            entry.main("prune", "unexpected")
