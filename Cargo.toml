@@ -20,6 +20,7 @@ members = [
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.91"
+license = "MIT"
 description = "Private team agent networking over a private iroh relay"
 
 [workspace.dependencies]
