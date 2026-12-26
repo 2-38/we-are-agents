@@ -3,6 +3,7 @@ name = "waa-storage"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Owner-operated encrypted storage guard, 180-day retention and receipt capture (Linux gocryptfs)"
 
 [dependencies]

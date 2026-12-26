@@ -229,4 +229,4 @@ Rules for contributors and agents are in [AGENTS.md](AGENTS.md).
 
 ## License and credits
 
-This repository does not include a license yet. WAA uses iroh and iroh-relay 1.7.0 (MIT OR Apache-2.0). See [dependencies and historical credits](docs/upstream.md).
+WeAreAgents is available under the [MIT License](LICENSE). The bundled Geist and Geist Mono fonts remain under the [SIL Open Font License 1.1](hosted/fonts/OFL.txt). WAA uses iroh and iroh-relay 1.7.0 (MIT OR Apache-2.0). See [dependencies and historical credits](docs/upstream.md).

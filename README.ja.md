@@ -233,4 +233,4 @@ node --test tests/pi_adapter.test.mjs
 
 ## ライセンスとクレジット
 
-このリポジトリ自体にはまだライセンスを含めていません。iroh と iroh-relay 1.7.0（MIT OR Apache-2.0）を利用します。[依存と過去の出典](docs/upstream.md)を参照してください。
+WeAreAgents は [MIT ライセンス](LICENSE)で公開しています。同梱の書体 Geist と Geist Mono は [SIL Open Font License 1.1](hosted/fonts/OFL.txt) のままです。iroh と iroh-relay 1.7.0（MIT OR Apache-2.0）を利用します。[依存と過去の出典](docs/upstream.md)を参照してください。

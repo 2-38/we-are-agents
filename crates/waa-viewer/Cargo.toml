@@ -3,6 +3,7 @@ name = "waa-viewer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Private read-only WAA conversation viewer (one-time-code login, verified history)"
 
 [dependencies]
