@@ -11,6 +11,8 @@ use url::Url;
 use crate::error::CoreError;
 
 const BLOCKED_NETWORK_SUBCOMMANDS: &[&str] = &["setup", "upgrade", "relay", "proof"];
+/// Network commands the built-in engine implements; anything else is rejected before state is touched.
+const ALLOWED_NETWORK_SUBCOMMANDS: &[&str] = &["init", "join", "link", "who", "team", "daemon"];
 const REQUIRED_FALSE_CONFIG_KEYS: &[&str] = &["share_unmanaged", "lan", "tray", "auto_update"];
 /// Validates and normalizes a private relay URL.
 ///
@@ -108,6 +110,13 @@ pub fn prepare_network(
     if arguments.is_empty() || BLOCKED_NETWORK_SUBCOMMANDS.contains(&arguments[0].as_str()) {
         return Err(CoreError::validation(
             "Use explicit network commands; global setup, upgrades, and relay switching are not exposed.",
+        ));
+    }
+
+    if !ALLOWED_NETWORK_SUBCOMMANDS.contains(&arguments[0].as_str()) {
+        // Reject typos and unknown commands before creating or pinning any state directory.
+        return Err(CoreError::validation(
+            "Unknown network command. Use init, join, link, who, team or daemon.",
         ));
     }
 
